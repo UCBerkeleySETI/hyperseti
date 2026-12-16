@@ -27,12 +27,17 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
         Data keep the file's native dtype (uint8, uint16 or float32), as set by
         the 'nbits' header keyword. They are converted to float32 when copied to
         the GPU by the pipeline.
+
+        Sigproc data are ordered (time, IF, channel), so the second ('beam_id') axis
+        has 'nifs' entries (default 1). 'nbeams' and 'ibeam' describe the receiver
+        (total beams, and which beam this file holds; e.g. ATA and Parkes write one
+        beam per file with nbeams > 1) and are stored in attrs, not used for the shape.
     """
     hdr    = sigproc.read_header(filename)
     hdrlen = sigproc.len_header(filename)
     n_int  = sigproc.calc_n_ints_in_file(filename)
-    n_beams = hdr.get('nbeams', 1)
-    shape  = (n_int,  n_beams, hdr['nchans'])
+    n_ifs  = hdr.get('nifs', 1)
+    shape  = (n_int, n_ifs, hdr['nchans'])
 
     nbits = hdr.get('nbits', 32)
     if nbits not in NBITS_TO_DTYPE:
@@ -44,7 +49,7 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
              'source': hdr['source_name'],
              'sky_coord':  SkyCoord(hdr['src_raj'], hdr['src_dej'])}
     # Optional header values used for coarse channel / telescope-specific processing
-    for key in ('telescope_id', 'machine_id', 'nfpc'):
+    for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
         if key in hdr:
             attrs[key] = int(hdr[key])
 
