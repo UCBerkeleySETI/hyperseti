@@ -22,13 +22,14 @@ package.
 #### Example Usage
 
 The following code searches a filterbank file which contains telemetry data from the Voyager space mission 
-([data available here](http://blpd0.ssl.berkeley.edu/Voyager_data/Voyager1.single_coarse.fine_res.h5)).
+([data available here](https://bldata.berkeley.edu/seti_benchmarking/voyager/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5);
+this is also the file used by the unit tests, see `hyperseti.test_data`).
 
 
 ```python
 from hyperseti.pipeline import find_et
 
-voyager_h5 = '../test/test_data/Voyager1.single_coarse.fine_res.h5'
+voyager_h5 = 'single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5'
 
 config = {
     'preprocess': {

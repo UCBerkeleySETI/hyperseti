@@ -1,24 +1,10 @@
 """
-Try to get results that are similar to those of turbo_seti with our standard Voyager 1 .h5 file.
+Run find_et on the standard Voyager 1 test file (GBT, July 2020, single coarse channel;
+see hyperseti.test_data) with several pipeline configurations.
 
-# ----------------------------------------------------
-# File ID: xx.h5 
-# ----------------------------------------------------
-# Source:Voyager1
-# MJD: 57650.782094907408       RA: 17h10m03.984s       DEC: 12d10m58.8s
-# DELTAT:  18.253611    DELTAF(Hz):  -2.793968  max_drift_rate:   4.000000      obs_length: 292.057776
-# --------------------------
-# Top_Hit_#     Drift_Rate      SNR     Uncorrected_Frequency   Corrected_Frequency     Index   freq_start      freq_end        SEFD    SEFD_freq       Coarse_Channel_Number   Full_number_of_hits 
-# --------------------------
-001      -0.392226      156.379913         8419.319368     8419.319368  64651      8419.321003     8419.317740  0.0           0.000000  0       77634
-002      -0.373093      1258.281250        8419.297028     8419.297028  72647      8419.298662     8419.295399  0.0           0.000000  0       77634
-003      -0.392226      159.497269         8419.274374     8419.274374  80755      8419.276009     8419.272745  0.0           0.000000  0       77634
-
-DCP NOTE:
-    With manual processing, I find a mean noise level of 1.10575503e+10, std of 1.1497335e+09
-    After normalization, in first time step (time-frequency space), max = 259.43027, std = 1.0 
-    If noise integrates down as sqrt(N_timesteps), we expect S/N to increase by sqrt(16) = 4x
-    So should see an SNR of 1000 
+The file holds the Voyager carrier at channel 659989 (8419.5427 MHz, drift ~ -0.36 Hz/s)
+and telemetry sidebands +/- 8109 channels either side. With gulp_size = 2**18 the
+carrier lies in the third gulp, so hit channel indexes check the gulp offset handling.
 """
 
 import os
@@ -29,7 +15,7 @@ from hyperseti.log import update_levels, get_logger
 from hyperseti.utils import time_logger
 from hyperseti.io.hit_db import HitDatabase
 
-from hyperseti.test_data import voyager_h5, tmp_file
+from hyperseti.test_data import voyager_h5, tmp_file, VOYAGER_CARRIER_IDX
 
 # Other parameters:
 GULP_SIZE = 1048576
@@ -88,8 +74,11 @@ def test_with_voyager():
         assert os.path.exists(tmp_file('test_voyager_hits.yaml'))
         assert os.path.exists(tmp_file('test_voyager_hits.log'))
 
-        # This is a quick test to check if smaller gulps are taking the channel offset into account
-        assert np.all(dframe['channel_idx'] > 739000)
+        # This is a quick test to check if smaller gulps are taking the channel offset into account:
+        # all hits are Voyager signals, within ~8100 channels of the carrier (in the third gulp)
+        assert len(dframe) >= 1
+        assert np.all(np.abs(dframe['channel_idx'] - VOYAGER_CARRIER_IDX) < 10000)
+        assert np.all(dframe['channel_idx'] - dframe['gulp_channel_idx'] == 2 * 2**18)
 
         for drate in list_drate:
             print("Observed drift rate = {}, should be negative.".format(drate))

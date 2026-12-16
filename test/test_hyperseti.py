@@ -14,7 +14,7 @@ import numpy as np
 import os
 
 from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
-from hyperseti.test_data import voyager_h5, voyager_yaml, tmp_file, tmp_dir
+from hyperseti.test_data import voyager_h5, voyager_yaml, tmp_file, tmp_dir, VOYAGER_CARRIER_IDX
 
 synthetic_fil = tmp_file('synthetic.fil')
 test_fig_dir  = tmp_dir('test_figs')
@@ -191,6 +191,7 @@ def test_find_et():
             'sk_flag': True,
             'normalize': True,
             'n_poly': 5,
+            'dc_spike': True,                   # test file has a DC spike at the coarse channel centre
             'blank_extrema': {'threshold': 10000},
             'blank_edges': {'n_chan': 16384}
         },
@@ -216,11 +217,18 @@ def test_find_et():
     print(pd[['snr', 'channel_idx', 'gulp_channel_idx', 'drift_rate', 'f_start']])
     print(len(pd))
     
-    # Should find 5 signals - two per sideband and central carrier
-    # Carrier USB_guard_upper, LSB_guard_upper, USB_guard_lower, LSB_guard_upper
-    known_idx_vals = [747929, 756038, 739935, 755924, 739828]
+    # Should find 5 signals - two per sideband and central carrier:
+    # carrier, sidebands at +/- 8109 channels (22.66 kHz), inner guard tones at +/- 7995
+    # (A weak drift path crossing the bright carrier can also appear; it is not checked.)
+    offsets = [0, -8109, 8110, 7995, -7994]
+    known_idx_vals = [VOYAGER_CARRIER_IDX + o for o in offsets]
     assert len(pd) >= 5
-    assert np.allclose(pd['channel_idx'].values, known_idx_vals, atol=2)
+    assert abs(pd['channel_idx'].values[0] - VOYAGER_CARRIER_IDX) <= 2     # carrier is brightest
+    for idx in known_idx_vals:
+        assert np.any(np.abs(pd['channel_idx'].values - idx) <= 2), idx
+    # Voyager drifts at about -0.36 Hz/s
+    found = pd[np.min(np.abs(pd['channel_idx'].values[:, None] - np.array(known_idx_vals)), axis=1) <= 2]
+    assert np.allclose(found['drift_rate'], -0.36, atol=0.05)
 
 
 def test_find_et_cmd_tool():
