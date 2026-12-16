@@ -248,6 +248,7 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity=None
     output_attrs['boxcar_size'] = boxcar_size
     output_attrs['n_integration'] = N_time
     output_attrs['integration_time'] = data_array.time.elapsed
+    output_attrs['time_start'] = data_array.time.time_start     # astropy Time of first sample
 
     # need to pass on slice_info and parent_shape if they are set on the input array
     slice_info   = data_array.slice_info

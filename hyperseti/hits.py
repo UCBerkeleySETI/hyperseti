@@ -106,7 +106,7 @@ def merge_hits(hitlist: pd.DataFrame):
         matched = (np.abs(didx_s[a:b] - didx_s[s]) <= tol) & (np.abs(cidx_s[a:b] - cidx_s[s]) <= tol)
         alive[a:b] &= ~matched
 
-    hits = hitlist.iloc[keep]
+    hits = hitlist.iloc[keep].copy()
     t1 = time.time()
     logger.debug(f"merge_hits: Merged {len(hitlist)} -> {len(hits)}, elapsed time: {(t1-t0)*1e3:2.2f}ms")
 
@@ -189,6 +189,37 @@ def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame, threshold: i
         edges_u[ii] = e_u
 
     return edges_l, edges_u
+
+
+def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.DataFrame:
+    """ Add start/end time, duration, end frequency and coarse channel columns
+
+    Columns added:
+        t_start (float64): MJD of first sample
+        t_end (float64): MJD at end of last sample
+        duration (float64): Observation length spanned by the hit (s), N_time * tsamp
+        f_end (float64): Frequency (MHz) at t_end, f_start + drift_rate * duration
+        coarse_channel (int32): Coarse channel number (-1 if unknown)
+        coarse_channel_idx (int32): Channel index within coarse channel (-1 if unknown)
+    """
+    from .coarse_channel import get_nfpc
+    attrs = dedopp_array.attrs
+    duration = attrs['integration_time'].to('s').value
+    if 'time_start' in attrs:
+        t0 = attrs['time_start'].mjd
+        hits['t_start'] = t0
+        hits['t_end'] = t0 + duration / 86400.0
+    hits['duration'] = duration
+    hits['f_end'] = hits['f_start'] + hits['drift_rate'] * duration / 1e6
+
+    nfpc = get_nfpc(dedopp_array)
+    if nfpc is not None:
+        hits['coarse_channel'] = (hits['channel_idx'] // nfpc).astype('int32')
+        hits['coarse_channel_idx'] = (hits['channel_idx'] % nfpc).astype('int32')
+    else:
+        hits['coarse_channel'] = np.int32(-1)
+        hits['coarse_channel_idx'] = np.int32(-1)
+    return hits
 
 
 def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100,
@@ -277,6 +308,9 @@ def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100
 
             # Convert into dataframe
             results = pd.DataFrame(results)
+
+            # Time / frequency extent of the drifting signal, and coarse channel
+            results = _add_hit_extent_columns(results, dedopp_array)
 
             # Compute and append extent (signal bandwidth)
             threshold_ex = np.max((5, threshold/2)) # Minimum 5-sigma, default is 3 dB below detection threshold (i.e. 1/2)

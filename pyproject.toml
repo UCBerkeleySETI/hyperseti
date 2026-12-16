@@ -6,7 +6,7 @@ authors         = ["Danny C. Price"]
 license         = "MIT"
 readme          = "README.md"
 keywords        = ["seti", "technosignatures", "breakthrough-listen", "radio-astronomy"]
-include         = ["hyperseti/io/hit_db_schema.yml"]
+include         = ["hyperseti/io/hit_db_schema.yml", "hyperseti/io/hit.capnp", "hyperseti/rules/*.yaml"]
 documentation   = "https://hyperseti.readthedocs.io"
 homepage        = "https://hyperseti.readthedocs.io"
 repository      = "https://github.com/UCBerkeleySETI/hyperseti"
@@ -23,10 +23,15 @@ astropy     = ">=5.0"
 setigen     = ">=2.0"
 hdf5plugin  = ">=4.0"
 matplotlib  = ">=3.5"
+pycapnp     = {version = ">=2.0", optional = true}   # .hits (Cap'n Proto) output
+
+[tool.poetry.extras]
+capnp = ["pycapnp"]
 
 [tool.poetry.scripts]
 findET = "hyperseti.findET:cmd_tool"
 tsdat  = "hyperseti.tsdat:cmd_tool"
+hsconvert = "hyperseti.convert:cmd_tool"
 hyperfrost = "hyperseti.hyperfrost.cmd_tool:cmd_tool"
 
 [tool.poetry.group.test.dependencies]

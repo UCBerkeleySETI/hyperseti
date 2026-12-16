@@ -43,6 +43,10 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
     attrs = {'name': os.path.basename(filename),
              'source': hdr['source_name'],
              'sky_coord':  SkyCoord(hdr['src_raj'], hdr['src_dej'])}
+    # Optional header values used for coarse channel / telescope-specific processing
+    for key in ('telescope_id', 'machine_id', 'nfpc'):
+        if key in hdr:
+            attrs[key] = int(hdr[key])
 
     dims  = ('time', 'beam_id', 'frequency')
     scales = {

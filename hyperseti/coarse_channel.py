@@ -1,0 +1,107 @@
+""" Coarse channel metadata: fine channels per coarse channel (nfpc), DC bins, telescope IDs
+
+Used to label hits with a coarse channel number, and to locate the DC spike at the
+centre of each FFT-channelised coarse channel. hyperseti does not use coarse channels
+to choose a gulp size: gulps should be much smaller than a coarse channel, so that
+bandpass removal works well.
+"""
+import numpy as np
+
+from .log import get_logger
+logger = get_logger('hyperseti.coarse_channel')
+
+# Known Breakthrough Listen channelisations: (nfpc, |foff| Hz, tsamp s, name)
+# From Lebofsky et al. 2019 (arXiv:1906.07391), as tabulated in bliss (core/scan.cpp)
+KNOWN_CHANNELIZATIONS = (
+    (1033216,      2.84,   17.98,      'HSR-Rev1A'),
+    (      8, 366210.0,     0.00034953, 'HTR-Rev1A'),
+    (   1024,   2860.0,     1.06,       'MR-Rev1A'),
+    ( 999424,      2.93,   17.4,       'HSR-Rev1B'),
+    (      8, 366210.0,     0.00034953, 'HTR-Rev1B'),
+    (   1024,   2860.0,     1.02,       'MR-Rev1B'),
+    (1048576,      2.79,   18.25,      'HSR-Rev2A'),
+    (      8, 366210.0,     0.00034953, 'HTR-Rev2A'),
+    (   1024,   2860.0,     1.07,       'MR-Rev2A'),
+)
+
+# Sigproc telescope_id values (sigproc aliases.c), plus common names
+TELESCOPE_IDS = {
+    'fake': 0, 'arecibo': 1, 'ooty': 2, 'nancay': 3, 'parkes': 4, 'jodrell': 5,
+    'gbt': 6, 'greenbank': 6, 'gmrt': 7, 'effelsberg': 8, 'ata': 9, 'srt': 10,
+    'lofar': 11, 'vla': 12, 'meerkat': 64,
+}
+
+
+def telescope_id(name_or_id) -> int:
+    """ Convert a telescope name (e.g. 'GBT') or sigproc ID to a sigproc telescope ID """
+    if name_or_id is None:
+        return None
+    if isinstance(name_or_id, (int, np.integer)):
+        return int(name_or_id)
+    key = str(name_or_id).lower().replace(' ', '').replace('_', '').replace('-', '')
+    if key not in TELESCOPE_IDS:
+        raise ValueError(f"Unknown telescope '{name_or_id}'. Known: {sorted(TELESCOPE_IDS)}")
+    return TELESCOPE_IDS[key]
+
+
+def infer_nfpc(n_chan: int, foff_hz: float, tsamp_s: float, nfpc: int=None) -> (int, str):
+    """ Infer number of fine channels per coarse channel
+
+    Args:
+        n_chan (int): Total number of fine channels in file
+        foff_hz (float): Fine channel width in Hz
+        tsamp_s (float): Sampling time in s
+        nfpc (int): Value from file header ('nfpc'), if present. Takes priority.
+
+    Returns:
+        nfpc (int or None), scheme (str): None if it cannot be inferred.
+    """
+    if nfpc is not None and nfpc > 0:
+        return int(nfpc), 'header'
+    for n, df, dt, name in KNOWN_CHANNELIZATIONS:
+        if n_chan % n == 0 and abs(abs(foff_hz) - df) < 0.1 and abs(abs(tsamp_s) - dt) < 0.1:
+            return n, name
+    return None, 'unknown'
+
+
+def get_nfpc(data_array) -> int:
+    """ Return fine channels per coarse channel for a DataArray (None if unknown)
+
+    Uses data_array.attrs['nfpc'] if present, else known BL channelisations.
+    The total channel count comes from the parent array if this is a slice (gulp).
+    """
+    attrs = data_array.attrs
+    if data_array.parent_shape is not None:
+        n_chan = data_array.parent_shape[-1]
+    else:
+        n_chan = data_array.shape[-1]
+    if 'time' in data_array.dims:
+        tsamp = data_array.time.step.to('s').value
+    else:
+        # Dedoppler arrays have no time axis; dedoppler() stores the integration info
+        tsamp = attrs['integration_time'].to('s').value / attrs['n_integration']
+    nfpc, scheme = infer_nfpc(n_chan, data_array.frequency.step.to('Hz').value,
+                              tsamp, attrs.get('nfpc', None))
+    if nfpc is None:
+        logger.debug("get_nfpc: could not infer fine channels per coarse channel")
+    else:
+        logger.debug(f"get_nfpc: nfpc={nfpc} ({scheme})")
+    return nfpc
+
+
+def gulp_channel_offset(data_array) -> int:
+    """ Absolute channel index of the first channel in a (possibly sliced) DataArray """
+    if data_array.slice_info is None:
+        return 0
+    fs = data_array.slice_info[-1]
+    return 0 if fs.start is None else int(fs.start)
+
+
+def check_gulp_size(nfpc: int, gulp_size: int, n_chan: int):
+    """ Warn if gulps straddle coarse channel boundaries """
+    if nfpc is None or gulp_size >= n_chan:
+        return
+    if nfpc % gulp_size != 0:
+        logger.warning(f"gulp_size ({gulp_size}) does not divide fine channels per coarse channel "
+                       f"({nfpc}): some gulps will straddle a coarse channel edge, which degrades "
+                       f"bandpass removal there.")

@@ -17,7 +17,11 @@ from .io import load_data
 from .io.hit_db import HitDatabase
 from .kurtosis import sk_flag
 from .utils import attach_gpu_device, timeme
-from .blanking import blank_edges, blank_extrema, blank_hits_gpu
+from .blanking import blank_edges, blank_extrema, blank_hits_gpu, remove_dc_spike
+from .rfi import block_sk, hit_features
+from .screening import screen_hits
+from .coarse_channel import get_nfpc, check_gulp_size
+from .io.hit_writers import write_dat, write_hits_capnp
 from .hit_browser import HitBrowser
 from .version import HYPERSETI_VERSION
 from .data_array import DataArray
@@ -109,31 +113,39 @@ class GulpPipeline(object):
         if config['dedoppler']['apply_smearing_corr'] and n_boxcar > 1:
             logger.warning("GulpPipeline: combining dedoppler/apply_smearing_corr and pipeline/n_boxcar > 1 may produce strange results. Or it may not. Not sure yet.")
 
-        # Create kernel managers
-        if kernel_managers is None:
-            self.kernel_managers = {
-                'dedoppler': DedopplerMan(),
-                'blank_hits': BlankHitsMan(),
-                'peak_find': PeakFinderMan(),
-                'smear_corr': SmearCorrMan()
-            }
-        else: 
-            self.kernel_managers = kernel_managers
+        # Create kernel managers (find_et passes one set in, reused across gulps)
+        self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
+
+        self.mask = None            # SK flag channel mask (set in preprocess)
+        self.blk  = None            # Block SK / broadband detection (set in preprocess)
+        self._blank_count = 1       # Current blanking iteration (1-based), recorded per hit
 
     def preprocess(self):
-        """ Apply preprocessing steps 
-        
+        """ Apply preprocessing steps
+
         Preprocessing steps:
-            1) Blank edge channels of gulp (optional)
-            2) Flag non-gaussian data before computing stats (optional)
-            3) Normalize data (subtract mean and convert into units of SNR)
-            4) Blank any stupidly bright channels (optional)
+            1) Replace DC spike at coarse channel centres (optional, 'dc_spike')
+            2) Flag non-gaussian data before computing stats (optional, 'sk_flag')
+            3) Normalize data: bandpass removal and conversion into units of SNR
+               ('normalize'; options 'poly_fit', 'bandpass', 'bandpass_n_points',
+               'bandpass_window', 'noise')
+            4) Block spectral kurtosis / broadband RFI detection (optional, 'blk_sk')
+            5) Blank edge channels of gulp (optional, 'blank_edges')
+            6) Blank any stupidly bright channels (optional, 'blank_extrema')
         """
-        
+        pp_conf = self.config['preprocess']
+
+        # DC spike removal is done on raw data, before statistics are computed
+        dc_conf = pp_conf.get('dc_spike', False)
+        if dc_conf:
+            dc_opts = dc_conf if isinstance(dc_conf, dict) else {}
+            logger.info(f"GulpPipeline.preprocess: Removing DC spikes")
+            self.data_array = remove_dc_spike(self.data_array, **dc_opts)
+
         # Apply main normalization
-        if self.config['preprocess'].get('normalize', False):
-            poly_fit = self.config['preprocess'].get('poly_fit', 0)
-            if self.config['preprocess'].get('sk_flag', False):
+        if pp_conf.get('normalize', False):
+            poly_fit = pp_conf.get('poly_fit', 0)
+            if pp_conf.get('sk_flag', False):
                 if self.data_array.data.shape[0] < 2:
                     mask = None
                     logger.warning("GulpPipeline.preprocess: Not enough timesteps in file to SK flag!")
@@ -145,8 +157,21 @@ class GulpPipeline(object):
                 mask = None
 
             logger.info(f"GulpPipeline.preprocess: Normalizing data")
-            self.data_array = normalize(self.data_array, mask=mask, poly_fit=poly_fit)
+            self.data_array = normalize(self.data_array, mask=mask, poly_fit=poly_fit,
+                                        bandpass=pp_conf.get('bandpass', None),
+                                        bandpass_n_points=pp_conf.get('bandpass_n_points', 10000),
+                                        bandpass_window=pp_conf.get('bandpass_window', None),
+                                        noise=pp_conf.get('noise', 'std'))
             self.mask = mask
+
+            # Block SK / broadband detection (needs normalized data and bandpass level)
+            blk_conf = pp_conf.get('blk_sk', False)
+            if blk_conf:
+                blk_opts = blk_conf if isinstance(blk_conf, dict) else {}
+                self.blk = block_sk(self.data_array, **blk_opts)
+                n_bb = int(self.blk['bb_flag'].sum())
+                proglog.info(f"\tBlock SK median:       {np.median(self.blk['blk_sk']):.3f}, "
+                             f"broadband subbands: {n_bb}")
 
             pp_dict = self.data_array.attrs['preprocess']    # This is added by normalize()
             proglog.info(f"\tPreprocess mean:       {pp_dict['mean']}")
@@ -189,7 +214,7 @@ class GulpPipeline(object):
         # sqrt(N_timesteps) is taken into account within dedoppler kernel
         conf = deepcopy(self.config)        # This deepcopy avoids overwriting original threshold value
         boxcar_size = conf['dedoppler'].get('boxcar_size', 1)
-        blank_count = conf['pipeline'].get('blank_count', 1)
+        blank_count = self._blank_count
 
         _threshold0 = conf['hitsearch']['threshold']
         #conf['hitsearch']['threshold'] = _threshold0 * np.sqrt(boxcar_size)
@@ -205,6 +230,8 @@ class GulpPipeline(object):
         
         if _peaks is not None:
             _peaks['blank_count'] = blank_count
+            # RFI features along each hit's drift path (hit_sk, flag_frac, power, blk_sk)
+            _peaks = hit_features(_peaks, self.data_array, mask=self.mask, blk=self.blk)
             #_peaks['snr'] /= np.sqrt(boxcar_size)
             logger.info(f"\t Hits in gulp: {len(_peaks)}")
             
@@ -244,6 +271,7 @@ class GulpPipeline(object):
         n_hits_last_iter = 0
         
         for blank_count in range(n_blank):
+            self._blank_count = blank_count + 1
             new_peaks_this_blanking_iter = []
             n_hits_blanking_iter = 0
             for boxcar_idx, boxcar_size in enumerate(boxcar_trials):
@@ -258,7 +286,10 @@ class GulpPipeline(object):
 
             proglog.info(f"(iteration {blank_count + 1} / {n_blank}) GulpPipeline.run: New hits: {n_hits_blanking_iter}")
             
-            if self.config['hitsearch'].get('merge_boxcar_trials', True):
+            # Documented under 'pipeline'; older configs put it under 'hitsearch'
+            merge = self.config['pipeline'].get('merge_boxcar_trials',
+                                                self.config['hitsearch'].get('merge_boxcar_trials', True))
+            if merge:
                 logger.info(f"GulpPipeline.run: merging hits")
                 self.peaks = merge_hits(self.peaks)
 
@@ -283,6 +314,16 @@ class GulpPipeline(object):
 
         return self.peaks
 
+def create_kernel_managers() -> dict:
+    """ Create the set of GPU kernel managers used by GulpPipeline """
+    return {
+        'dedoppler': DedopplerMan(),
+        'blank_hits': BlankHitsMan(),
+        'peak_find': PeakFinderMan(),
+        'smear_corr': SmearCorrMan()
+    }
+
+
 @timeme
 def find_et(filename: str, 
             pipeline_config: dict, 
@@ -302,8 +343,9 @@ def find_et(filename: str,
     Args:
         filename (str): Name of input HDF5 file. DataArray/setigen.Frame also supported.
         pipeline_config (dict): See findET.py command-line parameters.
-        filename_out (str): Name of output CSV file (optional)
-        filetype_out (str): Type of output - either 'csv' or 'hitdb'
+        filename_out (str): Name of output file (optional)
+        filetype_out (str): Type of output: 'csv', 'hitdb', 'dat' (turboSETI) or 'hits'
+                            (seticore Cap'n Proto). Default: from filename_out extension.
         log_output (bool): If set, will log pipeline output to TXT file.
         log_config (bool): If set, will log pipeline configuration to YAML file.
         sort_hits (bool): Sort hits by SNR after hitsearch is complete.
@@ -315,7 +357,11 @@ def find_et(filename: str,
         hits (pd.DataFrame): Pandas dataframe of all hits.
     
     Notes:
-        Passes keyword arguments on to GulpPipeline.run(). 
+        Passes keyword arguments on to GulpPipeline.run().
+        If pipeline_config has a 'screening' section, e.g.
+            {'rules': 'gbt_seticore2', 'drop': False}
+        hits are screened (see hyperseti.screening) against the file's telescope_id,
+        adding screen_pass / screen_flags columns.
     """
     if log_output:
         from logbook import FileHandler, NestedSetup
@@ -343,15 +389,18 @@ def find_et(filename: str,
 
     out = []
 
+    check_gulp_size(get_nfpc(ds), gulp_size, ds.data.shape[2])
+
     attach_gpu_device(gpu_id)
+    kernel_managers = create_kernel_managers()     # reuse GPU workspace across gulps
     counter = 0
-    n_gulps = ds.data.shape[-1] // gulp_size
+    n_gulps = int(np.ceil(ds.data.shape[-1] / gulp_size))
     for d_arr in ds.iterate_through_data(dims={'frequency': gulp_size}, 
                                          overlap={'frequency': n_overlap}, 
                                          space='gpu'):
         counter += 1
         proglog.info(f"Progress {counter}/{n_gulps}")
-        pipeline = GulpPipeline(d_arr, pipeline_config, gpu_id=gpu_id)
+        pipeline = GulpPipeline(d_arr, pipeline_config, gpu_id=gpu_id, kernel_managers=kernel_managers)
         hits = pipeline.run()
         
         # Add some runtime info
@@ -367,11 +416,12 @@ def find_et(filename: str,
                     hits[f'b{beam_idx}_gulp_flag_frac'] = cp.asnumpy(d_arr.attrs['preprocess'].get('flagged_fraction', 0))
                 
 
-                if d_arr.attrs['preprocess'].get('n_poly', 0) > 1:
+                if d_arr.attrs['preprocess'].get('n_poly', 0) >= 1:
                     n_poly = d_arr.attrs['preprocess']['n_poly']
                     hits['n_poly'] = n_poly
-                    for pp in range(int(n_poly + 1)):
-                        hits[f'b{beam_idx}_gulp_poly_c{pp}'] = cp.asnumpy(d_arr.attrs['preprocess']['poly_coeffs'][beam_idx, pp])
+                    for beam_idx in range(d_arr.shape[1]):
+                        for pp in range(int(n_poly + 1)):
+                            hits[f'b{beam_idx}_gulp_poly_c{pp}'] = cp.asnumpy(d_arr.attrs['preprocess']['poly_coeffs'][beam_idx, pp])
 
             out.append(hits)
     if len(out) == 0:
@@ -382,14 +432,28 @@ def find_et(filename: str,
     if sort_hits:
         dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
 
+    # Optional hit screening against telescope-specific RFI rules
+    screen_conf = pipeline_config.get('screening', None)
+    if screen_conf and len(dframe) > 0:
+        tel = screen_conf.get('telescope', ds.attrs.get('telescope_id', None))
+        dframe = screen_hits(dframe, screen_conf['rules'], telescope=tel,
+                             drop=screen_conf.get('drop', False)).reset_index(drop=True)
+
     if filename_out is not None:
         if filetype_out is None:
-            filetype_out = 'csv' if filename_out.endswith('csv') else 'hitdb'
+            ext = os.path.splitext(filename_out)[1].lower().lstrip('.')
+            filetype_out = ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
         if filetype_out.lower() == 'csv':
             dframe.to_csv(filename_out, index=False)
         elif filetype_out.lower() in ('h5', 'db', 'hitdb', 'hdf5'):
             db = HitDatabase(filename_out, mode='w')
             db.add_obs(os.path.basename(filename), dframe, input_filename=filename, config=pipeline_config)
+        elif filetype_out.lower() == 'dat':
+            write_dat(dframe, filename_out, ds, max_drift_rate=pipeline_config['dedoppler']['max_dd'])
+        elif filetype_out.lower() == 'hits':
+            write_hits_capnp(dframe, filename_out, ds)
+        else:
+            raise ValueError(f"Unknown filetype_out '{filetype_out}'")
 
     if log_config:
         print(f"find_et: Pipeline runtime config logged to {config_out}")

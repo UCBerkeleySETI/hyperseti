@@ -105,3 +105,77 @@ bX_gulp_poly_cY:
   description: Polynomial fit coefficient Y (cY), beam X (bX)
   dtype: float32
   mandatory: false
+
+# Hit extent in time / frequency
+t_start:
+  description: Time of first sample (MJD)
+  dtype: float64
+  mandatory: false
+  units: MJD
+t_end:
+  description: Time at end of last sample (MJD)
+  dtype: float64
+  mandatory: false
+  units: MJD
+duration:
+  description: Duration spanned by the hit, N_time * tsamp (s)
+  dtype: float64
+  mandatory: false
+  units: s
+f_end:
+  description: Frequency of hit at t_end, f_start + drift_rate * duration (MHz)
+  dtype: float64
+  mandatory: false
+  units: MHz
+coarse_channel:
+  description: Coarse channel number (-1 if unknown)
+  dtype: int32
+  mandatory: false
+coarse_channel_idx:
+  description: Channel index within coarse channel (-1 if unknown)
+  dtype: int32
+  mandatory: false
+
+# Per-hit RFI features
+power:
+  description: Mean excess power per time sample along drift path, in input data units
+  dtype: float32
+  mandatory: false
+hit_sk:
+  description: Spectral kurtosis of raw data along drift path (~1 noise, ~0 steady tone)
+  dtype: float32
+  mandatory: false
+flag_frac:
+  description: Fraction of drift path samples on flagged (SK-masked) channels
+  dtype: float32
+  mandatory: false
+blk_sk:
+  description: Block spectral kurtosis (clipped) of hit's subband (~1 for noise)
+  dtype: float32
+  mandatory: false
+in_bb_segment:
+  description: Hit's subband is flagged as broadband RFI
+  dtype: bool
+  mandatory: false
+screen_pass:
+  description: Hit passed screening rules
+  dtype: bool
+  mandatory: false
+screen_flags:
+  description: Bitmask of failed screening checks (see hyperseti.screening.SCREEN_FLAGS)
+  dtype: int32
+  mandatory: false
+
+# File metadata
+telescope_id:
+  description: Sigproc telescope ID
+  dtype: int32
+  mandatory: false
+machine_id:
+  description: Sigproc machine (backend) ID
+  dtype: int32
+  mandatory: false
+nfpc:
+  description: Fine channels per coarse channel (from file header)
+  dtype: int32
+  mandatory: false
