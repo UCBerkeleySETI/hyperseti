@@ -54,43 +54,61 @@ def create_empty_hits_table(sk_col: bool=False):
 def merge_hits(hitlist: pd.DataFrame):
     """ Group hits corresponding to different boxcar widths and return hit with max SNR
 
+    Greedy merge in descending SNR order: the strongest remaining hit is kept, and
+    every remaining hit in the same beam with
+        |driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
+        |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1
+    is dropped. Repeat until no hits remain.
+
     Args:
         hitlist (pd.DataFrame): List of hits
 
     Returns:
-        hitlist (pd.DataFrame): Abridged list of hits after merging
+        hitlist (pd.DataFrame): Abridged list of hits after merging, sorted by
+                                descending SNR (original index retained)
     """
     t0 = time.time()
-    p = hitlist.sort_values('snr', ascending=False)
+    if len(hitlist) <= 1:
+        return hitlist.sort_values('snr', ascending=False)
 
-    logger.debug(f"merge_hits: sorted hitlist: {p}")
-    hits = []
-    if len(p) > 1:
-        while len(p) > 0:
-            # Grab top hit
-            p0 = p.iloc[0]
-
-            # Find channels and driftrates within tolerances
-            q = f"""(abs(driftrate_idx - {p0['driftrate_idx']}) <= boxcar_size + 1  |
-                    abs(driftrate_idx - {p0['driftrate_idx']}) <= {p0['boxcar_size']} + 1)
-                    &
-                    (abs(channel_idx - {p0['channel_idx']}) <= {p0['boxcar_size']} + 1|
-                    abs(channel_idx - {p0['channel_idx']}) <= boxcar_size + 1)"""
-            q = q.replace('\n', '') # Query must be one line
-            pq = p.query(q)
-
-            # WAR: If we get tophit with .iloc, it destroys column dtypes as pd.Series does not support mixed dtypes
-            # So, here we use a weird indexing that returns a DataFrame of len(1), not a Series
-            tophit = pq.sort_values("snr", ascending=False)[0:0+1]
-            # Drop all matched rows
-            p = p.drop(pq.index)
-            hits.append(tophit)
-
-        hits = pd.concat(hits)
+    snr  = hitlist['snr'].to_numpy()
+    didx = hitlist['driftrate_idx'].to_numpy(dtype='int64')
+    cidx = hitlist['channel_idx'].to_numpy(dtype='int64')
+    box  = hitlist['boxcar_size'].to_numpy(dtype='int64')
+    if 'beam_idx' in hitlist.columns:
+        beam = hitlist['beam_idx'].to_numpy(dtype='int64')
     else:
-        hits = p
+        beam = np.zeros(len(hitlist), dtype='int64')
+
+    # Sort by (beam, channel): each hit's possible neighbours then form one contiguous
+    # slice, as two hits can only merge if |dchan| <= max(box) + 1 <= radius.
+    order  = np.lexsort((cidx, beam))
+    cidx_s, didx_s, box_s = cidx[order], didx[order], box[order]
+    radius = int(box.max()) + 1
+    # Combined sort key; beams are spaced far enough apart that windows never cross a beam
+    beam_gap = int(cidx.max() - cidx.min()) + 2 * radius + 1
+    key = beam[order] * beam_gap + (cidx_s - cidx.min())
+    lo = np.searchsorted(key, key - radius, side='left')
+    hi = np.searchsorted(key, key + radius, side='right')
+
+    pos = np.empty_like(order)
+    pos[order] = np.arange(len(order))              # original row -> sorted position
+    rank  = np.argsort(-snr, kind='stable')         # visit hits in descending SNR
+    alive = np.ones(len(order), dtype=bool)         # indexed by sorted position
+    keep  = []
+    for i in rank:
+        s = pos[i]
+        if not alive[s]:
+            continue
+        keep.append(i)
+        a, b = lo[s], hi[s]
+        tol = np.maximum(box_s[a:b], box_s[s]) + 1
+        matched = (np.abs(didx_s[a:b] - didx_s[s]) <= tol) & (np.abs(cidx_s[a:b] - cidx_s[s]) <= tol)
+        alive[a:b] &= ~matched
+
+    hits = hitlist.iloc[keep]
     t1 = time.time()
-    logger.debug(f"merge_hits: Merged {len(hits)}, elapsed time: {(t1-t0)*1e3:2.2f}ms")
+    logger.debug(f"merge_hits: Merged {len(hitlist)} -> {len(hits)}, elapsed time: {(t1-t0)*1e3:2.2f}ms")
 
     return hits
 
@@ -197,9 +215,8 @@ def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100
 
     drift_trials = np.asarray(dedopp_array.drift_rate.data)
 
-    # TODO: Reinstate memory management?
-    # Set kernel size to be 2^(N-1)
-    K = 2**(int(np.log2(min_fdistance)))
+    # Set kernel size to be 2^(N-1); min_fdistance can be 0 for short obs / small max_dd
+    K = 2**(int(np.log2(max(min_fdistance, 1))))
     if isinstance(mm, PeakFinderMan):
         pf = mm
     else:
@@ -210,13 +227,7 @@ def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100
     dfs = []
     for beam_idx in range(dedopp_data.shape[1]):
 
-        ## TODO: Can we get rid of this copy?
-        if dedopp_data.shape[1] > 1:
-            imgdata = cp.copy(cp.expand_dims(dedopp_data[:, beam_idx, :].squeeze(), 1))
-        else:
-            imgdata = dedopp_data.squeeze()
-
-        # Run peak find
+        # Run peak find (beam is selected inside the kernel, no copy needed)
         intensity, fcoords, dcoords = pf.hitsearch(dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance)
         #intensity, fcoords, dcoords = peak_find(imgdata, threshold=threshold, min_spacing=min_fdistance)
         #print(intensity, fcoords, dcoords)
@@ -278,11 +289,8 @@ def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100
 
             t1 = time.time()
             logger.debug(f"hitsearch: Peak find to dataframe: {(t1-t0)*1e3:2.2f}ms")
-        try:
-            hits = pd.concat(dfs, ignore_index=True)
-            #logger.debug(hits)
-        except ValueError: # No hits output
-            hits = None
-        return hits
-    else:
+
+    # Combine hits from all beams (previously returned after the first beam)
+    if len(dfs) == 0:
         return None
+    return pd.concat(dfs, ignore_index=True)

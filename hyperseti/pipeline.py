@@ -77,7 +77,12 @@ class GulpPipeline(object):
         if not isinstance(self.data_array.data, cp.ndarray):
             logger.warning(f"GulpPipeline init: Data not in cupy.ndarray, attempting to copy data to GPU")
             self.data_array.data = cp.asarray(self.data_array.data)
-        
+
+        # GPU kernels expect float32 (e.g. 8/16-bit filterbank data are uint8/uint16)
+        if self.data_array.data.dtype != cp.float32:
+            logger.debug(f"GulpPipeline init: converting {self.data_array.data.dtype} data to float32")
+            self.data_array.data = self.data_array.data.astype(cp.float32)
+
         if gpu_id is not None:
             attach_gpu_device(gpu_id)
         self.gpu_id = gpu_id

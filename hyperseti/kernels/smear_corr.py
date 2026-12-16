@@ -4,55 +4,47 @@ import numpy as np
 from .kernel_manager import KernelManager
 from ..data_array import DataArray
 
+# Threads per block along frequency
+SMEAR_BLOCK = 256
+
 smear_corr_kernel = cp.RawKernel(r'''
 extern "C" __global__
-    __global__ void smearCorrKernel
-        (float *idata, float *odata, int *N_chan_smear, int F, int D)
-        /* Each thread computes a different dedoppler sum for a given channel
-         
-         F: N_frequency channels
-         D: N_dedopp steps
-        
-         *idata: Data array, (D x F) shape
-         *odata: Data array, (D x F) shape
-         *N_chan_smear: Number of channels smearing (one entry per timestep, Dx1 vector)
-        */
-        {
-        
-        // Setup thread index
-        // Thread index == frequency index
-        const int f = blockIdx.x * blockDim.x + threadIdx.x;  
-        const int osize = F * D;
+void smearCorrKernel(const float* __restrict__ idata, float* __restrict__ odata,
+                     const int* __restrict__ N_chan_smear, const int F, const int D, const int B)
+{
+    /* Each thread applies the smearing correction for one (channel, beam) over all drift trials
 
-        int N_smear = 1;
-        int idx     = 0;
-        
-        if (f < F) {
-          for (int d = 0; d < D; d++) {
-            // idx = start_channel   +  timestep   
-            idx    = f               + (F * d); 
+     F: N_frequency channels
+     D: N_dedopp steps
+     B: N_beams
 
-            // Get N_smear from input vector
-            N_smear = N_chan_smear[d];
-            
-            if (N_smear > 1) {
-                // Do the moving average on each data point
-                if (f + N_smear/2 < F && f - N_smear/2 > 0) {
-                    float movsum = 0;
-                    for (int i = 0; i < N_smear; i++) {
-                        movsum += idata[idx+i-N_smear/2];
-                    }   
-                    odata[idx] = movsum / sqrt((float)N_smear);
-                } else {
-                    odata[idx] = idata[idx];
-                }
-            } else { 
-                odata[idx] = idata[idx];
-            }  
-          }
+     *idata: Data array, (D x B x F) shape
+     *odata: Data array, (D x B x F) shape
+     *N_chan_smear: Number of channels smearing (one entry per drift trial, length D)
+
+     Grid: x -> frequency (guarded by f < F), y -> beam
+    */
+    const int f = blockIdx.x * blockDim.x + threadIdx.x;   // frequency index
+    const int b = blockIdx.y;                              // beam index
+    if (f >= F) return;
+
+    for (int d = 0; d < D; d++) {
+        const long long idx = ((long long)d * B + b) * F + f;
+        const int N_smear = N_chan_smear[d];
+        const int half = N_smear / 2;
+
+        // Moving sum over the smearing width, if the whole window lies within this row
+        if (N_smear > 1 && f - half >= 0 && f + half < F) {
+            float movsum = 0;
+            for (int i = 0; i < N_smear; i++) {
+                movsum += idata[idx + i - half];
+            }
+            odata[idx] = movsum * rsqrtf((float)N_smear);
+        } else {
+            odata[idx] = idata[idx];
         }
     }
-
+}
 ''', 'smearCorrKernel')
 
 
@@ -85,9 +77,10 @@ class SmearCorrMan(KernelManager):
             odata = np.zeros(shape=(N_dedopp, N_beam, N_chan), dtype='float32')
             self.workspace['odata'] = cp.asarray(odata)
 
-            N_grid = np.min((N_chan, 1024))
-            self._grid  = (N_grid, )
-            self._block = (N_chan // self._grid[0], ) 
+            # ceil(F / block) along frequency, one grid row per beam
+            F_grid = (N_chan + SMEAR_BLOCK - 1) // SMEAR_BLOCK
+            self._grid  = (int(F_grid), int(N_beam))
+            self._block = (SMEAR_BLOCK, )
 
     def execute(self, dedopp_array: DataArray) -> DataArray:
         """ Execute kernel on dedoppler data array """
@@ -97,7 +90,10 @@ class SmearCorrMan(KernelManager):
         smearing_nchan = cp.abs(dt * drates / df).astype('int32')
         smearing_nchan_gpu = cp.asarray(smearing_nchan)
 
-        smear_corr_kernel(self._grid, self._block, (dedopp_array.data, self.workspace['odata'], smearing_nchan_gpu, self.N_chan, self.N_dedopp))
+        idata = cp.ascontiguousarray(dedopp_array.data, dtype=cp.float32)
+        smear_corr_kernel(self._grid, self._block,
+                          (idata, self.workspace['odata'], smearing_nchan_gpu,
+                           np.int32(self.N_chan), np.int32(self.N_dedopp), np.int32(self.N_beam)))
         dedopp_array.data = self.workspace['odata']
         return dedopp_array
 
@@ -118,7 +114,6 @@ def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan=None) -> DataArra
 
     Notes:
         This is a GPU kernel version of dedoppler.apply_boxcar_drift
-        This will not work for N_b > 1 at the moment!
     """
     if isinstance(mm, SmearCorrMan):
         sc = mm

@@ -8,19 +8,21 @@ logger = get_logger('hyperseti.blanking')
 blank_hits_kernel = cp.RawKernel(r'''
 extern "C" __global__
     __global__ void blankHitsKernel
-        (float *data, int *cidx, int *shift, int *N_pad_lower, int *N_pad_upper, int F, int P, int T, int B)
-        /* Each thread computes a different dedoppler sum for a given channel
-         
+        (float *data, int *cidx, int *shift, int *N_pad_lower, int *N_pad_upper, int *beam,
+         int F, int P, int T, int B)
+        /* Each thread blanks one hit (along its drift path, plus padding)
+
          N_pad: Padding either side of hit
          F: N_frequency channels
          T: N_time steps
-         P: N_pol (TODO: Acutally implement pol support!)
-         B: N_blank
-        
-         *data: Data array, (T x F) shape
+         P: N_beam (beams / pols in data array)
+         B: N_blank (number of hits)
+
+         *data: Data array, (T x P x F) shape
          *cidx: Array of frequency channel index at start t=0
-         *shift: Array of doppler corrections of length D.
+         *shift: Array of doppler corrections of length B.
                  shift is total number of channels to shift at time t
+         *beam: Array of beam index for each hit, length B
         */
         {
         
@@ -30,37 +32,40 @@ extern "C" __global__
 
         // Index for output array
         
-        int idx = 0;
+        int chan = 0;
+        long long row = 0;
         //printf("TID %d \n", tid);
         if (tid < B) {
           for (int t = 0; t < T; t++) {
-            
-            //     start_channel   +  timestep    + dedoppler offset
-            idx  = cidx[tid]       + (F * t)      + (shift[tid] * t);
-            //printf("TID %d IDX %d\n", tid, idx);
-            
-            if (idx < F * T && idx > 0 ) {  
+
+            // channel index = start_channel + dedoppler offset at this timestep
+            chan = cidx[tid] + (shift[tid] * t);
+            // Start of this hit's beam spectrum at timestep t
+            row  = ((long long)t * P + beam[tid]) * F;
+
+            // Bounds-check on channel (not flat index), so blanking never spills
+            // into the neighbouring timestep's spectrum (see issue #86)
+            if (chan >= 0 && chan < F) {
                 // blank hit
-                data[idx] = 0;
-                 
+                data[row + chan] = 0;
+
                 // apply padding. Theoretically neighbouring hits can cause multiple writes
                 // to the same memory index, but as we're setting to zero not an issue
                 int N_up = N_pad_upper[tid];
                 int N_lo = N_pad_lower[tid];
 
                 for (int p = 1; p < N_up; p++) {
-                    if (idx + p < F * T) {
-                      data[idx + p] = 0.0; 
+                    if (chan + p < F) {
+                      data[row + chan + p] = 0.0;
                     }
                   }
-                for (int p = -1; p > N_lo; p--) {   
-                   if (idx + p > 0) {
-                      // TODO: This can still blank edge of previous spectra
-                      data[idx + p] = 0.0; 
+                for (int p = -1; p > N_lo; p--) {
+                   if (chan + p >= 0) {
+                      data[row + chan + p] = 0.0;
                     }
                   }
 
-              } // if idx < F * T
+              } // if 0 <= chan < F
             } // for int t
         } // if idx < B  
     } // blankHitsKernel()
@@ -105,9 +110,20 @@ class BlankHitsMan(KernelManager):
             self._grid  = (N_grid, 1, 1)
             self._block = (N_threads, 1, 1)
 
-    def execute(self, d_gpu: cp.ndarray, cidxs_gpu: cp.ndarray, dd_shift_gpu: cp.ndarray, 
-                N_pad_lower: cp.ndarray, N_pad_upper: cp.ndarray):
-        """ Execute kernel on dedoppler data array """
+    def execute(self, d_gpu: cp.ndarray, cidxs_gpu: cp.ndarray, dd_shift_gpu: cp.ndarray,
+                N_pad_lower: cp.ndarray, N_pad_upper: cp.ndarray, beam_gpu: cp.ndarray=None):
+        """ Execute kernel on (time, beam, frequency) data array, blanking in place
+
+        Args:
+            d_gpu (cp.ndarray): float32 C-contiguous data, shape (N_time, N_beam, N_chan)
+            beam_gpu (cp.ndarray): Beam index of each hit (int32). Defaults to beam 0.
+        """
+        if d_gpu.dtype != cp.float32 or not d_gpu.flags.c_contiguous:
+            raise RuntimeError("BlankHitsMan: data must be float32 and C-contiguous (blanking is in place)")
+        if beam_gpu is None:
+            beam_gpu = cp.zeros(self.N_blank, dtype='int32')
         blank_hits_kernel(self._grid, self._block,
-                         (d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper, 
-                          self.N_chan, self.N_beam, self.N_time, self.N_blank)) 
+                         (d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper,
+                          cp.ascontiguousarray(beam_gpu, dtype=cp.int32),
+                          np.int32(self.N_chan), np.int32(self.N_beam), np.int32(self.N_time),
+                          np.int32(self.N_blank)))

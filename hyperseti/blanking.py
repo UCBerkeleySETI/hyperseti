@@ -109,8 +109,9 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int=4,
     
     Returns:
         data_array (DataArray): Blanked data array
-    
-    TODO: Get this to work with mutiple polarizations.
+
+    Notes:
+        Each hit is blanked only in the beam it was found in (df_hits['beam_idx']).
     """
     
     # Setup grid and block dimensions
@@ -124,7 +125,8 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int=4,
             N_grid += 1
         logger.debug(f"blank_hits: Kernel shape (grid, block) {(N_grid, ), (N_threads,)}")
 
-        d_gpu = data_array.data
+        # Kernel blanks in place on a dense float32 (T, B, F) buffer; no-op for such cupy data
+        d_gpu = cp.ascontiguousarray(cp.asarray(data_array.data), dtype=cp.float32)
         N_time, N_beam, N_chan = d_gpu.shape
 
         cidxs_gpu = cp.asarray(df_hits['gulp_channel_idx'], dtype='int32')
@@ -144,7 +146,12 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int=4,
         else:
             bm = BlankHitsMan()
         bm.init(N_time, N_beam, N_chan, N_blank)
-        bm.execute(d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper) 
+        # Beam each hit was found in (older hit tables without beam_idx -> beam 0)
+        if 'beam_idx' in df_hits.columns:
+            beam_gpu = cp.asarray(df_hits['beam_idx'], dtype='int32')
+        else:
+            beam_gpu = cp.zeros(N_blank, dtype='int32')
+        bm.execute(d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper, beam_gpu)
 
         data_array.data = d_gpu
         return data_array

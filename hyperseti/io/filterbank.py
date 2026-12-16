@@ -6,6 +6,14 @@ from hyperseti.thirdparty import sigproc
 from hyperseti.dimension_scale import TimeScale, DimensionScale
 from hyperseti.data_array import DataArray
 
+# Map sigproc 'nbits' header value to numpy dtype (same convention as blimpy).
+# Sub-byte widths (1, 2, 4 bits) cannot be memory-mapped, so are not supported.
+NBITS_TO_DTYPE = {
+    8:  'uint8',
+    16: 'uint16',
+    32: 'float32',
+}
+
 def from_fil(filename: str, mode: str='r') -> DataArray:
     """ Create a DataArray from a sigproc filterbank file
 
@@ -14,13 +22,23 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
         mode (str): File read mode. Default 'r' (readonly).
 
     Returns a DataArray object with mem-mapped filterbank data.
+
+    Notes:
+        Data keep the file's native dtype (uint8, uint16 or float32), as set by
+        the 'nbits' header keyword. They are converted to float32 when copied to
+        the GPU by the pipeline.
     """
     hdr    = sigproc.read_header(filename)
     hdrlen = sigproc.len_header(filename)
     n_int  = sigproc.calc_n_ints_in_file(filename)
     n_beams = hdr.get('nbeams', 1)
     shape  = (n_int,  n_beams, hdr['nchans'])
-    data   = np.memmap(filename=filename, dtype='float32', mode=mode, offset=hdrlen, shape=shape)
+
+    nbits = hdr.get('nbits', 32)
+    if nbits not in NBITS_TO_DTYPE:
+        raise ValueError(f"from_fil: nbits={nbits} is not supported "
+                         f"(supported: {sorted(NBITS_TO_DTYPE)}): {filename}")
+    data   = np.memmap(filename=filename, dtype=NBITS_TO_DTYPE[nbits], mode=mode, offset=hdrlen, shape=shape)
 
     attrs = {'name': os.path.basename(filename),
              'source': hdr['source_name'],
