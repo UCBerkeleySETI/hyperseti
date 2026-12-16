@@ -182,9 +182,12 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int=4,
         #logger.debug(N_pad_lower)
         #logger.debug(N_pad_upper)
 
-        # Convert dedoppler Hz/s into channels/timestep (can't use driftrate_idx in case they used 'stepped')
+        # Convert drift rate (Hz/s) into total channel drift over N_time steps, the dedoppler
+        # kernel's shift (can't use driftrate_idx in case they used 'stepped'). Rounding the
+        # *total* shift keeps the blanked path on the hit; rounding channels per timestep
+        # (as before) let fractional drift rates wander off the track.
         df, dt = data_array.frequency.step.to('Hz').value, data_array.time.step.to('s').value
-        dd_shift_gpu = cp.asarray(np.round(df_hits['drift_rate'] / (df / dt)), dtype='int32')
+        dd_shift_gpu = cp.asarray(np.round(df_hits['drift_rate'].to_numpy() * N_time * dt / df), dtype='int32')
 
         if isinstance(mm, BlankHitsMan):
             bm = mm

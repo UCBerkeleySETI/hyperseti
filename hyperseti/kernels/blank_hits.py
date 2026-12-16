@@ -20,8 +20,9 @@ extern "C" __global__
 
          *data: Data array, (T x P x F) shape
          *cidx: Array of frequency channel index at start t=0
-         *shift: Array of doppler corrections of length B.
-                 shift is total number of channels to shift at time t
+         *shift: Array of doppler corrections of length B: total number of channels
+                 the hit drifts over T timesteps. The offset at timestep t is
+                 trunc(shift * t / T), the same drift path as the dedoppler kernel.
          *beam: Array of beam index for each hit, length B
         */
         {
@@ -39,7 +40,8 @@ extern "C" __global__
           for (int t = 0; t < T; t++) {
 
             // channel index = start_channel + dedoppler offset at this timestep
-            chan = cidx[tid] + (shift[tid] * t);
+            // (integer division truncates toward zero, matching the dedoppler kernel)
+            chan = cidx[tid] + (shift[tid] * t) / T;
             // Start of this hit's beam spectrum at timestep t
             row  = ((long long)t * P + beam[tid]) * F;
 
@@ -116,6 +118,9 @@ class BlankHitsMan(KernelManager):
 
         Args:
             d_gpu (cp.ndarray): float32 C-contiguous data, shape (N_time, N_beam, N_chan)
+            cidxs_gpu (cp.ndarray): Channel index of each hit at t=0 (int32)
+            dd_shift_gpu (cp.ndarray): Total channel drift of each hit over N_time steps (int32)
+            N_pad_lower, N_pad_upper (cp.ndarray): Padding below / above the path (int32)
             beam_gpu (cp.ndarray): Beam index of each hit (int32). Defaults to beam 0.
         """
         if d_gpu.dtype != cp.float32 or not d_gpu.flags.c_contiguous:
@@ -123,7 +128,8 @@ class BlankHitsMan(KernelManager):
         if beam_gpu is None:
             beam_gpu = cp.zeros(self.N_blank, dtype='int32')
         blank_hits_kernel(self._grid, self._block,
-                         (d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper,
+                         (d_gpu, cidxs_gpu, cp.ascontiguousarray(dd_shift_gpu, dtype=cp.int32),
+                          N_pad_lower, N_pad_upper,
                           cp.ascontiguousarray(beam_gpu, dtype=cp.int32),
                           np.int32(self.N_chan), np.int32(self.N_beam), np.int32(self.N_time),
                           np.int32(self.N_blank)))

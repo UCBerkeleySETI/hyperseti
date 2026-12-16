@@ -75,7 +75,7 @@ def test_blank_hits_no_wrap_at_band_edge():
     """ Blanking a hit drifting off the band edge must not touch the next spectrum """
     data = cp.ones((N_TIME, 1, N_CHAN), dtype='float32')
     cidx    = cp.asarray([N_CHAN - 2], dtype='int32')   # starts near top edge
-    shift   = cp.asarray([1], dtype='int32')            # +1 channel per timestep
+    shift   = cp.asarray([N_TIME], dtype='int32')       # total drift over N_TIME steps: +1 channel per timestep
     pad_lo  = cp.asarray([-2], dtype='int32')
     pad_hi  = cp.asarray([2], dtype='int32')
 
@@ -89,3 +89,37 @@ def test_blank_hits_no_wrap_at_band_edge():
     # Hit itself is blanked while on the band, along with padding
     assert d[0, N_CHAN - 2] == 0 and d[0, N_CHAN - 1] == 0 and d[0, N_CHAN - 3] == 0
     assert d[1, N_CHAN - 1] == 0
+
+
+def test_blank_hits_follows_fractional_drift():
+    """ blank_hits_gpu must blank the whole track for non-integer channels/timestep drifts
+
+    Previously the drift was rounded to whole channels per timestep, so e.g. a 1.4 ch/step
+    track was blanked along a 1 ch/step line and its later samples survived.
+    """
+    from hyperseti.dedoppler import dedoppler
+    from hyperseti.hits import hitsearch
+    from hyperseti.blanking import blank_hits_gpu
+
+    T, F = 16, 4096
+    rng = np.random.default_rng(0)
+    for foff in (1.0, -1.0):
+        for rate_ch in (0.3, 1.4, -2.6, 5.7):          # channels per timestep
+            data = rng.normal(0, 1, (T, 1, F)).astype('float32')
+            c0 = 2000
+            track = [c0 + int(np.round(rate_ch * t)) for t in range(T)]
+            for t, c in enumerate(track):
+                data[t, 0, c] += 10.0
+
+            md = {'frequency_start': 1000*u.MHz, 'time_start': Time('2025-01-01T00:00:00'),
+                  'time_step': 1.0*u.s, 'frequency_step': foff*u.Hz,
+                  'dims': ('time', 'beam_id', 'frequency')}
+            d_arr = from_metadata(cp.asarray(data), md)
+            dd = dedoppler(d_arr, max_dd=8.0, plan='optimal')
+            hits = hitsearch(dd, threshold=20, min_fdistance=64)
+            assert hits is not None and len(hits) == 1, (foff, rate_ch)
+
+            d_arr = blank_hits_gpu(d_arr, hits, padding=1)
+            d = cp.asnumpy(d_arr.data)
+            remaining = [t for t, c in enumerate(track) if d[t, 0, c] != 0]
+            assert remaining == [], f"foff={foff} rate={rate_ch}: unblanked timesteps {remaining}"
