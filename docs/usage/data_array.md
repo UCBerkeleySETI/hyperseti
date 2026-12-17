@@ -1,16 +1,16 @@
-## Working with DataArrays
+# Working with DataArrays
 
 The central data structure used in hyperseti is the `DataArray`. It is returned when loading data (fil or h5), and internally. For example:
 
 ```python
-from hyperseti.data_array import from_h5
+from hyperseti.io import from_h5
 darr = from_h5('voyager_data.h5')
 ```
 If you inspect this in jupyter you will see:
 
 <img width="650" alt="image" src="https://user-images.githubusercontent.com/713251/126744321-575ecfc6-9f37-4cff-82b1-8e4351c1eaf9.png">
 
-DataArray is similar to [xarray](http://xarray.pydata.org/en/stable/), in that it labels a numpy-like array with dimensions, scales and attribute metadata.
+DataArray is similar to [xarray](https://docs.xarray.dev/en/stable/), in that it labels a numpy-like array with dimensions, scales and attribute metadata.
 The issue with xarray is that for very large arrays, the coords that describe the axis are also very large (see [pydata:discussion#5166](https://github.com/pydata/xarray/discussions/5156)). For example:
 ```python
 import xarray as xr
@@ -22,10 +22,10 @@ xdata = xr.DataArray(data, coords=[frequency, locs], dims=["frequency", "space"]
 Here, we needed to generate a very large frequency array -- this is slow to create, and uses a lot of memory. For high-time or high-frequency resolution radio data,
 this is problematic. 
 
-### Introducing `DimensionScale`
+## Introducing `DimensionScale`
 
 Hyperseti's solution is a class `DimensionScale`, which attaches to the `DataArray` to describe each axis. 
-A `DimensionScale` pretends it is a numpy array but is actually just composed of three values: start, stop, and step, that is:
+A `DimensionScale` pretends it is a numpy array but is actually just composed of three values: the start value, the step size, and the number of steps, that is:
 ```python
 dim_scale_value = start_value + step_size * i
 ```
@@ -51,7 +51,7 @@ ds_array = np.asarray(ds)
 ds_astropy = ds.generate()
 ```
 
-### Parts of the `DataArray`
+## Parts of the `DataArray`
 
 To construct a DataArray, you need to supply data, dims, scales, and attrs. Here's how to initialize a new array:
 ```python

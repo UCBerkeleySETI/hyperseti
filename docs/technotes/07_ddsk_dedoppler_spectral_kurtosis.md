@@ -1,4 +1,4 @@
-## DDSK Kernel
+# DDSK Kernel
 
 Following on from [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md),
 drifting tones cross frequency bins, so each bin will register a high kurtosis value. If a

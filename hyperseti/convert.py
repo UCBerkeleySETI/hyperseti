@@ -1,0 +1,65 @@
+""" hsconvert: convert hyperseti hit tables to turboSETI .dat or seticore .hits files
+
+Usage:
+    hsconvert hits.csv  --input obs.h5 --to dat
+    hsconvert hits.hitdb --input obs.h5 --to hits --obs-id obs.h5 -o out.hits
+"""
+import os
+from argparse import ArgumentParser
+
+import pandas as pd
+
+from .io.hit_writers import write_dat, write_hits_capnp
+from .io.hit_db import HitDatabase
+
+
+def load_hit_table(filename: str, obs_id: str=None) -> pd.DataFrame:
+    """ Load a hit table from a CSV file or a HitDatabase (.hitdb / .h5) """
+    if filename.endswith('.csv'):
+        return pd.read_csv(filename)
+    db = HitDatabase(filename, mode='r')
+    obs_list = db.list_obs()
+    if obs_id is None:
+        if len(obs_list) != 1:
+            raise ValueError(f"{filename} holds {len(obs_list)} observations; pick one with --obs-id: {obs_list}")
+        obs_id = obs_list[0]
+    return db.get_obs(obs_id)
+
+
+def convert(hits_file: str, input_file: str, to: str, output: str=None, obs_id: str=None,
+            max_drift_rate: float=None, extra_columns: bool=False, stamp_margin: int=40,
+            no_data: bool=False) -> str:
+    """ Convert a hit table file; returns the output filename """
+    hits = load_hit_table(hits_file, obs_id)
+    if output is None:
+        output = os.path.splitext(os.path.basename(input_file))[0] + '.' + to
+    if to == 'dat':
+        write_dat(hits, output, input_file, max_drift_rate=max_drift_rate, extra_columns=extra_columns)
+    elif to == 'hits':
+        write_hits_capnp(hits, output, input_file, stamp_margin=stamp_margin, include_data=not no_data)
+    else:
+        raise ValueError(f"Unknown output type '{to}': use 'dat' or 'hits'")
+    return output
+
+
+def cmd_tool(args=None):
+    """ Command-line entry point """
+    p = ArgumentParser(description="Convert a hyperseti hit table (CSV or hit database) to a "
+                                   "turboSETI .dat or seticore-compatible .hits file")
+    p.add_argument('hits_file', help="hyperseti hit table (.csv, or .hitdb/.h5 hit database)")
+    p.add_argument('--input', '-i', required=True, help="Input data file the hits were found in (.h5/.fil)")
+    p.add_argument('--to', '-t', required=True, choices=('dat', 'hits'), help="Output format")
+    p.add_argument('--output', '-o', default=None, help="Output filename (default: <input>.<to>)")
+    p.add_argument('--obs-id', default=None, help="Observation ID, for hit databases with several")
+    p.add_argument('--max-drift-rate', type=float, default=None, help=".dat header max drift rate (Hz/s)")
+    p.add_argument('--extra-columns', action='store_true', help=".dat: add seticore2 BlkSK and SK columns")
+    p.add_argument('--stamp-margin', type=int, default=40, help=".hits: channels either side of drift path")
+    p.add_argument('--no-data', action='store_true', help=".hits: omit filterbank stamps")
+    a = p.parse_args(args)
+    out = convert(a.hits_file, a.input, a.to, a.output, a.obs_id, a.max_drift_rate,
+                  a.extra_columns, a.stamp_margin, a.no_data)
+    print(f"hsconvert: wrote {out}")
+
+
+if __name__ == '__main__':
+    cmd_tool()

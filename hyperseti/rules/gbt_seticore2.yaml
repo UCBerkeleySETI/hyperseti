@@ -1,0 +1,48 @@
+# Hit screening rules for the Green Bank Telescope (Breakthrough Listen backend),
+# transcribed from seticore2 screen_hit1() (dedoppler.cpp, K. Houston, sc8 branch).
+#
+# Logic (applied to each hit, see hyperseti.screening):
+#   - params = defaults, overridden by every matching region, in file order
+#   - reject if a matching region has reject: true
+#   - reject if blk_sk >= blk_sk_limit                    (block SK, clipped)
+#   - reject if hit_sk >= hit_sk_limit                    (SK along drift path)
+#   - if the hit lies in a broadband segment, or in any listed region, reject when
+#       zero_drift_low < drift_rate < zero_drift_high     (Hz/s)
+# Regions match on the hit's lowest frequency (MHz), inclusive. Later (more specific)
+# regions override earlier ones. Comments give the BL compute node.
+name: gbt_seticore2
+telescope: GBT
+defaults:
+  blk_sk_limit: 2.0
+  hit_sk_limit: 15.0
+  zero_drift_low: -0.1
+  zero_drift_high: 0.1
+regions:
+  - {name: blc47, f_lo: 790, f_hi: 880, hit_sk_limit: 3.0}
+  - {name: blc47a, f_lo: 822, f_hi: 828, blk_sk_limit: 1.5, zero_drift_low: -0.5}
+  - {name: blc47b, f_lo: 855, f_hi: 860, blk_sk_limit: 1.5}
+  - {name: blc75, f_lo: 1130, f_hi: 1260, hit_sk_limit: 3.0}
+  - {name: blc75a, f_lo: 1160, f_hi: 1220, zero_drift_low: -0.5}
+  - {name: blc73_gnss_l1, f_lo: 1525, f_hi: 1585, zero_drift_low: -0.5, zero_drift_high: 0.5, hit_sk_limit: 3.0}
+  - {name: blc73, f_lo: 1600, f_hi: 1605, blk_sk_limit: 1.5}
+  - {name: blc40, f_lo: 2125, f_hi: 2245, zero_drift_low: -0.2, zero_drift_high: 0.2}
+  - {name: blc40_reject, f_lo: 2245, f_hi: 2255, reject: true}
+  - {name: blc35, f_lo: 3740, f_hi: 3945, zero_drift_low: -0.1}
+  - {name: blc35a, f_lo: 3960, f_hi: 3985, zero_drift_low: -0.35, zero_drift_high: 0.35}
+  - {name: blc34, f_lo: 4175, f_hi: 4195, zero_drift_low: -0.1}
+  - {name: blc34a, f_lo: 4195, f_hi: 4200, zero_drift_low: -0.2}
+  - {name: blc30, f_lo: 5055, f_hi: 5070, hit_sk_limit: 2.0}
+  - {name: blc20, f_lo: 6183, f_hi: 6190, blk_sk_limit: 1.5}
+  - {name: blc10, f_lo: 7310, f_hi: 7320, hit_sk_limit: 2.0}
+  - {name: blc05_reject, f_lo: 7423, f_hi: 7430, reject: true}
+  - {name: blc04_reject, f_lo: 7623, f_hi: 7630, reject: true}
+  - {name: blc00, f_lo: 8150, f_hi: 8310, zero_drift_low: -0.1}
+  - {name: blc00a, f_lo: 8330, f_hi: 8380, hit_sk_limit: 2.0}
+  - {name: blc00_reject, f_lo: 8435, f_hi: 8440, reject: true}
+  - {name: blc30a, f_lo: 8990, f_hi: 9002, hit_sk_limit: 2.0}
+  - {name: blc20a, f_lo: 10120, f_hi: 10127, hit_sk_limit: 2.0}
+  - {name: blc12, f_lo: 10740, f_hi: 10775, zero_drift_low: -0.15}
+  - {name: blc11_starlink, f_lo: 10876, f_hi: 11025, zero_drift_low: -0.2}
+  - {name: blc11, f_lo: 11040, f_hi: 11065, zero_drift_low: -0.1}
+  - {name: blc10a, f_lo: 11085, f_hi: 11240, zero_drift_low: -0.1}
+  - {name: blc10b, f_lo: 11245, f_hi: 11255, hit_sk_limit: 2.0}

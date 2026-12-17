@@ -25,6 +25,10 @@ def from_h5(filename: str) -> DataArray:
     attrs = {'name': os.path.basename(filename),
             'source': hdr['source_name'],
              'sky_coord':  SkyCoord(hdr['src_raj'], hdr['src_dej'], unit=('hourangle', 'deg'))}
+    # Optional header values used for coarse channel / telescope-specific processing
+    for key in ('telescope_id', 'machine_id', 'nfpc'):
+        if key in hdr:
+            attrs[key] = int(hdr[key])
     dims  = ('time', 'beam_id', 'frequency')
     scales = {
         'time':      TimeScale('time', hdr['tstart'], hdr['tsamp'], data.shape[0], time_format='mjd', time_delta_format='sec'),

@@ -1,23 +1,46 @@
-## Storing hits with HitDatabase 
+# Storing hits with HitDatabase
 
-Hyperseti implements a simple HDF5-backed database for storing hits from multiple observations. These files can be accessed via the `hyperseti.io.hit_db.HitDatabase` class. 
+Hyperseti can store hits from many observations in one HDF5 file, called a hit database, through the
+`hyperseti.io.hit_db.HitDatabase` class. Each observation keeps its hit table, the pipeline config that
+produced it, and the path of its input file, so you can return to the data later.
 
-The `HitDatabase` class provides:
+The simplest way to create a hit database is to give `find_et` an output file name ending in `.hitdb` or `.h5`:
 
-* `hit_db.list_obs()` - List all observations within the database file.
-* `hit_db.add_obs()`  - Add a new observation to database.
-* `hit_db.get_obs()`  - Retrieve hit data table from the database.
-* `hit_db.get_obs_schema()` - Retrieve a description of the columns based on hit_db schema
-* `hit_db.get_obs_config()` - Retrieve the observation pipeline config YAML (if present)
-* `get_obs_metadata()` - Retrieve metadata about an observation.
-* `hit_db.browse_obs()` - Return a `HitBrowser` object for given obs_id.
+```python
+hit_browser = find_et(voyager_h5, config, gulp_size=2**18, filename_out='voyager.hitdb')
+```
 
-The last of these, `browse_obs()` is very useful and probably the main method of note for most data analysis.
+Note that `find_et` opens the output file in mode `'w'`, which overwrites any existing file and stores one
+observation, named after the input file. To collect several observations in one database, open it yourself
+and add each hit table:
 
-#### Data model notes:
+```python
+import os
+from hyperseti.io.hit_db import HitDatabase
 
-Within the HDF5 file, a new group is created in the root for each observation.
-Table data are a column store, one dataset per column, i.e.:
+db = HitDatabase('survey.hitdb', mode='w')
+for fn in filenames:
+    hit_browser = find_et(fn, config, gulp_size=2**18)
+    db.add_obs(os.path.basename(fn), hit_browser.hit_table, input_filename=fn, config=config)
+db.close()
+```
+
+A `HitDatabase` has the following methods:
+
+* `list_obs()`: list the observations in the database.
+* `add_obs(obs_id, hit_table, input_filename=None, config=None)`: add an observation.
+* `get_obs(obs_id)`: return an observation's hit table as a DataFrame.
+* `get_obs_schema(obs_id)`: return a description of each column, from the schema below.
+* `get_obs_config(obs_id)`: return the pipeline config used for the observation, if stored.
+* `get_obs_metadata(obs_id)`: return metadata about the observation, such as the input file path and hyperseti version.
+* `browse_obs(obs_id, data_array=None)`: return a [`HitBrowser`](hit_browser.md) for the observation.
+
+For most analysis, `browse_obs()` is the method you need: it reloads the input data and lets you plot each hit.
+
+## Data model
+
+Within the HDF5 file, each observation is a group in the root, and its hit table is stored as a column
+store, with one dataset per column:
 
 ```
 GROUP "/" {
@@ -33,129 +56,29 @@ GROUP "/" {
         DATASET ...}
     GROUP ... {
         DATASET ...
-    }  
+    }
 }
 ```
 
-The file format can be identified by the following attributes in the root group:
+These attributes in the root group identify the file format, where `VERSION` is the hyperseti version that
+wrote the file:
 
 ```
 CLASS = 'HYPERSETI_DB'
 VERSION = 'X.Y.Z'
 ```
 
-The database may optionally provide paths to data files for each observation, and a copy of the
-YAML [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) used when running the pipeline. Any additional metadata are stored as attributes. 
+Each observation group may also hold the path of its input data file and a copy of the YAML
+[pipeline config](config.md) used to produce it. Any other metadata are stored as attributes of the group.
 
+## Database schema
 
-#### Database schema
+The file `hyperseti/io/hit_db_schema.yml` describes every column a hit table can contain, with its data
+type, units, and whether every hit table must have it. Columns marked `mandatory: false` appear only when
+the matching option is enabled; for example, `blk_sk` needs `config['preprocess']['blk_sk']`. In the
+`bX_...` and `..._cY` names, `X` is the beam index and `Y` is the polynomial coefficient index. The
+[hit table columns](../pipeline/hitsearch.md#hit-table-columns) section explains how the pipeline computes them.
 
-A description of the hit database columns is provided in `hyperseti.io.hit_db_schema.yml`, reproduced below:
-
-```yaml
-# Version 1.0.0
-# Hit details - primary
-snr:
-  description: Signal-to-noise ratio of detected hit
-  dtype: float32
-  mandatory: true
-f_start:
-  description: Frequency of detected hit at first timestep (MHz)
-  dtype: float64
-  mandatory: true
-  units: MHz
-drift_rate:
-  description: Drift rate trial for detected hit (Hz/s)
-  dtype: float64
-  units: Hz/s
-  mandatory: true
-
-# Primary data indexes
-channel_idx:  
-  description: Index of hit on channel axis
-  dtype: int32
-  mandatory: true
-gulp_channel_idx:  
-  description: Index of hit within gulp, on channel axis
-  dtype: int32
-  mandatory: true
-beam_idx:  
-  description: Index of hit within gulp, on beam/pol axis
-  dtype: int32
-  mandatory: true
-driftrate_idx:
-  description: Index of hit within gulp, on drift rate axis
-  dtype: int32
-  mandatory: true
-
-# Hit details - secondary
-extent_lower:
-  description: Extent of detected signal in doppler space, lower extent (# channels)
-  dtype: int32
-  mandatory: true
-extent_upper:  
-  description: Extent of detected signal in doppler space, upper extent (# channels)
-  dtype: int32
-  mandatory: true
-ddsk:
-  description: Spectral Kurtosis computed along dedoppler path (DDSK)
-  dtype: float32
-  mandatory: false
-
-# Gulp information
-gulp_idx:
-  description: Index of gulp from within the data array
-  dtype: int64
-  mandatory: true
-gulp_size:
-  description: Size of each gulp
-  dtype: int64
-  mandatory: true
-hits_in_gulp:
-  description: Number of hits detected in gulp
-  dtype: int32
-  mandatory: false
-
-# Pipeline information
-n_integration:
-  description: Number of timestep within the file
-  dtype: int32
-  mandatory: true
-n_blank:
-  description: Number of signal blanking iterations in search pipeline
-  dtype: int32
-  mandatory: false
-blank_count:
-  description: Count (index) for signal blanking iteration
-  dtype: int32
-  mandatory: false
-boxcar_size:
-  description: Size of boxcar mean filter used before hit search
-  dtype: int32
-  mandatory: true
-
-# Preprocessing information 
-# Placehold vars: X runs from [0, N_beam], Y runs from [0, N_poly_coeffs]
-n_poly:
-  description: Number of coefficients in polynomial bandpass fit
-  dtype: int32
-  mandatory: false
-bX_gulp_mean:
-  description: Mean computed during preprocessing normalization for beam X (bX)
-  dtype: float32
-  mandatory: false
-bX_gulp_std:
-  description: Stdev computed during preprocessing normalization for beam X (bX)
-  dtype: float32
-  mandatory: false
-bX_gulp_flag_frac:
-  description: Fraction of data flagged with SK flagger during normalization for beam X (bX)
-  dtype: float32
-  mandatory: false
-bX_gulp_poly_cY:
-  description: Polynomial fit coefficient Y (cY), beam X (bX)
-  dtype: float32
-  mandatory: false
+```{literalinclude} ../../hyperseti/io/hit_db_schema.yml
+:language: yaml
 ```
-
-

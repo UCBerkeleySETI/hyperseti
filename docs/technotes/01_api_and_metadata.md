@@ -1,4 +1,4 @@
-## API approach - DEPRECATED
+# API approach - DEPRECATED
 
 ```
 DCP 2023/03/25: This approach had flaws, and we now use `DataArray` objects.
@@ -28,14 +28,14 @@ def dedoppler(data, metadata, ...'):
 Means that the output will be a `DataArray` with dimensions (drift_rate, beam_id, frequency). 
 If the function does *not* return (metadata, data) as its first two arguments, `@datwrapper(dims=None)` must be set.
 
-### Why do this?
+## Why do this?
 
 This is an attempt to allow the user to supply either (data, metadata), or to use a `DataArray` object. For testing,
 and in earlier versions, supplying data/metadata pair was easier. This means within the function, we only have to deal
 with a numpy-like array and a metadata dictionary, which I hope is a little more readable. It is also quite nice to be
 able to see just above the function def what the output dims will be.
 
-### Current issues to fix 
+## Current issues to fix 
 Limitations and annoying things about the `@datwrapper` approach:
 * If you're not careful, and you do something like `data_dedoppler, metadata = dedoppler(data, metadata)`, you can accidentally confuse yourself and use the wrong metadata dict.
 * ~~Currently the datwrapper either doesn't return a `DataArray`, or needs to be told the dims of the new `DataArray`. It would be nice to allow it to return a data array with original dimensions (e.g. normalize and apply_boxcar functions do not change dimensions).~~ *Added 23 Jul 21*

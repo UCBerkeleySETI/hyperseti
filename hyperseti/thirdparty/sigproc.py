@@ -338,7 +338,7 @@ def calc_n_ints_in_file(filename):
     # Load binary data
     h = read_header(filename)
     n_chans = h['nchans']
-    n_ifs   = h['nifs']
+    n_ifs   = h.get('nifs', 1)     # optional keyword, defaults to 1
     idx_data = len_header(filename)
     filesize = os.path.getsize(filename)
     n_bytes_data = filesize - idx_data

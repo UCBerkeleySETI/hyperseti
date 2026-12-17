@@ -1,8 +1,8 @@
-## Dedoppler
+# Dedoppler
 
 Hyperseti uses a brute-force dedoppler GPU kernel, which can also compute the 'DDSK' dedoppler spectral kurtosis (see below).
 
-### DDSK Kernel
+## DDSK Kernel
 
 Following on from [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md),
 drifting tones cross frequency bins, so each bin will register a high kurtosis value. If a
@@ -37,42 +37,48 @@ A bit of real-world testing will be important here to verify when it's useful. B
 * really low values of ddsk probably mean it's local RFI (we would expect some scintillation?).
 
 
-### Doppler smearing
+## Doppler smearing
 
-If a narrowband signal drifts too fast, its power will be smeared across frequency bins.
-
-For each time step, the amount of smearing expected (in number of channels) is given by:
+If a narrowband signal drifts quickly, its power is smeared across several frequency channels within each
+time step. The number of channels smeared in one time step is
 
 ```
-N = integration_time * drift_rate / channel_bw
+N = t * drift_rate / Δf
 ```
 
-For example, a signal with a 10 Hz/s drift rate will drift across 10x channels of 1 Hz width
-in 1 second integration. 
+where `t` is the length of a time step and `Δf` is the channel width. For example, a signal drifting at
+10 Hz/s crosses 10 channels of 1 Hz width in a 1 s time step.
 
-This leads to a O(N) loss in sensitivity, unless smearing is accounted for. In incoherent 
-searches (i.e. on power spectra), a sqrt(N) factor can be retrieved by averaging neighboring
-channels together. 
+Smearing reduces the S/N of a single channel by a factor of about N. In incoherent searches (i.e. on power spectra),
+summing N neighbouring channels recovers a factor of √N of that loss.
 
-In `hyperseti`, a smearing correction can be applied using the `apply_smearing_correction=True` 
-argument in `dedoppler()`. The function that does this is `filter.apply_boxcar_drift`. This
-function applies different boxcar filters depending on the drift rate trial:
+The `apply_smearing_corr=True` argument of `dedoppler()` applies this correction: for every drift-rate trial,
+it averages the number of channels that a signal at that drift rate smears across, scaled to keep the noise
+constant. The pipeline uses a GPU kernel (`kernels.smear_corr`); `dedoppler.apply_boxcar_drift` is the
+equivalent Python version:
 
 ```python
     # Apply boxcar filter to compensate for smearing
-    for boxcar_size in range(2, smearing_nchan_max+1):
+    boxcars = map(int, list(cp.asnumpy(cp.unique(smearing_nchan))))
+    for boxcar_size in boxcars:
         idxs = cp.where(smearing_nchan == boxcar_size)
         # 1. uniform_filter1d computes mean. We want sum, so *= boxcar_size
         # 2. we want noise to stay the same, so divide by sqrt(boxcar_size)
-        # combined 1 and 2 give aa sqrt(boxcar_size) factor
-        data[idxs] = uniform_filter1d(data[idxs], size=boxcar_size, axis=2) * np.sqrt(boxcar_size)
+        if boxcar_size > 1:
+            data_array.data[idxs] = uniform_filter1d(data_array.data[idxs], size=boxcar_size, axis=2) * np.sqrt(boxcar_size)
 ```
 
-### Drift rate plans
+To enable smearing correction in the pipeline, set `config['dedoppler']['apply_smearing_corr'] = True`.
+
+Note that [boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`config['pipeline']['n_boxcar'] > 1`) also
+compensate for smearing, and S/N values are not reliable if you use both. Use one approach or the other;
+smearing correction is generally faster, because it needs only one dedoppler pass per gulp.
+
+## Drift rate plans
 
 The brute-force dedoppler kernel used in hyperseti allows for any set of drift rates to be searched -- they do not have to be uniformly spaced. There are currently two drift rate plans that can be used: `'optimal'` or `'stepped'`. We recommend `'stepped'` for searches and `'optimal'` for follow-up.
 
-#### Optimal plan
+### Optimal plan
 
 In the optimal plan, the drift rate step is set to the dedoppler resolution. The smallest step possible in the dedoppler search is for a signal that drifts across one channel over the full observation; that is:
 
@@ -91,7 +97,7 @@ N_dd = max_dedopp / dd
 
 For example, a search up to 10 Hz/s with 0.01 Hz/s resolution requires 1000 trials. The memory required to store an array with `N_dd` trials and `N_chan` channels in float32 data is `N_dd x N_chan x 4` Byes. If reading 2^20 (~1 million) channels per gulp, 4 GB of memory is required to search up to 10 Hz/s with 0.01 Hz/s resolution. 
 
-#### Stepped plan
+### Stepped plan
 
 The stepped plan is motivated primarily to reduce memory usage. In the stepped plan, the step between drift rates doubles every `T` trials, where `T` is the number of timesteps. This doubling matches up with dedoppler smearing across channels, so works well in tandem with `apply_smearing_corr`. 
  
@@ -99,7 +105,12 @@ The stepped plan is kinda similar to searching your data up to `T` drift trials,
 
 ![optimal-vs-stepped](https://user-images.githubusercontent.com/713251/227719265-2553f687-aebc-4c83-a923-5e304fec601b.png)
 
-### Comparison to turboSETI
+Note that the stepped plan always completes the stage of `T` trials that contains `max_dd`, so it searches beyond
+`max_dd`, by up to a factor of two. For example, the 16-sample Voyager file with `max_dd = 10` Hz/s is searched
+out to ±18.83 Hz/s, and `max_dd = 5` Hz/s out to ±9.34 Hz/s. Hits beyond `max_dd` therefore appear in the
+hit table; to apply a hard limit, filter the table on `drift_rate`, or use the optimal plan, which stops at `max_dd`.
+
+## Comparison to turboSETI
 
 Hyperseti uses a brute force dedoppler algorithm, whereas [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/) uses a computationally efficient [Taylor tree](https://ui.adsabs.harvard.edu/abs/1974A&AS...15..367T). While 'computationally efficient' sounds enticing, the Taylor tree has two drawbacks:
 

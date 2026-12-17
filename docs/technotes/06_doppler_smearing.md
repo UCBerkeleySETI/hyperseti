@@ -1,4 +1,4 @@
-## Doppler smearing
+# Doppler smearing
 
 If a narrowband signal drifts too fast, its power will be smeared across frequency bins.
 
