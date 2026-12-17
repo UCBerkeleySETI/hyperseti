@@ -150,11 +150,20 @@ def test_plotting_extents_pcolormesh_and_overlays(tmp_path):
         },
         {"source": "STEPPED"},
     )
-    fig, ax = imshow_dedopp(dd_arr, xaxis="frequency_mhz", yaxis="driftrate")
+    fig, ax = plt.subplots()
+    imshow_dedopp(dd_arr, xaxis="frequency_mhz", yaxis="driftrate", ax=ax)
     assert len(ax.collections) == 1  # QuadMesh from pcolormesh
     overlay_hits(hits.iloc[:1], ax=ax)
     assert len(ax.collections) == 2
     plt.close(fig)
+
+    # Legacy pyplot colorbar workflow: imshow_dedopp(..., show_colorbar=False); plt.colorbar()
+    fig_cb = plt.figure()
+    plt.clf()
+    imshow_dedopp(dd_arr, xaxis="channel", yaxis="driftrate", show_colorbar=False)
+    cb = plt.colorbar()
+    assert cb is not None
+    plt.close(fig_cb)
 
 
 def test_plot_event_cadence(tmp_path):

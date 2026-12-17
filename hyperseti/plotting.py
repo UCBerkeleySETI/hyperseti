@@ -167,6 +167,9 @@ def _imshow(data_array: DataArray, xaxis: str, yaxis: str,
         kwargs.setdefault('aspect', 'auto')
         im = ax.imshow(data, extent=extent, *args, **kwargs)
 
+    if plt.get_fignums() and ax is plt.gca():
+        plt.sci(im)
+
     ax._hyperseti_plot_meta = meta
 
     if show_colorbar:
