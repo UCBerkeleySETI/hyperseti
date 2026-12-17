@@ -10,6 +10,8 @@ logger = get_logger('hyperseti.dedoppler')
 
 # Threads per block along the frequency axis
 DEDOPP_BLOCK = 256
+# Number of drift trials processed per thread per grid-stride iteration
+D_TILE = 4
 # CUDA limit on gridDim.y / gridDim.z
 MAX_GRID_YZ = 65535
 
@@ -18,14 +20,14 @@ MAX_GRID_YZ = 65535
 # Data layout:  data   (T, B, F) float32, C-contiguous
 #               dedopp (D, B, F) float32, C-contiguous
 # Grid layout:  x -> frequency channel (one thread per channel, guarded by f < F)
-#               y -> dedoppler trial (grid-stride loop, so D may exceed 65535)
+#               y -> dedoppler trial tiles of size D_TILE (grid-stride loop)
 #               z -> beam
 #
 # The drift path for trial d starts at channel f and is offset by
 # trunc(shift[d] * t / T) channels at timestep t. Samples that fall outside
 # [0, F) are skipped, so a path never wraps into a neighbouring spectrum
-# (issue #86). The per-timestep offset is updated incrementally (Bresenham
-# style) so there is no integer division inside the time loop.
+# (issue #86). Each thread reuses the t=0 sample across D_TILE trials and tracks
+# n_valid so edge-truncated SK estimates remain unbiased and zero-division yields NaN.
 _DEDOPP_SRC = r'''
 extern "C" __global__
 void {name}(const float* __restrict__ data,
@@ -33,65 +35,109 @@ void {name}(const float* __restrict__ data,
             float* __restrict__ out_b,
             const int* __restrict__ shift,
             const int F, const int T, const int B, const int D,
-            const float sk_scale)
+            const float n_acc)
 {{
     const int f = blockIdx.x * blockDim.x + threadIdx.x;   // frequency channel
     const int b = blockIdx.z;                              // beam
     if (f >= F) return;                                    // remainder guard
 
-    // Stride between successive timesteps of the same beam, and this beam's base offset
     const long long t_stride = (long long)B * F;
     const float* __restrict__ d_beam = data + (long long)b * F;
+    // At t = 0 every trial samples channel f, so load once and reuse across trials
+    const float v0 = d_beam[f];
+    const int d_stride = gridDim.y * 4;
 
-    for (int d = blockIdx.y; d < D; d += gridDim.y) {{
-        const int s   = shift[d];
-        const int sgn = (s < 0) ? -1 : 1;
-        const int as  = (s < 0) ? -s : s;
-        // |s| * t / T == q_step * t + (r_step * t) / T, tracked without division
-        const int q_step = as / T;
-        const int r_step = as % T;
-        int q = 0;          // trunc(|s| * t / T)
-        int r = 0;          // (|s| * t) mod T
+    for (int d0 = blockIdx.y * 4; d0 < D; d0 += d_stride) {{
+        const int n_rem = min(4, D - d0);
+        int sgn[4], q_step[4], r_step[4], q[4], r[4], n_valid[4];
+        float S1[4], S2[4];
 
-        float S1 = 0.0f;
-        float S2 = 0.0f;
-        for (int t = 0; t < T; t++) {{
-            const int chan = f + sgn * q;                  // C division truncates toward zero
-            if (chan >= 0 && chan < F) {{
-                const float v = d_beam[t * t_stride + chan];
-                S1 += v;
-                {accum_s2}
+        #pragma unroll
+        for (int k = 0; k < 4; k++) {{
+            if (k < n_rem) {{
+                const int s = shift[d0 + k];
+                sgn[k] = (s < 0) ? -1 : 1;
+                const int as = (s < 0) ? -s : s;
+                q_step[k] = as / T;
+                r_step[k] = as % T;
+                // State at t = 1 (r_step < T so carry cannot occur at t = 0)
+                q[k] = q_step[k];
+                r[k] = r_step[k];
+            }} else {{
+                sgn[k] = 1;
+                q_step[k] = 0;
+                r_step[k] = 0;
+                q[k] = 0;
+                r[k] = 0;
             }}
-            // advance offset to timestep t+1
-            q += q_step;
-            r += r_step;
-            if (r >= T) {{ r -= T; q += 1; }}
+            S1[k] = v0;
+            S2[k] = v0 * v0;
+            n_valid[k] = 1;
         }}
 
-        const long long o = ((long long)d * B + b) * F + f;
-        {store}
+        for (int t = 1; t < T; t++) {{
+            const float* __restrict__ d_t = d_beam + (long long)t * t_stride;
+            #pragma unroll
+            for (int k = 0; k < 4; k++) {{
+                if (k < n_rem) {{
+                    const int chan = f + sgn[k] * q[k];
+                    if (chan >= 0 && chan < F) {{
+                        const float v = d_t[chan];
+                        S1[k] += v;
+                        {accum_s2}
+                        n_valid[k] += 1;
+                    }}
+                    q[k] += q_step[k];
+                    r[k] += r_step[k];
+                    if (r[k] >= T) {{ r[k] -= T; q[k] += 1; }}
+                }}
+            }}
+        }}
+
+        #pragma unroll
+        for (int k = 0; k < 4; k++) {{
+            if (k < n_rem) {{
+                const long long o = ((long long)(d0 + k) * B + b) * F + f;
+                {store}
+            }}
+        }}
     }}
 }}
 '''
 
 # Sum along path, normalised by sqrt(T) so S/N matches the input
-_STORE_DD   = 'out_a[o] = S1 * rsqrtf((float)T);'
-# Spectral kurtosis along path. sk_scale = (N_acc*T + 1) / (T - 1), computed in
-# float on the host (the old kernel used integer division here).
-_STORE_SK   = 'out_a[o] = sk_scale * ((float)T * (S2 / (S1 * S1)) - 1.0f);'
-_STORE_DDSK = ('out_a[o] = S1 * rsqrtf((float)T);\n'
-               '        out_b[o] = sk_scale * ((float)T * (S2 / (S1 * S1)) - 1.0f);')
+_STORE_DD = 'out_a[o] = S1[k] * rsqrtf((float)T);'
+# Spectral kurtosis along path using actual n_valid samples, guarding S1 == 0 and n_valid <= 1
+_STORE_SK = (
+    'if (n_valid[k] > 1 && S1[k] != 0.0f) {\n'
+    '                    const float fn = (float)n_valid[k];\n'
+    '                    const float sk_scale = (n_acc * fn + 1.0f) / (fn - 1.0f);\n'
+    '                    out_a[o] = sk_scale * (fn * (S2[k] / (S1[k] * S1[k])) - 1.0f);\n'
+    '                } else {\n'
+    '                    out_a[o] = nanf("");\n'
+    '                }'
+)
+_STORE_DDSK = (
+    'out_a[o] = S1[k] * rsqrtf((float)T);\n'
+    '                if (n_valid[k] > 1 && S1[k] != 0.0f) {\n'
+    '                    const float fn = (float)n_valid[k];\n'
+    '                    const float sk_scale = (n_acc * fn + 1.0f) / (fn - 1.0f);\n'
+    '                    out_b[o] = sk_scale * (fn * (S2[k] / (S1[k] * S1[k])) - 1.0f);\n'
+    '                } else {\n'
+    '                    out_b[o] = nanf("");\n'
+    '                }'
+)
 
 dedoppler_kernel = cp.RawKernel(
     _DEDOPP_SRC.format(name='dedopplerKernel', accum_s2='', store=_STORE_DD),
     'dedopplerKernel')
 
 dedoppler_kurtosis_kernel = cp.RawKernel(
-    _DEDOPP_SRC.format(name='dedopplerKurtosisKernel', accum_s2='S2 += v * v;', store=_STORE_SK),
+    _DEDOPP_SRC.format(name='dedopplerKurtosisKernel', accum_s2='S2[k] += v * v;', store=_STORE_SK),
     'dedopplerKurtosisKernel')
 
 dedoppler_with_kurtosis_kernel = cp.RawKernel(
-    _DEDOPP_SRC.format(name='dedopplerWithKurtosisKernel', accum_s2='S2 += v * v;', store=_STORE_DDSK),
+    _DEDOPP_SRC.format(name='dedopplerWithKurtosisKernel', accum_s2='S2[k] += v * v;', store=_STORE_DDSK),
     'dedopplerWithKurtosisKernel')
 
 _KERNELS = {'dedoppler': dedoppler_kernel,
@@ -100,17 +146,18 @@ _KERNELS = {'dedoppler': dedoppler_kernel,
 
 
 class DedopplerMan(KernelManager):
-    """ Kernel manager for brute-force dedoppler kernels """
+    """Kernel manager for brute-force dedoppler kernels."""
+
     def __init__(self):
         super().__init__('DedopplerMan')
-        self.N_time  = None
-        self.N_chan  = None
-        self.N_beam  = None
-        self.N_dopp  = None
-        self.kernel  = None
+        self.N_time = None
+        self.N_chan = None
+        self.N_beam = None
+        self.N_dopp = None
+        self.kernel = None
 
     def init(self, N_time: int, N_beam: int, N_chan: int, N_dopp: int, kernel='dedoppler'):
-        """ Initialize (or reinitialize) kernel
+        """Initialize (or reinitialize) kernel.
 
         Args:
             N_time (int): Number of timesteps in input data
@@ -125,35 +172,34 @@ class DedopplerMan(KernelManager):
         if N_beam > MAX_GRID_YZ:
             raise RuntimeError(f"DedopplerMan: N_beam={N_beam} exceeds CUDA grid limit ({MAX_GRID_YZ})")
 
-        reinit = False
-        if N_time != self.N_time: reinit = True
-        if N_chan != self.N_chan: reinit = True
-        if N_beam != self.N_beam: reinit = True
-        if N_dopp != self.N_dopp: reinit = True
-        if kernel != self.kernel: reinit = True
+        reinit = (
+            N_time != self.N_time
+            or N_chan != self.N_chan
+            or N_beam != self.N_beam
+            or N_dopp != self.N_dopp
+            or kernel != self.kernel
+        )
 
         if reinit:
-            logger.debug(f'DedopplerMan: Reinitializing')
+            logger.debug('DedopplerMan: Reinitializing')
             self.N_time = N_time
             self.N_chan = N_chan
             self.N_beam = N_beam
             self.N_dopp = N_dopp
             self.kernel = kernel
 
-            # Allocate GPU memory for dedoppler output. Kernels write every element,
-            # so cp.empty is sufficient (no need to zero-fill).
-            self.workspace = {}
+            self.workspace.clear()
             self.workspace['dedopp'] = cp.empty((N_dopp, N_beam, N_chan), dtype=cp.float32)
             if self.kernel == 'ddsk':
                 self.workspace['dedopp_sk'] = cp.empty((N_dopp, N_beam, N_chan), dtype=cp.float32)
 
-            # Grid: ceil(F / block) along frequency, trials along y (grid-stride if > limit), beams along z
             F_grid = (N_chan + DEDOPP_BLOCK - 1) // DEDOPP_BLOCK
-            self._grid  = (int(F_grid), int(min(N_dopp, MAX_GRID_YZ)), int(N_beam))
+            D_grid = min((N_dopp + D_TILE - 1) // D_TILE, MAX_GRID_YZ) if N_dopp > 0 else 1
+            self._grid = (int(F_grid), int(D_grid), int(N_beam))
             self._block = (DEDOPP_BLOCK,)
 
-    def execute(self, data_array: DataArray, dd_shifts_gpu: cp.ndarray, boxcar_size: int=1) -> DataArray:
-        """ Execute kernel to compute dedoppler array
+    def execute(self, data_array: DataArray, dd_shifts_gpu: cp.ndarray, boxcar_size: int = 1):
+        """Execute kernel to compute dedoppler array.
 
         Args:
             data_array (DataArray): Input data, shape (N_time, N_beam, N_chan)
@@ -161,23 +207,17 @@ class DedopplerMan(KernelManager):
             boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none)
 
         Returns:
-            dedopp (cp.ndarray): (N_dopp, N_beam, N_chan) array; plus dedopp_sk if kernel == 'ddsk'.
-                                 These are workspace buffers, overwritten on the next call.
+            cp.ndarray or tuple[cp.ndarray, cp.ndarray]: Workspace dedoppler buffer(s).
         """
         ws = self.workspace
-        # Calculate number of integrations within each (time-averaged) channel
-        samps_per_sec = np.abs((1.0 / data_array.frequency.step).to('s').value) / 2 # Nyq sample rate for channel
-        N_acc = int(data_array.time.step.to('s').value / samps_per_sec)
 
-        # Kernels index a dense (T, B, F) float32 buffer by raw pointer. This is a no-op for
-        # float32 C-contiguous cupy data; otherwise (e.g. uint8/uint16 filterbank data,
-        # numpy input, or a strided view) it makes one contiguous float32 copy.
         d_gpu = cp.ascontiguousarray(cp.asarray(data_array.data), dtype=cp.float32)
         if d_gpu.shape != (self.N_time, self.N_beam, self.N_chan):
-            raise RuntimeError(f"DedopplerMan: data shape {d_gpu.shape} does not match init() "
-                               f"({self.N_time}, {self.N_beam}, {self.N_chan})")
+            raise RuntimeError(
+                f"DedopplerMan: data shape {d_gpu.shape} does not match init() "
+                f"({self.N_time}, {self.N_beam}, {self.N_chan})"
+            )
 
-        # Apply boxcar filter along frequency (axis 2), all beams at once
         if boxcar_size > 1:
             d_gpu = apply_boxcar(d_gpu, boxcar_size=boxcar_size, axis=2, mode='gaussian')
 
@@ -185,20 +225,33 @@ class DedopplerMan(KernelManager):
         if shifts.size != self.N_dopp:
             raise RuntimeError(f"DedopplerMan: got {shifts.size} shifts, expected {self.N_dopp}")
 
-        # SK prefactor, computed in floating point. T == 1 has no defined SK.
         T = self.N_time
-        sk_scale = (N_acc * T + 1.0) / (T - 1.0) if T > 1 else np.nan
         if self.kernel in ('kurtosis', 'ddsk'):
+            df_hz = abs(float(data_array.frequency.step.to('Hz').value))
+            dt_s = float(data_array.time.step.to('s').value)
+            N_acc = max(1, int(round(2.0 * dt_s * df_hz)))
             logger.debug(f'dedoppler {self.kernel}: rescaling SK by N_acc={N_acc}')
+        else:
+            N_acc = 1
 
         out_a = ws['dedopp']
-        out_b = ws['dedopp_sk'] if self.kernel == 'ddsk' else ws['dedopp']   # out_b unused unless ddsk
-        _KERNELS[self.kernel](self._grid, self._block,
-                              (d_gpu, out_a, out_b, shifts,
-                               np.int32(self.N_chan), np.int32(T), np.int32(self.N_beam),
-                               np.int32(self.N_dopp), np.float32(sk_scale)))
+        out_b = ws['dedopp_sk'] if self.kernel == 'ddsk' else ws['dedopp']
+        _KERNELS[self.kernel](
+            self._grid,
+            self._block,
+            (
+                d_gpu,
+                out_a,
+                out_b,
+                shifts,
+                np.int32(self.N_chan),
+                np.int32(T),
+                np.int32(self.N_beam),
+                np.int32(self.N_dopp),
+                np.float32(N_acc),
+            ),
+        )
 
         if self.kernel == 'ddsk':
             return ws['dedopp'], ws['dedopp_sk']
-        else:
-            return ws['dedopp']
+        return ws['dedopp']

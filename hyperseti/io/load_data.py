@@ -4,6 +4,7 @@ from .setigen import from_setigen
 from ..data_array import from_metadata, DataArray
 from hyperseti.thirdparty import sigproc
 
+import os
 import h5py
 
 def load_data(filename: str) -> DataArray:
@@ -22,11 +23,12 @@ def load_data(filename: str) -> DataArray:
 
     if isinstance(filename, DataArray):
         ds = filename           # User has actually supplied a DataArray
-    elif isinstance(filename, str):
-        if h5py.is_hdf5(filename):
-            ds = from_h5(filename)
-        elif sigproc.is_filterbank(filename):
-            ds = from_fil(filename)
+    elif isinstance(filename, (str, os.PathLike)):
+        path = os.fspath(filename)
+        if h5py.is_hdf5(path):
+            ds = from_h5(path)
+        elif sigproc.is_filterbank(path):
+            ds = from_fil(path)
         else:
             raise RuntimeError("Only HDF5/filterbank files or DataArray/setigen.Frame objects are currently supported")
     else:

@@ -3,7 +3,7 @@
 A rule set (YAML file or dict) has the form:
 
     name: gbt_seticore2
-    telescope: GBT              # rule set only applies to this telescope (name or sigproc ID)
+    telescope: GBT              # rule set only applies to this telescope (name, sigproc ID, or list)
     defaults:                   # parameters applied to every hit
       blk_sk_limit: 2.0         #   reject if blk_sk >= limit
       hit_sk_limit: 15.0        #   reject if hit_sk >= limit
@@ -15,7 +15,9 @@ A rule set (YAML file or dict) has the form:
     regions:                    # frequency ranges (MHz, inclusive, on lowest hit frequency)
       - {name: blc47, f_lo: 790, f_hi: 880, hit_sk_limit: 3.0}
       - {name: bad, f_lo: 2245, f_hi: 2255, reject: true}
-      - {name: x, f_lo: 1, f_hi: 2, telescope: ATA}   # a region may name its own telescope
+      - {name: x, f_lo: 1, f_hi: 2, telescope: GBT}   # regions may also restrict by telescope
+                                                       # (omitting top-level telescope lets multi-telescope
+                                                       # rule sets apply different regions per telescope)
 
 Matching regions override the defaults in file order, so list specific sub-ranges
 after the wider range they sit in. Rule sets shipped with hyperseti are in
@@ -57,6 +59,16 @@ DEFAULT_PARAMS = {
     'reject': False,
 }
 
+_FLOAT_PARAMS = (
+    'blk_sk_limit',
+    'hit_sk_limit',
+    'zero_drift_low',
+    'zero_drift_high',
+    'zero_drift_tol',
+    'max_flag_frac',
+)
+_BOOL_PARAMS = ('drop_zero_drift', 'reject')
+
 
 def load_rules(rules) -> dict:
     """ Load a rule set from a dict, a YAML file path, or the name of a bundled rule set """
@@ -82,7 +94,85 @@ def _applies(tel, obs_tel_id) -> bool:
     return any(telescope_id(t) == obs_tel_id for t in tels)
 
 
-def screen_hits(hits: pd.DataFrame, rules, telescope=None, drop: bool=False) -> pd.DataFrame:
+def _parse_tel_id(t):
+    """Parse a telescope name or sigproc ID into an int ID, or None if missing/NaN."""
+    if t is None:
+        return None
+    try:
+        if pd.isna(t):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(t, (float, np.floating)):
+        if float(t).is_integer():
+            return int(t)
+        raise ValueError(f"Unknown telescope '{t}'")
+    if isinstance(t, str):
+        s = t.strip()
+        if not s:
+            return None
+        if s.lstrip('+-').isdigit():
+            return int(s)
+    return telescope_id(t)
+
+
+def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int):
+    """Extract per-hit integer telescope IDs, validity mask, and first valid ID."""
+    if telescope is not None:
+        tid = _parse_tel_id(telescope)
+        if tid is None:
+            return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
+        return np.full(n, tid, dtype='int64'), np.ones(n, dtype=bool), tid
+
+    if 'telescope_id' in hits.columns:
+        col = hits['telescope_id']
+        if np.issubdtype(col.dtype, np.integer):
+            tel_ids_arr = col.to_numpy(dtype='int64')
+            tel_valid = np.ones(n, dtype=bool)
+            first_tid = int(tel_ids_arr[0]) if n > 0 else None
+            return tel_ids_arr, tel_valid, first_tid
+
+        tel_ids_arr = np.full(n, -1, dtype='int64')
+        tel_valid = np.zeros(n, dtype=bool)
+        cache = {}
+        raw = col.to_numpy()
+        for idx in range(n):
+            val = raw[idx]
+            try:
+                if val in cache:
+                    parsed = cache[val]
+                else:
+                    parsed = _parse_tel_id(val)
+                    cache[val] = parsed
+            except TypeError:
+                parsed = _parse_tel_id(val)
+            if parsed is not None:
+                tel_ids_arr[idx] = parsed
+                tel_valid[idx] = True
+        first_tid = int(tel_ids_arr[0]) if (n > 0 and tel_valid[0]) else None
+        return tel_ids_arr, tel_valid, first_tid
+
+    return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
+
+
+def _applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -> np.ndarray:
+    """Boolean mask of hits whose telescope matches ``tel``."""
+    if tel is None:
+        return np.ones(n, dtype=bool)
+    tels = tel if isinstance(tel, (list, tuple)) else [tel]
+    allowed = [parsed for t in tels if (parsed := _parse_tel_id(t)) is not None]
+    if not allowed:
+        return np.zeros(n, dtype=bool)
+    return tel_valid & np.isin(tel_ids_arr, allowed)
+
+
+def screen_hits(
+    hits: pd.DataFrame,
+    rules,
+    telescope=None,
+    drop: bool = False,
+    reject_nan: bool = True,
+) -> pd.DataFrame:
     """ Apply a screening rule set to a hit table
 
     Args:
@@ -92,6 +182,8 @@ def screen_hits(hits: pd.DataFrame, rules, telescope=None, drop: bool=False) -> 
         telescope (str or int): observing telescope (name or sigproc ID). If None,
                                 the hits' telescope_id column is used if present.
         drop (bool): if True, return only hits that pass
+        reject_nan (bool): if True (default), treat NaN values in blk_sk, hit_sk, or
+                           flag_frac as failing when a limit is configured.
 
     Returns:
         hits (pd.DataFrame): copy with screen_pass and screen_flags columns added
@@ -101,85 +193,101 @@ def screen_hits(hits: pd.DataFrame, rules, telescope=None, drop: bool=False) -> 
     n = len(hits)
     flags = np.zeros(n, dtype='int32')
 
-    # Observing telescope for each hit (None if unknown)
-    if telescope is not None:
-        tel_ids = [telescope_id(telescope)] * n
-    elif 'telescope_id' in hits.columns:
-        tel_ids = [int(t) for t in hits['telescope_id'].to_numpy()]
-    else:
-        tel_ids = [None] * n
+    # Observing telescope for each hit (-1 / tel_valid=False if unknown)
+    tel_ids_arr, tel_valid, first_tid = _extract_tel_ids(hits, telescope, n)
 
     # A rule set naming a telescope only applies to hits from that telescope
-    applies = np.array([_applies(rules.get('telescope'), t) for t in tel_ids], dtype=bool)
+    applies = _applies_mask(rules.get('telescope'), tel_ids_arr, tel_valid, n)
     if n > 0 and not applies.any():
         logger.warning(f"screen_hits: rule set '{rules.get('name')}' is for telescope "
-                       f"{rules.get('telescope')}, observation telescope_id={tel_ids[0]}: not applied")
+                       f"{rules.get('telescope')}, observation telescope_id={first_tid}: not applied")
 
     # Lowest frequency touched by each hit (seticore2 matches on freq_MHz1)
-    f_lo_hit = hits['f_start'].to_numpy()
+    f_lo_hit = hits['f_start'].to_numpy(dtype='float64')
     if 'f_end' in hits.columns:
-        f_lo_hit = np.minimum(f_lo_hit, hits['f_end'].to_numpy())
-    drift = hits['drift_rate'].to_numpy()
+        f_lo_hit = np.minimum(f_lo_hit, hits['f_end'].to_numpy(dtype='float64'))
+    drift = hits['drift_rate'].to_numpy(dtype='float64')
 
-    # Per-hit parameters: defaults, then each matching region in order
+    # Per-hit parameters: typed vectors initialized from defaults, then matching regions in order
     base = dict(DEFAULT_PARAMS)
     base.update(rules.get('defaults', {}) or {})
-    params = {k: np.array([base[k]] * n, dtype=object) for k in DEFAULT_PARAMS}
+    params = {}
+    for k in _FLOAT_PARAMS:
+        val = np.nan if base[k] is None else float(base[k])
+        params[k] = np.full(n, val, dtype='float64')
+    for k in _BOOL_PARAMS:
+        params[k] = np.full(n, bool(base[k]), dtype=bool)
+
     special = np.zeros(n, dtype=bool)
     for reg in rules.get('regions', []) or []:
         tel = reg.get('telescope', None)
         sel = (f_lo_hit >= reg['f_lo']) & (f_lo_hit <= reg['f_hi'])
         if tel is not None:
-            sel &= np.array([_applies(tel, t) for t in tel_ids], dtype=bool)
+            sel &= _applies_mask(tel, tel_ids_arr, tel_valid, n)
         if not sel.any():
             continue
         special |= sel
-        for k in DEFAULT_PARAMS:
+        for k in _FLOAT_PARAMS:
             if k in reg:
-                params[k][sel] = reg[k]
+                params[k][sel] = np.nan if reg[k] is None else float(reg[k])
+        for k in _BOOL_PARAMS:
+            if k in reg:
+                params[k][sel] = bool(reg[k])
 
     def _col(name):
         if name in hits.columns:
-            return hits[name].to_numpy()
+            return hits[name].to_numpy(dtype='float64')
         return None
 
     def _limit(name):
         v = params[name]
-        has = np.array([x is not None for x in v])
-        return has, np.array([np.inf if x is None else x for x in v], dtype='float64')
+        has = ~np.isnan(v)
+        return has, np.where(has, v, np.inf)
 
-    flags[params['reject'].astype(bool)] |= SCREEN_FLAGS['region_reject']
+    flags[params['reject']] |= SCREEN_FLAGS['region_reject']
 
     blk = _col('blk_sk')
     has, lim = _limit('blk_sk_limit')
     if blk is not None:
-        flags[has & (blk >= lim)] |= SCREEN_FLAGS['blk_sk']
+        bad = has & (blk >= lim)
+        if reject_nan:
+            bad |= has & np.isnan(blk)
+        flags[bad] |= SCREEN_FLAGS['blk_sk']
     elif has.any():
         logger.debug("screen_hits: no blk_sk column, skipping block SK check")
 
     hsk = _col('hit_sk')
     has, lim = _limit('hit_sk_limit')
     if hsk is not None:
-        flags[has & (hsk >= lim)] |= SCREEN_FLAGS['hit_sk']
+        bad = has & (hsk >= lim)
+        if reject_nan:
+            bad |= has & np.isnan(hsk)
+        flags[bad] |= SCREEN_FLAGS['hit_sk']
     elif has.any():
         logger.debug("screen_hits: no hit_sk column, skipping hit SK check")
 
-    in_bb = _col('in_bb_segment')
-    in_bb = np.zeros(n, dtype=bool) if in_bb is None else in_bb.astype(bool)
+    in_bb = hits['in_bb_segment'].to_numpy(dtype=bool) if 'in_bb_segment' in hits.columns else np.zeros(n, dtype=bool)
     has_lo, lo = _limit('zero_drift_low')
     has_hi, hi = _limit('zero_drift_high')
-    lo[~has_lo], hi[~has_hi] = 0.0, 0.0
-    veto = (in_bb | special) & (has_lo | has_hi) & (drift > lo) & (drift < hi)
+    lo_val = np.where(has_lo, lo, 0.0)
+    hi_val = np.where(has_hi, hi, 0.0)
+    above_lo = np.where(has_lo, drift > lo_val, drift >= 0.0)
+    below_hi = np.where(has_hi, drift < hi_val, drift <= 0.0)
+    veto = (in_bb | special) & (has_lo | has_hi) & above_lo & below_hi
     flags[veto] |= SCREEN_FLAGS['zero_drift_bb']
 
-    dz = params['drop_zero_drift'].astype(bool)
-    tol = params['zero_drift_tol'].astype('float64')
+    dz = params['drop_zero_drift']
+    tol_raw = params['zero_drift_tol']
+    tol = np.where(np.isnan(tol_raw), DEFAULT_PARAMS['zero_drift_tol'], tol_raw)
     flags[dz & (np.abs(drift) < tol)] |= SCREEN_FLAGS['zero_drift']
 
     ff = _col('flag_frac')
     has, lim = _limit('max_flag_frac')
     if ff is not None:
-        flags[has & (ff > lim)] |= SCREEN_FLAGS['flag_frac']
+        bad = has & (ff > lim)
+        if reject_nan:
+            bad |= has & np.isnan(ff)
+        flags[bad] |= SCREEN_FLAGS['flag_frac']
 
     flags[~applies] = 0
     hits['screen_pass'] = flags == 0

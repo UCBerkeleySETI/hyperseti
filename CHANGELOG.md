@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to `hyperseti` are documented in this file.
+
+## [Unreleased]
+
+### CPU-Only Installation & Non-GPU Support
+- Made `cupy` optional in `pyproject.toml`, adding optional extras (`gpu`, `cuda12`, `cuda13`, `cuda11`, `capnp`) so users can install and import `hyperseti` on CPU-only machines (e.g., laptops, macOS, login nodes).
+- Decoupled top-level `cupy` imports via `hyperseti.gpu` (`HAS_CUPY`, `require_cupy`, `is_cupy_array`, `to_numpy`, `as_gpu`) with actionable `ImportError` guidance when GPU-only entry points (`find_et`, `GulpPipeline`, `hitsearch`, `findET`) are invoked without CuPy.
+- Added native CPU (NumPy/SciPy) support for `normalize()`, `moving_average_bandpass()`, and `apply_boxcar()` alongside GPU arrays.
+- Deferred GPU kernel imports in `pipeline.py` and `findET.py` so `hyperseti.pipeline`, `hyperseti.findET`, `findET --help`, and `findET --version` work without CuPy.
+- Re-exported CPU-friendly APIs directly from top-level `hyperseti` (`DataArray`, `from_metadata`, `split_metadata`, `load_data`, `from_h5`, `from_fil`, `HitDatabase`, `HitBrowser`, `imshow_waterfall`, `imshow_dedopp`, `overlay_hits`, `plot_event`, `screen_hits`, `describe_flags`, `find_events`, `find_et_cadence`).
+- Updated `hyperseti.convert.load_hit_table()` to close `HitDatabase` handles with a context manager.
+
+### HitBrowser, HitDatabase & Plotting
+- **HitBrowser** (`hyperseti/hit_browser.py`):
+  - Added `filter()`, `query()`, `sort_values()`, `head()`, `view_hits()` contact sheets, `interact()` notebook widget, `to_csv()`, `to_dat()`, `to_hits()`, context-manager support (`with ...` / `close()`), and `_repr_html_()`.
+  - Added pure-CPU `_dedoppler_stamp_cpu()` so `view_hit(..., plot='dedoppler'|'ddsk'|'dual')` works without a GPU.
+  - Fixed drift-padding unit scaling (`drift_rate * t_elapsed / f_step`), band-edge clamping, multi-beam `b{beam_idx}_` lookup in `extract_hit()`, and signed drift step resolution (`abs(delta_dd)`).
+  - Updated `to_db()` defaults (`mode='a', overwrite=False`) to prevent accidental overwriting of multi-observation databases.
+- **HitDatabase** (`hyperseti/io/hit_db.py`, `hit_db_schema.yml`):
+  - Added `mode='a'` append support, `add_obs(..., overwrite=False)`, `remove_obs()`, `summary()`, `to_dataframe()`, `query()`, `browse_obs(data_dir=...)` relocation fallback, context-manager/len/contains/getitem/repr helpers, `lzf` HDF5 compression, and safe `getpass.getuser()` / `created_at` metadata.
+  - Fixed schema units for `frequency_step` / `driftrate_step` (`Hz` / `Hz/s`) and `^b(\d+)_(\w+)$` regex pattern matching.
+- **Plotting** (`hyperseti/plotting.py`):
+  - Converted plotting functions (`imshow_waterfall`, `imshow_dedopp`, `overlay_hits`) to return `(fig, ax)` and accept `ax=`, `percentile=`, `log=`, while still registering `plt.sci(im)` for pyplot workflows.
+  - Replaced `imshow` with `pcolormesh` for non-uniform (`stepped`) drift-rate axes and fixed sub-2 Hz floating-point extent calculation in `_get_extent()`.
+  - Upgraded `overlay_hits()` to plot drift trajectories on waterfalls (`t` vs `f(t)`) and markers on dedoppler plots; added `plot_event()` for cadence stamp plotting.
+
+### Cadence Event Search & Hit Screening
+- **HDBSCAN Cadence Search** (`hyperseti/cadence.py`, `hyperseti/cadence_cluster.py`):
+  - Added `HDBSCANEventSearch` (`method='hdbscan'`) and `label_hits()` combining $O(N \log N)$ pre-filtering (`prefilter_candidates`), midpoint-frequency + SK/property HDBSCAN track clustering, drifting/static frequency comb detection, and non-local property clustering.
+- **SeticoreEventSearch & Cadence Runner** (`hyperseti/cadence.py`):
+  - Upgraded `SeticoreEventSearch` with NumPy/searchsorted indexing (preserving integer hit column dtypes), multi-beam isolation (`beam_idx`), drift-interval overlap checking in Step 3 (`count_overlap`), optional `max_drift_diff`, empty-`scans` guards, and typed empty DataFrames.
+  - Fixed `find_et_cadence()` to close each `HitBrowser` via `try...finally` and reject a single `filename_out` across multi-scan cadences.
+- **Hit Screening** (`hyperseti/screening.py`):
+  - Vectorized per-hit parameter arrays using typed `float64`/`bool` arrays instead of `dtype=object` arrays.
+  - Added `reject_nan: bool = True` (fail-closed handling for `NaN` values in `blk_sk`, `hit_sk`, `flag_frac`), safe `telescope_id` parsing (`NaN`/floats/names), single-sided `zero_drift_low`/`zero_drift_high` boundary fixes so `drift_rate == 0.0` is vetoed, and `zero_drift_tol: None` fallback.
+
+### CUDA Kernels, Signal Processing & Pipeline
+- **CUDA Kernels & Blankers** (`hyperseti/kernels/`, `hyperseti/blanking.py`, `hyperseti/utils.py`):
+  - Fixed `KernelManager.info()` and removed global `mempool.free_all_blocks()` from `KernelManager.__del__()`.
+  - Replaced 2-pass NMS in `peak_finder.py` with single-pass `filterAdjacentKernel`, `NaN` propagation guards, and workspace `keep_mask_gpu`.
+  - Parallelized and shared-memory-tiled `smear_corr.py` with `cp.empty` workspace reuse.
+  - Added `D_TILE=4` register tiling and `n_valid`/`S1 == 0` SK guards in `kernels/dedoppler.py`.
+  - Fixed `blank_hits.py` and `blanking.py` (64-bit shift arithmetic, inclusive clamped edge padding, empty DataFrame guards, CPU `blank_hit` bounds checks, and `blank_hits()` MHz/Hz `Quantity` conversion).
+  - Updated `@timeme` in `utils.py` to use `perf_counter()` with CUDA stream synchronization and `functools.wraps`.
+- **Signal Processing & Pipeline** (`hyperseti/kurtosis.py`, `hyperseti/normalize.py`, `hyperseti/dedoppler.py`, `hyperseti/hits.py`, `hyperseti/rfi.py`, `hyperseti/pipeline.py`, `hyperseti/findET.py`):
+  - Unified `rfi.n_accumulations` (`max(1, round(2 * tsamp * |df|))`).
+  - Fixed `kurtosis.py` (`float64` accumulation, Nita & Gary 2010 generalized SK variance, GPU thread race fix, 2D beam padding fix).
+  - Stabilized polynomial bandpass fitting on rescaled `[-1, 1]` coordinates, added 2D mask support and in-place `nan_to_num` in `normalize.py`.
+  - Fixed `dedoppler.py` (`uniform_filter1d` import, narrow `[min_dd, max_dd]` bounds, avoided `preprocess` deepcopy, signed `dedoppler_simple` shifts).
+  - Replaced per-hit GPU sync loop in `hits.py` with `signalExtentKernel`, fixed `threshold < 5`, MHz extent units, slice origin (`fs.start is None`), and optional `use_physical_drift` in `merge_hits()`.
+  - Fixed `block_sk` (`posinf`/`neginf`) and batched `hit_features` with `blank_mask` support in `rfi.py`.
+  - Fixed `GulpPipeline` / `find_et` (`mm_sc` pass-through, `blank_hits: False`, scalar blanking options, skip final blanking, `n_overlap` dedup, 0-hit screening, `log_output` path/cleanup) and added missing `--config` check in `findET.py`.
+
+### Core Data Model, Security & Packaging
+- Fixed `DimensionScale`, `TimeScale`, `ArrayBasedDimensionScale`, and `DataArray` slicing/indexing/nested `sel()`, `iterate_through_data()` edge cases, `attrs` isolation, `beam_id` step (`1`), and resource `close()` cleanup (`hyperseti/dimension_scale.py`, `hyperseti/data_array.py`).
+- Added `os.PathLike` support in I/O loaders, switched config/schema YAML loaders to `yaml.safe_load`, fixed `write_dat`/`write_hits_capnp` file handle leaks and partial coarse-channel clamping, fixed `tsdat.py` (`foff * 1e6`), `log.py` mutable defaults, and `test_data/__init__.py` `fch1` (`hyperseti/io/`, `hyperseti/tsdat.py`, `hyperseti/log.py`).
+- Raised minimum Python to `>=3.11` and updated dependency floors in `pyproject.toml`, `docs/requirements.txt`, and `requirements.yaml` to resolve all 72 GitHub Dependabot alerts; removed obsolete `hyperfrost`, `codecov`, `pytest-runner`, and `pytest-codecov` references.

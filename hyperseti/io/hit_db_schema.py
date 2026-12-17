@@ -10,8 +10,7 @@ from ..version import HYPERSETI_VERSION
 HERE = Path(__file__).parent.absolute()
 SCHEMA_YML_PATH = os.path.join(HERE, 'hit_db_schema.yml')
 SCHEMA_DICT = load_config(SCHEMA_YML_PATH)
-SCHEMA_DICT['_schema_path'] = SCHEMA_YML_PATH
-SCHEMA_DICT['_schema_version'] = HYPERSETI_VERSION
+SCHEMA_VERSION = HYPERSETI_VERSION
 
 def get_col_schema(name: str) -> dict:
     """ Read column information from schema 
@@ -27,8 +26,8 @@ def get_col_schema(name: str) -> dict:
     """
     
     # Regex: does col start with b0_ ... bX_
-    pat_beam = r'b(\d+)_(\w+)'
-    beam_match = re.search(pat_beam, name)
+    pat_beam = r'^b(\d+)_(\w+)$'
+    beam_match = re.match(pat_beam, name)
     if beam_match:
         beam_id = beam_match.group(1)
         col_name = beam_match.group(2)

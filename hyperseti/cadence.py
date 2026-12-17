@@ -139,22 +139,88 @@ def check_cadence(scans: list, rtol: float=1e-6):
             logger.warning(f"OFF scan {s.filename} has the ON source name '{s.source}'")
 
 
+class _ScanChannelIndex:
+    """Pre-extracted channel and drift-interval index for a prepared scan (or beam)."""
+
+    def __init__(self, row_pos: np.ndarray, i0: np.ndarray, i1: np.ndarray,
+                 f_start: np.ndarray, drift_rate: np.ndarray):
+        self.row_pos = row_pos
+        self.i0 = i0
+        self.i1 = i1
+        self.f_start = f_start
+        self.drift_rate = drift_rate
+
+        if len(i0):
+            i_lo = np.minimum(i0, i1)
+            i_hi = np.maximum(i0, i1)
+            order = np.argsort(i_lo, kind='mergesort')
+            self.lo_by_lo = i_lo[order]
+            self.hi_by_lo = i_hi[order]
+            self.prefix_max_hi = np.maximum.accumulate(self.hi_by_lo)
+        else:
+            empty_i64 = np.empty(0, dtype='int64')
+            self.lo_by_lo = empty_i64
+            self.hi_by_lo = empty_i64
+            self.prefix_max_hi = empty_i64
+
+    @classmethod
+    def from_prepared(cls, h: pd.DataFrame, mask: np.ndarray = None) -> '_ScanChannelIndex':
+        n = len(h)
+        if n == 0:
+            empty_i64 = np.empty(0, dtype='int64')
+            empty_f64 = np.empty(0, dtype='float64')
+            return cls(empty_i64, empty_i64, empty_i64, empty_f64, empty_f64)
+
+        row_pos = np.arange(n, dtype='int64')
+        i0 = h['_i0'].to_numpy(dtype='int64')
+        i1 = h['_i1'].to_numpy(dtype='int64')
+        f_start = h['f_start'].to_numpy(dtype='float64')
+        drift_rate = h['drift_rate'].to_numpy(dtype='float64')
+        if mask is not None:
+            row_pos = row_pos[mask]
+            i0 = i0[mask]
+            i1 = i1[mask]
+            f_start = f_start[mask]
+            drift_rate = drift_rate[mask]
+        return cls(row_pos, i0, i1, f_start, drift_rate)
+
+    def slice_i0(self, lo: int, hi: int):
+        """Return [a, b) index range in `i0` where `lo <= i0 <= hi`."""
+        a = int(np.searchsorted(self.i0, lo, 'left'))
+        b = int(np.searchsorted(self.i0, hi, 'right'))
+        return a, b
+
+    def count_overlap(self, q_lo: int, q_hi: int) -> int:
+        """Count hits whose drift interval [min(i0, i1), max(i0, i1)] overlaps [q_lo, q_hi]."""
+        right = int(np.searchsorted(self.lo_by_lo, q_hi, 'right'))
+        if right == 0:
+            return 0
+        left = int(np.searchsorted(self.prefix_max_hi[:right], q_lo, 'left'))
+        if left >= right:
+            return 0
+        return int(np.count_nonzero(self.hi_by_lo[left:right] >= q_lo))
+
+
 @register_event_search
 class SeticoreEventSearch(EventSearch):
     """ seticore / seticore2 event search (find_events.cpp)
 
     For each hit in the first ON scan (zero-drift hits removed):
-      1. In every ON scan, extrapolate the hit's drift path to that scan's start time;
-         there must be exactly one hit starting within +/- wiggle_on channels.
+      1. In every ON scan (matching ``beam_idx`` when present), extrapolate the hit's
+         drift path to that scan's start time; there must be exactly one hit starting
+         within +/- wiggle_on channels (and optionally within max_drift_diff).
       2. Take the channel range covered by those ON hits' drift paths.
-      3. Every scan must have the right number of hits starting within that range
+      3. Every scan (matching ``beam_idx`` when present) must have the right number of
+         hits whose drift interval [min(i0, i1), max(i0, i1)] overlaps that range
          +/- wiggle_off channels: one for ON scans, none for OFF scans.
 
     Differences from seticore2: hits are matched on a common frequency grid (so scans
     need not share fch1); the expected channel uses the drift rate rather than rounded
     drift steps; the range check in step 3 is [low - wiggle_off, high + wiggle_off]
-    (seticore2 has high - wiggle_off, an apparent typo); and a range with two or more
-    hits counts as two or more (seticore2 can miss a second hit beyond the range).
+    (seticore2 has high - wiggle_off, an apparent typo) and checks full drift-interval
+    overlap; multi-beam observations isolate matches and OFF vetoes per beam_idx; and
+    a range with two or more hits counts as two or more (seticore2 can miss a second hit
+    beyond the range).
 
     Args:
         wiggle_on (int): channel tolerance for matching ON hits (seticore: 10)
@@ -166,17 +232,21 @@ class SeticoreEventSearch(EventSearch):
                            |t_scan - t_first| * drift_tol / |foff| channels, which allows for
                            drift-rate measurement error and changing drift (e.g. spacecraft).
                            0 (default) reproduces seticore's fixed window.
+        max_drift_diff (float): optional maximum |drift_rate - drift_first| (Hz/s) allowed
+                                across matched ON hits (None: do not constrain drift rate).
     """
     name = 'seticore'
 
     def __init__(self, wiggle_on: int=10, wiggle_off: int=50, snr_on: float=None,
-                 snr_off: float=None, remove_zero_drift: bool=True, drift_tol: float=0.0):
+                 snr_off: float=None, remove_zero_drift: bool=True, drift_tol: float=0.0,
+                 max_drift_diff: float=None):
         self.drift_tol = drift_tol
         self.wiggle_on = wiggle_on
         self.wiggle_off = wiggle_off
         self.snr_on = snr_on
         self.snr_off = snr_off
         self.remove_zero_drift = remove_zero_drift
+        self.max_drift_diff = max_drift_diff
 
     def _prepare(self, scans: list) -> list:
         """ Filter hits, and put start/end channel on the first scan's frequency grid """
@@ -191,10 +261,12 @@ class SeticoreEventSearch(EventSearch):
             if s.is_on and self.remove_zero_drift and len(h):
                 h = h[h['drift_rate'] != 0]
             h = h.copy()
-            f_end = h['f_start'] + h['drift_rate'] * s.duration / 1e6
-            h['_i0'] = np.round((h['f_start'] - ref.fch1) / ref.foff).astype('int64')
+            f_start = h['f_start'].to_numpy(dtype='float64')
+            drift_rate = h['drift_rate'].to_numpy(dtype='float64')
+            f_end = f_start + drift_rate * s.duration / 1e6
+            h['_i0'] = np.round((f_start - ref.fch1) / ref.foff).astype('int64')
             h['_i1'] = np.round((f_end - ref.fch1) / ref.foff).astype('int64')
-            h = h.sort_values('_i0')
+            h = h.sort_values('_i0', kind='mergesort').reset_index(drop=True)
             prepared.append(h)
         return prepared
 
@@ -205,53 +277,138 @@ class SeticoreEventSearch(EventSearch):
         a, b = np.searchsorted(i0, lo, 'left'), np.searchsorted(i0, hi, 'right')
         return h.iloc[a:b]
 
+    @staticmethod
+    def _build_scan_index(h: pd.DataFrame, use_beams: bool):
+        """Build either a per-beam mapping or a single _ScanChannelIndex for scan hits `h`."""
+        if use_beams and 'beam_idx' in h.columns:
+            if len(h) == 0:
+                return True, {}
+            beams = h['beam_idx'].to_numpy(dtype='int64')
+            unique_beams = np.unique(beams)
+            return True, {
+                int(b): _ScanChannelIndex.from_prepared(h, mask=(beams == b))
+                for b in unique_beams
+            }
+        return False, _ScanChannelIndex.from_prepared(h)
+
+    @staticmethod
+    def _get_index(scan_entry, beam):
+        has_beam, idx_obj = scan_entry
+        if not has_beam:
+            return idx_obj
+        return idx_obj.get(beam)
+
+    @staticmethod
+    def _empty_events(hits0: pd.DataFrame = None) -> pd.DataFrame:
+        hit_cols = []
+        if hits0 is not None:
+            hit_cols = [c for c in hits0.columns if not str(c).startswith('_')]
+        if not hit_cols:
+            hit_cols = ['f_start', 'drift_rate', 'snr']
+        return pd.DataFrame(columns=['event_id', 'scan_idx', 'filename'] + hit_cols)
+
     def find_events(self, scans: list) -> pd.DataFrame:
+        if not scans:
+            return self._empty_events()
         if not scans[0].is_on:
             raise ValueError("SeticoreEventSearch: the first scan must be an ON scan")
         hits = self._prepare(scans)
+        if len(hits[0]) == 0:
+            logger.info("SeticoreEventSearch: 0 events from 0 candidate ON hits")
+            return self._empty_events(hits[0])
+
         ref = scans[0]
-        rows = []
+        use_beams = 'beam_idx' in hits[0].columns
+        scan_indices = [self._build_scan_index(h, use_beams) for h in hits]
+        dt_s = [(s.tstart - ref.tstart) * 86400.0 for s in scans]
+        denom_hz = abs(ref.foff * 1e6)
+        wiggles = [
+            self.wiggle_on + int(np.ceil(abs(dt) * self.drift_tol / denom_hz))
+            for dt in dt_s
+        ]
+
+        f0_arr = hits[0]['f_start'].to_numpy(dtype='float64')
+        dr0_arr = hits[0]['drift_rate'].to_numpy(dtype='float64')
+        beam0_arr = hits[0]['beam_idx'].to_numpy(dtype='int64') if use_beams else None
+
+        by_scan = {i: ([], []) for i, s in enumerate(scans) if s.is_on}
         n_events = 0
-        for _, h0 in hits[0].iterrows():
+        n_scans = len(scans)
+        on_scan_indices = [i for i, s in enumerate(scans) if s.is_on]
+
+        for pos0 in range(len(hits[0])):
+            f0 = float(f0_arr[pos0])
+            dr0 = float(dr0_arr[pos0])
+            beam0 = int(beam0_arr[pos0]) if beam0_arr is not None else None
+
             matched = {}
             looks_ok = True
-            lo, hi = np.iinfo('int64').max, np.iinfo('int64').min
-            for i, s in enumerate(scans):
-                if not s.is_on:
-                    continue
-                # Where the initial hit's drift path is at this scan's start time
-                dt_s = (s.tstart - ref.tstart) * 86400.0
-                f_exp = h0['f_start'] + h0['drift_rate'] * dt_s / 1e6
-                i_exp = int(np.round((f_exp - ref.fch1) / ref.foff))
-                wiggle = self.wiggle_on + int(np.ceil(abs(dt_s) * self.drift_tol / abs(ref.foff * 1e6)))
-                m = self._count_in(hits[i], i_exp - wiggle, i_exp + wiggle)
-                if len(m) != 1:
+            lo = np.iinfo('int64').max
+            hi = np.iinfo('int64').min
+            for i in on_scan_indices:
+                idx = self._get_index(scan_indices[i], beam0)
+                if idx is None or len(idx.i0) == 0:
                     looks_ok = False
                     break
-                matched[i] = m.iloc[0]
-                lo = min(lo, m['_i0'].iloc[0], m['_i1'].iloc[0])
-                hi = max(hi, m['_i0'].iloc[0], m['_i1'].iloc[0])
+                f_exp = f0 + dr0 * dt_s[i] / 1e6
+                i_exp = int(np.round((f_exp - ref.fch1) / ref.foff))
+                w = wiggles[i]
+                a, b = idx.slice_i0(i_exp - w, i_exp + w)
+                if b - a != 1:
+                    looks_ok = False
+                    break
+                if self.max_drift_diff is not None and abs(float(idx.drift_rate[a]) - dr0) > self.max_drift_diff:
+                    looks_ok = False
+                    break
+                matched[i] = int(idx.row_pos[a])
+                c0 = int(idx.i0[a])
+                c1 = int(idx.i1[a])
+                if c0 < lo:
+                    lo = c0
+                if c1 < lo:
+                    lo = c1
+                if c0 > hi:
+                    hi = c0
+                if c1 > hi:
+                    hi = c1
             if not looks_ok:
                 continue
 
-            # ON scans must have exactly one hit in the range, OFF scans none
+            # ON scans must have exactly one hit overlapping the range, OFF scans none
+            q_lo = lo - self.wiggle_off
+            q_hi = hi + self.wiggle_off
             good = True
-            for i, s in enumerate(scans):
-                n = len(self._count_in(hits[i], lo - self.wiggle_off, hi + self.wiggle_off))
-                if n != (1 if s.is_on else 0):
+            for i in range(n_scans):
+                idx = self._get_index(scan_indices[i], beam0)
+                n_hit = 0 if idx is None else idx.count_overlap(q_lo, q_hi)
+                if n_hit != (1 if scans[i].is_on else 0):
                     good = False
                     break
             if not good:
                 continue
 
-            for i, hit in matched.items():
-                row = {'event_id': n_events, 'scan_idx': i, 'filename': scans[i].filename}
-                row.update({k: v for k, v in hit.items() if not str(k).startswith('_')})
-                rows.append(row)
+            for i, row_pos in matched.items():
+                eids, positions = by_scan[i]
+                eids.append(n_events)
+                positions.append(row_pos)
             n_events += 1
 
         logger.info(f"SeticoreEventSearch: {n_events} events from {len(hits[0])} candidate ON hits")
-        return pd.DataFrame(rows)
+        if n_events == 0:
+            return self._empty_events(hits[0])
+
+        parts = []
+        for i, (eids, positions) in by_scan.items():
+            if not positions:
+                continue
+            df_i = hits[i].iloc[positions].drop(columns=['_i0', '_i1'], errors='ignore').copy()
+            df_i.insert(0, 'filename', scans[i].filename)
+            df_i.insert(0, 'scan_idx', np.int64(i))
+            df_i.insert(0, 'event_id', np.asarray(eids, dtype='int64'))
+            parts.append(df_i)
+
+        events = pd.concat(parts, ignore_index=True)
+        return events.sort_values(['event_id', 'scan_idx'], kind='mergesort').reset_index(drop=True)
 
 
 @register_event_search
@@ -821,7 +978,7 @@ class HDBSCANEventSearch(EventSearch):
         ev_hits = labeled[labeled['is_event']].copy()
         if len(ev_hits) == 0:
             logger.info("HDBSCANEventSearch: 0 events")
-            return pd.DataFrame()
+            return pd.DataFrame(columns=['event_id', 'scan_idx', 'filename', 'f_start', 'drift_rate', 'snr'])
 
         ev_hits = (
             ev_hits.sort_values('snr', ascending=False, kind='mergesort')
@@ -871,6 +1028,12 @@ def find_et_cadence(filenames: list, pipeline_config: dict, pattern='ABACAD',
     from copy import deepcopy
     from .pipeline import find_et
 
+    if find_et_kwargs.get('filename_out') is not None and len(filenames) > 1:
+        raise ValueError(
+            "find_et_cadence: passing a single filename_out would overwrite the same file on every scan; "
+            "omit filename_out or write per-scan outputs from the returned scans."
+        )
+
     on_flags = parse_cadence(pattern, len(filenames))
     scans = []
     for fn, is_on in zip(filenames, on_flags):
@@ -879,7 +1042,12 @@ def find_et_cadence(filenames: list, pipeline_config: dict, pattern='ABACAD',
             cfg['hitsearch']['threshold'] = off_threshold
         logger.info(f"find_et_cadence: {'ON ' if is_on else 'OFF'} {fn}")
         hb = find_et(fn, cfg, **find_et_kwargs)
-        scans.append(Scan.from_data_array(hb.hit_table, hb.data_array, is_on))
+        try:
+            scans.append(Scan.from_data_array(hb.hit_table, hb.data_array, is_on))
+        finally:
+            close = getattr(hb, 'close', None)
+            if callable(close):
+                close()
 
     events = find_events(scans, method=method, **(method_kwargs or {}))
     return events, scans

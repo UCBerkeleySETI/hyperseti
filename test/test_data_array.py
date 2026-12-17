@@ -2,12 +2,12 @@ from hyperseti.io import from_fil, from_h5
 from hyperseti.test_data import voyager_fil, voyager_h5
 
 import numpy as np
-import cupy as cp
 import pytest
 from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.data_array import from_metadata, split_metadata
+from hyperseti.gpu import HAS_CUPY, cp
 
 def test_load_voyager():
     d = from_fil(voyager_fil)
@@ -65,9 +65,10 @@ def test_asarray():
     d_np = np.asarray(d)
     assert isinstance(d_np, np.ndarray)
     
-    d.data = cp.array(d.data)
-    d_np = np.asarray(d)
-    assert isinstance(d_np, np.ndarray)    
+    if HAS_CUPY:
+        d.data = cp.array(d.data)
+        d_np = np.asarray(d)
+        assert isinstance(d_np, np.ndarray)    
     
     # Test applying random numpy ufunc
     d = from_h5(voyager_h5)
@@ -90,12 +91,13 @@ def test_apply_transform():
     assert np.allclose(d, sqrt(d_copy))
     
     # Test cupy
-    d.data = cp.array(d.data)
-    d.apply_transform('log2')
-    
-    def unlog2(x):
-        return cp.power(2, x)
-    d.apply_transform(unlog2)
+    if HAS_CUPY:
+        d.data = cp.array(d.data)
+        d.apply_transform('log2')
+        
+        def unlog2(x):
+            return cp.power(2, x)
+        d.apply_transform(unlog2)
     
     with pytest.raises(RuntimeError):
         d.apply_transform('chicken') # This should fail

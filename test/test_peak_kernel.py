@@ -101,8 +101,6 @@ def test_peak_kernel():
     assert np.allclose(maxidx_f_cpu, maxidx_f_gpu)
     assert np.allclose(maxidx_t_cpu, maxidx_t_gpu)
 
-    return  maxval_gpu, maxidx_f_gpu, maxidx_t_gpu 
-
 def test_resize():
     
     N_timesteps = (2, 16, 32, 59, 4, 32)

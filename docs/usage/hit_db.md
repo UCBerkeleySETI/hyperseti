@@ -18,24 +18,34 @@ and add each hit table:
 import os
 from hyperseti.io.hit_db import HitDatabase
 
-db = HitDatabase('survey.hitdb', mode='w')
-for fn in filenames:
-    hit_browser = find_et(fn, config, gulp_size=2**18)
-    db.add_obs(os.path.basename(fn), hit_browser.hit_table, input_filename=fn, config=config)
-db.close()
+with HitDatabase('survey.hitdb', mode='a') as db:
+    for fn in filenames:
+        hit_browser = find_et(fn, config, gulp_size=2**18)
+        db.add_obs(
+            os.path.basename(fn), hit_browser.hit_table,
+            input_filename=fn, config=config, overwrite=True,
+        )
 ```
 
-A `HitDatabase` has the following methods:
+`HitDatabase` works without a GPU and supports `mode='r'` (read-only), `mode='a'` (append / create if missing),
+and `mode='w'` (truncate and recreate), as well as context managers (`with HitDatabase(...) as db:`),
+`len(db)`, `obs_id in db`, and `db[obs_id]`. Datasets are compressed with `lzf` and record `created_at` metadata.
+
+A `HitDatabase` provides the following methods:
 
 * `list_obs()`: list the observations in the database.
-* `add_obs(obs_id, hit_table, input_filename=None, config=None)`: add an observation.
+* `add_obs(obs_id, hit_table, input_filename=None, config=None, overwrite=False)`: add an observation (set `overwrite=True` to replace an existing `obs_id`).
+* `remove_obs(obs_id)`: delete an observation from the database.
 * `get_obs(obs_id)`: return an observation's hit table as a DataFrame.
 * `get_obs_schema(obs_id)`: return a description of each column, from the schema below.
 * `get_obs_config(obs_id)`: return the pipeline config used for the observation, if stored.
-* `get_obs_metadata(obs_id)`: return metadata about the observation, such as the input file path and hyperseti version.
-* `browse_obs(obs_id, data_array=None)`: return a [`HitBrowser`](hit_browser.md) for the observation.
+* `get_obs_metadata(obs_id)`: return metadata about the observation, such as the input file path, `created_at`, and hyperseti version.
+* `summary()`: return a DataFrame with per-observation hit counts, max S/N, frequency range, source path, and timestamp.
+* `to_dataframe(obs_ids=None)`: concatenate hit tables across multiple observations with an `obs_id` column.
+* `query(expr, obs_ids=None)`: evaluate a Pandas query across multiple observations at once.
+* `browse_obs(obs_id, data_array=None, data_dir=None)`: return a [`HitBrowser`](hit_browser.md) for the observation (pass `data_dir` if files were moved or copied onto another machine).
 
-For most analysis, `browse_obs()` is the method you need: it reloads the input data and lets you plot each hit.
+For interactive analysis, `summary()`, `query()`, and `browse_obs()` are the fastest entry points.
 
 ## Data model
 

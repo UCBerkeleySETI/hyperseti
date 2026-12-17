@@ -1,11 +1,11 @@
 """ Tests for reading filterbank files with different nbits """
 from types import SimpleNamespace
 
-import cupy as cp
 import numpy as np
 import pytest
 from astropy.coordinates import Angle
 
+from hyperseti.gpu import HAS_CUPY, cp
 from hyperseti.io import from_fil
 from hyperseti.thirdparty import sigproc
 
@@ -57,6 +57,7 @@ def test_from_fil_unsupported_nbits(tmp_path):
         from_fil(fn)
 
 
+@pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_pipeline_converts_to_float32(tmp_path):
     """ GulpPipeline must hand float32 data to the GPU kernels """
     from hyperseti.pipeline import GulpPipeline

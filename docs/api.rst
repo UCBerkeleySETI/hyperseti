@@ -79,7 +79,7 @@ Working with results
    :members: screen_hits, load_rules, describe_flags, SCREEN_FLAGS
 
 .. automodule:: hyperseti.plotting
-   :members: imshow_waterfall, imshow_dedopp, overlay_hits
+   :members: imshow_waterfall, imshow_dedopp, overlay_hits, plot_event
 
 Utilities
 ---------

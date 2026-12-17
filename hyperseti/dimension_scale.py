@@ -54,15 +54,59 @@ class ArrayBasedDimensionScale(object):
     """
     def __init__(self, name: str, np_array: np.ndarray, units: str=None):
         self.name = name
-        self.data = np_array
-        self.units     = Unit(units) if isinstance(units, str) else units
-        self.shape = np_array.shape
-        self.ndim  = np_array.ndim
-        self.dtype = np_array.dtype
+        self.data = np.asarray(np_array)
+        self.units = Unit(units) if isinstance(units, str) else units
+        self.shape = self.data.shape
+        self.ndim  = self.data.ndim
+        self.dtype = self.data.dtype
 
-    def __getitem__(self, i: int) -> ArrayBasedDimensionScale:
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __repr__(self) -> str:
+        return f"<ArrayBasedDimensionScale '{self.name}': len {len(self.data)} {self.units} >"
+
+    @property
+    def start(self) -> Quantity:
+        return Quantity(self.data[0], unit=self.units)
+
+    def __getitem__(self, i):
         """ Allow indexing with scale[i] """
+        if isinstance(i, (int, np.integer)):
+            return self.data[i]
         return ArrayBasedDimensionScale(self.name, self.data[i], self.units)
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        """ Return numpy array representation (NumPy 1.x & 2.x compatible) """
+        arr = np.asarray(self.data, dtype=dtype)
+        if copy:
+            arr = arr.copy()
+        return arr
+
+    def generate(self, start_idx: int=None, stop_idx: int=None) -> Quantity:
+        """ Generate an astropy.Quantity array from this ArrayBasedDimensionScale object """
+        return Quantity(self.data[start_idx:stop_idx], unit=self.units)
+
+    def to(self, new_unit: str) -> ArrayBasedDimensionScale:
+        """ Convert units (using astropy units) """
+        if self.units is None:
+            raise ValueError("Cannot convert units of a unitless ArrayBasedDimensionScale")
+        converted = (self.data * self.units).to(new_unit)
+        return ArrayBasedDimensionScale(self.name, converted.value, units=converted.unit)
+
+    def index(self, val):
+        """ Lookup the closest index where ArrayBasedDimensionScale equals value """
+        if isinstance(val, Quantity):
+            val = val.to(self.units).value
+        lo, hi = np.min(self.data), np.max(self.data)
+        if isinstance(val, np.ndarray):
+            if val.size > 0 and (np.min(val) < lo or np.max(val) > hi):
+                raise ValueError("one or more values fall outside DimensionScale range")
+            return np.argmin(np.abs(self.data[:, None] - val[None, :]), axis=0).astype('int64')
+        else:
+            if val < lo or val > hi:
+                raise ValueError("value falls outside DimensionScale range")
+            return int(np.argmin(np.abs(self.data - val)))
 
 class DimensionScale(object):
     """ Dimension Scale 'duck array' with basic numpy/astropy array support 
@@ -165,25 +209,27 @@ class DimensionScale(object):
     def __getitem__(self, i: int) -> DimensionScale:
         """ Supports indexing of the DimensionScale, e.g. ds[0:10:2] """
         if isinstance(i, slice):
-            skip  = 1 if i.step is None else i.step
-            start = 0 if i.start is None else i.start
-            stop  = self.n_step if i.stop is None else i.stop
+            start, stop, skip = i.indices(self.n_step)
+            new_n_step = len(range(start, stop, skip))
             new_val_start = self.val_start + start * self.val_step
-            new_n_step = (stop - start) // skip
             new_step_val = self.val_step * skip
-            #return self.val_start + self.val_step * np.arange(start, stop, step)
             return DimensionScale(self.name, new_val_start, new_step_val, new_n_step, units=self.units)
         else:
-            if i < 0 or i > self.n_step:
+            if i < 0:
+                i += self.n_step
+            if i < 0 or i >= self.n_step:
                 raise IndexError(f"Index ({i}) is out of axis bound ({self.n_step})")
             return i * self.val_step + self.val_start
     
-    def __array__(self) -> np.ndarray:
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
         """ Returns an evaluated numpy array when np.asarray called. 
         
         See https://numpy.org/neps/nep-0030-duck-array-protocol.html
         """
-        return self._generate_array()
+        arr = self._generate_array()
+        if dtype is not None:
+            arr = arr.astype(dtype, copy=False)
+        return arr
 
     def __duckarray__(self):
         """ Returns itself (original object) 
@@ -232,32 +278,34 @@ class DimensionScale(object):
             return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
 
     def __mul__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise muliplication support with unit handling """
+        """ Implement element-wise multiplication support with unit handling """
         if isscalar(other):
-            other = to_quantity(other, self.units)
-            new_val = (self.val_start * other.value) * self.units
-            return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
+            if isinstance(other, Quantity):
+                if self.units is not None and other.unit.is_equivalent(self.units):
+                    other = other.to(self.units)
+                new_start = Quantity(self.val_start, unit=self.units) * other
+                new_step = Quantity(self.val_step, unit=self.units) * other
+                return DimensionScale(self.name, new_start.value, new_step.value, self.n_step, units=new_start.unit)
+            return DimensionScale(self.name, self.val_start * other, self.val_step * other, self.n_step, units=self.units)
         else:
             check_lengths(self, other)
-            other_val = (other.val_start * other.units).to(self.units).value
-            other_val_step = (other.val_step * other.units).to(self.units).value
-            new_val      = (self.val_start * other_val) * self.units
-            new_val_step = (self.val_step * other_val_step) * self.units
-            return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
+            other_arr = other.generate() if isinstance(other, DimensionScale) else other
+            return self.generate() * other_arr
 
     def __truediv__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise muliplication support with unit handling """
+        """ Implement element-wise division support with unit handling """
         if isscalar(other):
-            other = to_quantity(other, self.units)
-            new_val = (self.val_start / other.value) * self.units
-            return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
+            if isinstance(other, Quantity):
+                if self.units is not None and other.unit.is_equivalent(self.units):
+                    other = other.to(self.units)
+                new_start = Quantity(self.val_start, unit=self.units) / other
+                new_step = Quantity(self.val_step, unit=self.units) / other
+                return DimensionScale(self.name, new_start.value, new_step.value, self.n_step, units=new_start.unit)
+            return DimensionScale(self.name, self.val_start / other, self.val_step / other, self.n_step, units=self.units)
         else:
             check_lengths(self, other)
-            other_val = (other.val_start * other.units).to(self.units).value
-            other_val_step = (other.val_step * other.units).to(self.units).value
-            new_val      = (self.val_start / other_val) * self.units
-            new_val_step = (self.val_step / other_val_step) * self.units
-            return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
+            other_arr = other.generate() if isinstance(other, DimensionScale) else other
+            return self.generate() / other_arr
     
     def to(self, new_unit: str) -> DimensionScale:
         """ Convert units (using astropy units) 
@@ -280,24 +328,24 @@ class DimensionScale(object):
         Notes:
             I don't recall why this originally supported val2, but left for legacy reasons.
         """
-        #x = x0 + i * dx
-        # i = (x - x0) / dx
         if isinstance(val, Quantity):
             val = val.to(self.units).value
+        if isinstance(val2, Quantity):
+            val2 = val2.to(self.units).value
         if isinstance(val, np.ndarray):
-            i = ( (val - self.val_start) / self.val_step).astype('int32')
-            if np.min(i) < 0:
+            i = np.rint((val - self.val_start) / self.val_step).astype('int64')
+            if val.size > 0 and (np.min(i) < 0 or np.max(i) >= self.n_step):
                 raise ValueError("one or more values fall outside DimensionScale range")
             return i
         else:
-            i = round( (val - self.val_start) / self.val_step)
-            if i < 0:
-                    raise ValueError("value falls outside DimensionScale range")
+            i = round((val - self.val_start) / self.val_step)
+            if i < 0 or i >= self.n_step:
+                raise ValueError("value falls outside DimensionScale range")
             if val2 is None:
                 return i
             else:
-                j = round( (val2 - self.val_start) / self.val_step)
-                if j < 0:
+                j = round((val2 - self.val_start) / self.val_step)
+                if j < 0 or j > self.n_step:
                     raise ValueError("value2 falls outside DimensionScale range")
                 return i, j
 
@@ -351,10 +399,8 @@ class TimeScale(DimensionScale):
     def __getitem__(self, i: slice) -> TimeScale:
         """ Supports indexing of the TimeScale, e.g. ts[0:10:2] """
         if isinstance(i, slice):
-            skip  = 1 if i.step is None else i.step
-            start = 0 if i.start is None else i.start
-            stop  = self.n_step if i.stop is None else i.stop
-            new_n_step    = (stop - start) // skip
+            start, stop, skip = i.indices(self.n_step)
+            new_n_step = len(range(start, stop, skip))
             
             new_time_unix  = self.val_start + start * self.val_step
             new_time_obj   = Time(new_time_unix, format='unix')
@@ -364,11 +410,12 @@ class TimeScale(DimensionScale):
             new_delta_obj  = TimeDelta(new_delta_sec, format='sec')
             new_delta_obj.format = self.time_delta_format
             
-            #return self.val_start + self.val_step * np.arange(start, stop, step)
             return TimeScale(self.name, new_time_obj.value, new_delta_obj.value, new_n_step, 
                              time_format=new_time_obj.format, time_delta_format=new_delta_obj.format)
         else:
-            if i < 0 or i > self.n_step:
+            if i < 0:
+                i += self.n_step
+            if i < 0 or i >= self.n_step:
                 raise IndexError(f"Index ({i}) is out of axis bound ({self.n_step})")
             t = Time(i * self.val_step + self.val_start, format='unix')
             t.format = self.time_format

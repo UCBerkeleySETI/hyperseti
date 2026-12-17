@@ -37,7 +37,7 @@ signal_extent:
   description: Extent of signal in doppler space (Hz)
   dtype: float64
   mandatory: false
-  unit: Hz
+  units: Hz
 extent_lower:
   description: Extent of detected signal in doppler space, lower extent (# channels)
   dtype: int32
