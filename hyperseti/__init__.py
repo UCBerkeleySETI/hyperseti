@@ -20,6 +20,7 @@ else:
     def __getattr__(name: str):
         if name in ('find_et', 'hitsearch', 'findET'):
             raise ImportError(
-                f"CuPy is required for '{name}'. Install cupy on a CUDA-capable machine."
+                f"CuPy is required for '{name}'. On a CUDA-capable machine, install a matching "
+                f"CuPy wheel (e.g. 'pip install hyperseti[cuda12]' or 'conda install -c conda-forge cupy')."
             )
         raise AttributeError(f"module 'hyperseti' has no attribute {name!r}")

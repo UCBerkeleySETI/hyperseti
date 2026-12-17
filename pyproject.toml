@@ -16,7 +16,10 @@ python      = ">=3.11"
 numpy       = ">=1.26"
 scipy       = ">=1.11"
 scikit-learn = ">=1.5"
-cupy        = ">=10.0"
+cupy        = {version = ">=10.0", optional = true}
+cupy-cuda12x = {version = ">=12.0", optional = true}
+cupy-cuda13x = {version = ">=13.0", optional = true}
+cupy-cuda11x = {version = ">=10.0", optional = true}
 pandas      = ">=2.0"
 h5py        = ">=3.8"
 pyyaml      = ">=6.0"
@@ -28,7 +31,11 @@ matplotlib  = ">=3.8"
 pycapnp     = {version = ">=2.0", optional = true}   # .hits (Cap'n Proto) output
 
 [tool.poetry.extras]
-capnp = ["pycapnp"]
+gpu    = ["cupy"]
+cuda12 = ["cupy-cuda12x"]
+cuda13 = ["cupy-cuda13x"]
+cuda11 = ["cupy-cuda11x"]
+capnp  = ["pycapnp"]
 
 [tool.poetry.scripts]
 findET = "hyperseti.findET:cmd_tool"

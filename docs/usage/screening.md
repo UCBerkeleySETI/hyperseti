@@ -41,11 +41,11 @@ A hit fails a check, and gets the matching bit in `screen_flags`, when:
 | Check | Bit | Fails when |
 |---|---|---|
 | `region_reject` | 1 | The hit lies in a region with `reject: true`. |
-| `blk_sk` | 2 | `blk_sk >= blk_sk_limit`. |
-| `zero_drift_bb` | 4 | The hit lies in a broadband segment or in any listed region, and `zero_drift_low < drift_rate < zero_drift_high`. |
-| `hit_sk` | 8 | `hit_sk >= hit_sk_limit`. |
+| `blk_sk` | 2 | `blk_sk >= blk_sk_limit` (or `NaN` when `reject_nan=True`). |
+| `zero_drift_bb` | 4 | The hit lies in a broadband segment or in any listed region, and falls in `(zero_drift_low, zero_drift_high)` (inclusive of `0.0` if only one bound is set). |
+| `hit_sk` | 8 | `hit_sk >= hit_sk_limit` (or `NaN` when `reject_nan=True`). |
 | `zero_drift` | 16 | `drop_zero_drift` is set and `abs(drift_rate) < zero_drift_tol` (default 1e-6 Hz/s). |
-| `flag_frac` | 32 | `flag_frac > max_flag_frac`. |
+| `flag_frac` | 32 | `flag_frac > max_flag_frac` (or `NaN` when `reject_nan=True`). |
 
 A limit left out of the rule set, or set to `null`, switches its check off. To decode a `screen_flags` value,
 use `describe_flags`:
@@ -55,9 +55,10 @@ from hyperseti.screening import describe_flags
 describe_flags(10)      # ['blk_sk', 'hit_sk']
 ```
 
-A rule set that names a telescope applies only to observations from that telescope. If the observation is
+A rule set that names a top-level `telescope` applies only to observations from that telescope. If the observation is
 from another telescope, or its telescope is unknown, every hit passes and hyperseti logs a warning, so a
-GBT rule set is never applied to Parkes data by mistake. A region can also name its own telescope.
+GBT rule set is never applied to Parkes data by mistake. Regions may also restrict by `telescope`; omit top-level
+`telescope` (or pass a list such as `[GBT, ATA]`) if a single rule file defines regions for multiple telescopes.
 
 ## The GBT rule set
 
@@ -95,7 +96,7 @@ defaults:                   # parameters applied to every hit
 regions:                    # frequency ranges (MHz, inclusive, on lowest hit frequency)
   - {name: band_a, f_lo: 790, f_hi: 880, hit_sk_limit: 3.0}
   - {name: bad, f_lo: 2245, f_hi: 2255, reject: true}
-  - {name: x, f_lo: 1, f_hi: 2, telescope: ATA}   # a region may name its own telescope
+  - {name: x, f_lo: 1, f_hi: 2, telescope: GBT}   # regions may also restrict by telescope
 ```
 
 Give the file path as `rules`, or put the file in `hyperseti/rules/` to use it by name. The telescope can be
@@ -105,12 +106,12 @@ spaces, hyphens and underscores.
 
 ## Screening a saved hit table
 
-To screen a hit table outside `find_et`, for example to try other rules on saved results, call
+To screen a hit table outside `find_et` (this works on CPU without CuPy), for example to try other rules on saved results, call
 `screen_hits` directly:
 
 ```python
 from hyperseti.screening import screen_hits
-screened = screen_hits(hit_table, 'gbt_seticore2', telescope='GBT', drop=False)
+screened = screen_hits(hit_table, 'gbt_seticore2', telescope='GBT', drop=False, reject_nan=True)
 ```
 
-If you leave out `telescope`, `screen_hits` uses the hit table's `telescope_id` column, if it has one.
+If you leave out `telescope`, `screen_hits` uses the hit table's `telescope_id` column, if it has one. By default (`reject_nan=True`), `NaN` values in `blk_sk`, `hit_sk`, or `flag_frac` fail the corresponding rule when a limit is configured; pass `reject_nan=False` to let `NaN` entries pass.

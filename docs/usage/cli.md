@@ -1,7 +1,7 @@
 # Command-line tools
 
-Hyperseti installs three command-line tools. `findET` runs a search on one file, `hsconvert` converts a hit
-table to the turboSETI or seticore file formats, and `tsdat` is an older converter that `hsconvert` replaces.
+Hyperseti installs three command-line tools. `findET` runs a GPU search on one file (requires CUDA/CuPy to run a search; `--help` and `--version` work on CPU), `hsconvert` converts a hit
+table to the turboSETI or seticore file formats on CPU without CuPy, and `tsdat` is an older converter that `hsconvert` replaces.
 For anything beyond a single file, such as a cadence or a survey, use the Python interface instead.
 
 ## findET
@@ -24,7 +24,7 @@ The options are:
 | `--gpu_id`, `-g` | `0` | GPU device to use. |
 | `--group_level`, `-l` | `info` | Log level for all loggers: `debug`, `info` or `warning`. |
 | `--debug_list`, `-d` | - | Names of loggers to set to `debug`, e.g. `hyperseti.hits hyperseti.normalize`. Put this option last, because it takes a list. |
-| `--logfile`, `-L` | `hits.log` | Turns on logging to a file. Note that the log is written next to the output file, as `<output>.log`, whatever name you give here. |
+| `--logfile`, `-L` | `hits.log` | Turns on logging to the specified log file path. |
 | `--version`, `-v` | - | Print the hyperseti version and exit. |
 
 `findET` prints the hit table when it finishes.

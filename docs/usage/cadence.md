@@ -55,9 +55,9 @@ event search, including in the OFF-scan veto.
 The bundled `'seticore'` method follows the event search in seticore and seticore2 (`find_events.cpp`).
 The first scan must be an ON scan. For each hit in the first scan, the method:
 
-1. Extrapolates the hit's drift path to the start time of every other ON scan, and requires exactly one hit in that scan to start within `wiggle_on` channels of the predicted channel.
+1. Extrapolates the hit's drift path to the start time of every other ON scan (per `beam_idx` when multi-beam hits are present), and requires exactly one hit in that scan to start within `wiggle_on` channels of the predicted channel (and optionally within `max_drift_diff` Hz/s).
 2. Takes the range of channels covered by the drift paths of those matched ON hits.
-3. Counts the hits that start within that range, widened by `wiggle_off` channels either side, in every scan. Each ON scan must have exactly one, and each OFF scan none.
+3. Counts the hits in every scan whose drift-path interval `[min(i0, i1), max(i0, i1)]` overlaps that range widened by `wiggle_off` channels on either side (per `beam_idx` when present). Each ON scan must have exactly one, and each OFF scan none.
 
 As in seticore, hits with zero drift rate are removed from the ON scans first. The settings, passed as `method_kwargs`, are:
 
@@ -69,6 +69,7 @@ As in seticore, hits with zero drift rate are removed from the ON scans first. T
 | `snr_off` | `None` | Minimum S/N for an OFF hit to veto an event (`None`: all hits). |
 | `remove_zero_drift` | `True` | Drop zero-drift hits from ON scans (seticore: `True`). |
 | `drift_tol` | `0.0` | Drift-rate uncertainty in Hz/s, which widens the ON matching window over time. |
+| `max_drift_diff` | `None` | Optional maximum `\|drift_rate − drift_first\|` (Hz/s) across matched ON hits. |
 
 The `drift_tol` setting allows for error in the measured drift rate, and for drift rates that change over the
 cadence, as a spacecraft's does. The ON matching window grows by `|t_scan − t_first| × drift_tol / Δf` channels,
@@ -76,11 +77,12 @@ where `t_scan − t_first` is the time since the first scan started and `Δf` is
 with `drift_tol = 0.01` Hz/s and 2.79 Hz channels, an ON scan starting 1500 s after the first gets a window
 6 channels wider. The default of 0 reproduces seticore's fixed window.
 
-This method differs from seticore2 in four ways:
+This method differs from seticore2 in five ways:
 
 * Hits are matched on a common frequency grid, so the scans need not share the same first-channel frequency.
 * The predicted channel uses the drift rate itself, rather than a rounded number of drift steps.
-* The range check in step 3 is from `low − wiggle_off` to `high + wiggle_off`; seticore2 uses `high − wiggle_off` for the upper limit, which appears to be a typo.
+* The range check in step 3 is from `low − wiggle_off` to `high + wiggle_off` and checks full drift-interval overlap; seticore2 uses `high − wiggle_off` for the upper limit, which appears to be a typo.
+* Multi-beam hit tables isolate ON matches and OFF vetoes per `beam_idx`.
 * A range with two or more hits counts as two or more, whereas seticore2 can miss a second hit beyond the range.
 
 ## The HDBSCAN method
@@ -121,14 +123,17 @@ Key `method_kwargs` settings (defaults are derived from channel width and scan d
 | `prefilter` | `True` | Prune zero-drift, incomplete ONs, and obvious OFF matches before HDBSCAN. |
 | `pre_off_distance` | `None` | Normalized direct OFF-match pre-veto radius (auto-derived when `None`). |
 
-## Searching saved hit tables
+## Searching and plotting saved hit tables
 
-To run the event search again, for example with other settings, call `find_events` on the `scans` list that
-`find_et_cadence` returned. This skips the hit search:
+To run the event search again without a GPU, for example with other settings, call `find_events` on the `scans` list that
+`find_et_cadence` returned. This skips the GPU hit search:
 
 ```python
 from hyperseti.cadence import find_events
+from hyperseti.plotting import plot_event
+
 events = find_events(scans, method='seticore', wiggle_on=20)
+plot_event(events, scans, event_id=0, padding=128)
 ```
 
 To build `scans` from hit tables you saved earlier, create one `Scan` per file with

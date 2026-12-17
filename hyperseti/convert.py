@@ -17,13 +17,13 @@ def load_hit_table(filename: str, obs_id: str=None) -> pd.DataFrame:
     """ Load a hit table from a CSV file or a HitDatabase (.hitdb / .h5) """
     if filename.endswith('.csv'):
         return pd.read_csv(filename)
-    db = HitDatabase(filename, mode='r')
-    obs_list = db.list_obs()
-    if obs_id is None:
-        if len(obs_list) != 1:
-            raise ValueError(f"{filename} holds {len(obs_list)} observations; pick one with --obs-id: {obs_list}")
-        obs_id = obs_list[0]
-    return db.get_obs(obs_id)
+    with HitDatabase(filename, mode='r') as db:
+        obs_list = db.list_obs()
+        if obs_id is None:
+            if len(obs_list) != 1:
+                raise ValueError(f"{filename} holds {len(obs_list)} observations; pick one with --obs-id: {obs_list}")
+            obs_id = obs_list[0]
+        return db.get_obs(obs_id)
 
 
 def convert(hits_file: str, input_file: str, to: str, output: str=None, obs_id: str=None,

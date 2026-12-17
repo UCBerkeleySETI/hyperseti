@@ -6,7 +6,7 @@ from datetime import timedelta
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
 import logbook
 from .log import update_levels
-from .pipeline import find_et
+from .gpu import require_cupy
 from .io import load_config
 from hyperseti.version import HYPERSETI_VERSION
 
@@ -78,6 +78,8 @@ def cmd_tool(args=None):
     update_levels(int_level, args.debug_list)
 
     # Create pipeline configuration object for find_et.
+    require_cupy("findET")
+    from .pipeline import find_et
     pipeline_config = load_config(args.config)
     
     # Find E.T.

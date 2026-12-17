@@ -16,7 +16,8 @@ def require_cupy(feature: str = "GPU operations"):
     """Return the cupy module or raise a clear ImportError on CPU-only systems."""
     if not HAS_CUPY:
         raise ImportError(
-            f"CuPy is required for {feature}. Install cupy on a CUDA-capable machine."
+            f"CuPy is required for {feature}. On a CUDA-capable machine, install a matching "
+            f"CuPy wheel (e.g. 'pip install hyperseti[cuda12]' or 'conda install -c conda-forge cupy')."
         )
     return cp
 

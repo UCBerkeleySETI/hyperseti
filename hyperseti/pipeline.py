@@ -2,7 +2,7 @@ import os
 import time
 from copy import deepcopy
 
-import cupy as cp
+from .gpu import cp, require_cupy
 import logbook
 import numpy as np
 import pandas as pd
@@ -16,7 +16,6 @@ from .hits import create_empty_hits_table, hitsearch, merge_hits
 from .io import load_data
 from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
-from .kernels import BlankHitsMan, DedopplerMan, PeakFinderMan, SmearCorrMan
 from .kurtosis import sk_flag
 from .log import get_logger
 from .normalize import normalize
@@ -43,6 +42,7 @@ class GulpPipeline(object):
 
     def __init__(self, data_array: DataArray, config: dict, gpu_id: int = None, kernel_managers=None):
         """Initialize GulpPipeline for a DataArray gulp."""
+        require_cupy("GulpPipeline")
         self.data_array = data_array
         self.config = deepcopy(config)
         self._called_count = 0
@@ -295,6 +295,8 @@ class GulpPipeline(object):
 
 def create_kernel_managers() -> dict:
     """Create the set of GPU kernel managers used by GulpPipeline."""
+    require_cupy("create_kernel_managers")
+    from .kernels import BlankHitsMan, DedopplerMan, PeakFinderMan, SmearCorrMan
     return {
         'dedoppler': DedopplerMan(),
         'blank_hits': BlankHitsMan(),
@@ -320,6 +322,7 @@ def find_et(filename: str,
     Returns:
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
     """
+    require_cupy("find_et")
     logger_setup = None
     log_to_file = None
     logfile_out = None
