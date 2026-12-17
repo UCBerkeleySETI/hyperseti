@@ -446,8 +446,8 @@ def find_et(filename: str,
         if filetype_out.lower() == 'csv':
             dframe.to_csv(filename_out, index=False)
         elif filetype_out.lower() in ('h5', 'db', 'hitdb', 'hdf5'):
-            db = HitDatabase(filename_out, mode='w')
-            db.add_obs(os.path.basename(filename), dframe, input_filename=filename, config=pipeline_config)
+            with HitDatabase(filename_out, mode='w') as db:
+                db.add_obs(os.path.basename(filename), dframe, input_filename=filename, config=pipeline_config)
         elif filetype_out.lower() == 'dat':
             write_dat(dframe, filename_out, ds, max_drift_rate=pipeline_config['dedoppler']['max_dd'])
         elif filetype_out.lower() == 'hits':
@@ -461,5 +461,5 @@ def find_et(filename: str,
     if log_output:
         print(f"find_et: Output logged to {logfile_out}")
 
-    return HitBrowser(ds, dframe)
+    return HitBrowser(ds, dframe, config=pipeline_config)
     
