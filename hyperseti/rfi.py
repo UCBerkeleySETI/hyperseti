@@ -132,7 +132,9 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
         beam = cupy.asarray(beam_all[start:stop])
         shift = cupy.asarray(shift_all[start:stop])
 
-        chan = chan0[:, None] + cupy.trunc(shift[:, None] * t[None, :] / n_time).astype('int64')
+        # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
+        off = (cupy.abs(shift)[:, None] * t[None, :] + n_time // 2) // n_time
+        chan = chan0[:, None] + cupy.sign(shift)[:, None] * off
         on_band = (chan >= 0) & (chan < n_chan)
         chan_c = cupy.clip(chan, 0, n_chan - 1)
         bb = cupy.broadcast_to(beam[:, None], chan.shape)
