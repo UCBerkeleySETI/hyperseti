@@ -24,7 +24,11 @@ MAX_GRID_YZ = 65535
 #               z -> beam
 #
 # The drift path for trial d starts at channel f and is offset by
-# trunc(shift[d] * t / T) channels at timestep t. Samples that fall outside
+# round(shift[d] * t / T) channels at timestep t (rounded half away from zero, so
+# paths are symmetric in the sign of the shift). Rounding, not truncation: with
+# truncation the offset trails the drift line by up to a channel, and shifts of
+# +-1 never move at all (trunc(t / T) = 0 for t < T), so they duplicate shift 0
+# and a stationary tone is reported at drift +-delta_dd. Samples that fall outside
 # [0, F) are skipped, so a path never wraps into a neighbouring spectrum
 # (issue #86). Each thread reuses the t=0 sample across D_TILE trials and tracks
 # n_valid so edge-truncated SK estimates remain unbiased and zero-division yields NaN.
@@ -60,9 +64,10 @@ void {name}(const float* __restrict__ data,
                 const int as = (s < 0) ? -s : s;
                 q_step[k] = as / T;
                 r_step[k] = as % T;
-                // State at t = 1 (r_step < T so carry cannot occur at t = 0)
-                q[k] = q_step[k];
-                r[k] = r_step[k];
+                // Offset round(|s| * t / T) = floor((|s| * t + T/2) / T): q and r are the
+                // quotient and remainder of (|s| * t + T/2) / T, here at t = 1
+                q[k] = (as + T / 2) / T;
+                r[k] = (as + T / 2) % T;
             }} else {{
                 sgn[k] = 1;
                 q_step[k] = 0;

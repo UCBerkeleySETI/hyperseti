@@ -36,8 +36,11 @@ void blankHitsKernel
     const long long t_stride = (long long)P * F;
 
     for (int t = 0; t < T; t++) {
-        // Channel index = start_channel + trunc(shift * t / T) in 64-bit arithmetic
-        const int chan = c0 + (int)((sh * t) / T);
+        // Channel index = start_channel + round(shift * t / T) (half away from zero, as in
+        // the dedoppler kernel), in 64-bit arithmetic
+        const long long ash = (sh < 0) ? -sh : sh;
+        const int off = (int)((ash * t + T / 2) / T);
+        const int chan = c0 + ((sh < 0) ? -off : off);
         const int lo = max(0, chan + n_lo);
         const int hi = min(F - 1, chan + n_hi);
         if (lo <= hi) {
