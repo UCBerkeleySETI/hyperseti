@@ -64,6 +64,10 @@ def cmd_tool(args=None):
         print("*** An input file path must be supplied !")
         sys.exit(1)
 
+    if args.config is None:
+        print("*** A YAML configuration file (--config / -c) must be supplied !")
+        sys.exit(1)
+
     if args.group_level == "debug":
         int_level = logbook.DEBUG
     else:

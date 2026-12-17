@@ -1,101 +1,121 @@
-from copy import deepcopy
-import cupy as cp
-import numpy as np
 import time
+import numpy as np
 import pandas as pd
-import os
-
-from astropy import units as u
-
-from .kernels.peak_finder import peak_find, PeakFinderMan
 
 from .data_array import DataArray
-from .blanking import blank_hit, blank_hits
-
-#logging
+from .gpu import HAS_CUPY, cp, is_cupy_array, require_cupy, to_numpy
 from .log import get_logger
+
 logger = get_logger('hyperseti.hits')
 
+_SIGNAL_EXTENT_KERNEL = None
+_EXTENT_BLOCK = 256
 
-def create_empty_hits_table(sk_col: bool=False):
-    """ Create empty pandas dataframe for hit data
 
-    Args:
-        sk_col (bool): Include a dedoppler spectral kurtosis column (DDSK)
+def _get_signal_extent_kernel():
+    global _SIGNAL_EXTENT_KERNEL
+    if _SIGNAL_EXTENT_KERNEL is None:
+        cupy = require_cupy("get_signal_extents")
+        _SIGNAL_EXTENT_KERNEL = cupy.RawKernel(r'''
+        extern "C" __global__
+        void signalExtentKernel(const float* __restrict__ data,
+                                const int* __restrict__ didx,
+                                const int* __restrict__ bidx,
+                                const int* __restrict__ gidx,
+                                int* __restrict__ edge_l,
+                                int* __restrict__ edge_u,
+                                const int D, const int B, const int F,
+                                const float threshold, const int max_extent,
+                                const int N)
+        {
+            const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+            if (tid >= N) return;
 
-    Notes:
-        Columns are:
-            Driftrate (float64): Drift rate in Hz/s
-            f_start (float64): Frequency in MHz at start time
-            snr (float64): Signal to noise ratio for detection.
-            driftrate_idx (int): Index of array corresponding to driftrate
-            channel_idx (int): Index of frequency channel for f_start
-            beam_idx (int): Index of beam in which found
-            boxcar_size (int): Size of boxcar applied to data
+            const int d0 = didx[tid];
+            const int p0 = bidx[tid];
+            const int g0 = gidx[tid];
+            const long long row = ((long long)d0 * B + p0) * F;
 
-    Returns:
-        hits (pd.DataFrame): Data frame with columns as above.
-    """
-    # Create empty dataframe
-    cols = {'drift_rate': pd.Series([], dtype='float64'),
-                          'f_start': pd.Series([], dtype='float64'),
-                          'snr': pd.Series([], dtype='float64'),
-                          'driftrate_idx': pd.Series([], dtype='int'),
-                          'channel_idx': pd.Series([], dtype='int'),
-                          'beam_idx': pd.Series([], dtype='int'),
-                          'boxcar_size': pd.Series([], dtype='int'),
-                         }
+            const int stop_u = min(g0 + max_extent, F);
+            int eu = stop_u - g0;
+            for (int f = g0; f < stop_u; f++) {
+                if (!(data[row + f] > threshold)) {
+                    eu = f - g0;
+                    break;
+                }
+            }
+
+            const int start_l = max(g0 - max_extent, 0);
+            int el = start_l - g0;
+            for (int f = g0; f >= start_l; f--) {
+                if (!(data[row + f] > threshold)) {
+                    el = f - g0;
+                    break;
+                }
+            }
+
+            edge_l[tid] = el;
+            edge_u[tid] = eu;
+        }
+        ''', 'signalExtentKernel')
+    return _SIGNAL_EXTENT_KERNEL
+
+
+def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
+    """Create empty pandas DataFrame for hit data."""
+    cols = {
+        'drift_rate': pd.Series([], dtype='float64'),
+        'f_start': pd.Series([], dtype='float64'),
+        'snr': pd.Series([], dtype='float64'),
+        'driftrate_idx': pd.Series([], dtype='int'),
+        'channel_idx': pd.Series([], dtype='int'),
+        'beam_idx': pd.Series([], dtype='int'),
+        'boxcar_size': pd.Series([], dtype='int'),
+    }
     if sk_col:
         cols['ddsk'] = pd.Series([], dtype='float64')
-    hits = pd.DataFrame(cols)
-    return hits
+    return pd.DataFrame(cols)
 
 
-def merge_hits(hitlist: pd.DataFrame):
-    """ Group hits corresponding to different boxcar widths and return hit with max SNR
+def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
+               delta_dd: float = None) -> pd.DataFrame:
+    """Group hits corresponding to different boxcar widths and return hit with max SNR.
 
     Greedy merge in descending SNR order: the strongest remaining hit is kept, and
     every remaining hit in the same beam with
         |driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
         |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1
     is dropped. Repeat until no hits remain.
-
-    Args:
-        hitlist (pd.DataFrame): List of hits
-
-    Returns:
-        hitlist (pd.DataFrame): Abridged list of hits after merging, sorted by
-                                descending SNR (original index retained)
     """
     t0 = time.time()
     if len(hitlist) <= 1:
         return hitlist.sort_values('snr', ascending=False)
 
-    snr  = hitlist['snr'].to_numpy()
-    didx = hitlist['driftrate_idx'].to_numpy(dtype='int64')
+    snr = hitlist['snr'].to_numpy()
+    if use_physical_drift and delta_dd is not None and delta_dd != 0 and 'drift_rate' in hitlist.columns:
+        didx = np.round(hitlist['drift_rate'].to_numpy(dtype='float64') / abs(float(delta_dd))).astype('int64')
+    else:
+        didx = hitlist['driftrate_idx'].to_numpy(dtype='int64')
     cidx = hitlist['channel_idx'].to_numpy(dtype='int64')
-    box  = hitlist['boxcar_size'].to_numpy(dtype='int64')
+    box = hitlist['boxcar_size'].to_numpy(dtype='int64')
     if 'beam_idx' in hitlist.columns:
         beam = hitlist['beam_idx'].to_numpy(dtype='int64')
     else:
         beam = np.zeros(len(hitlist), dtype='int64')
 
-    # Sort by (beam, channel): each hit's possible neighbours then form one contiguous
-    # slice, as two hits can only merge if |dchan| <= max(box) + 1 <= radius.
-    order  = np.lexsort((cidx, beam))
+    order = np.lexsort((cidx, beam))
     cidx_s, didx_s, box_s = cidx[order], didx[order], box[order]
     radius = int(box.max()) + 1
-    # Combined sort key; beams are spaced far enough apart that windows never cross a beam
     beam_gap = int(cidx.max() - cidx.min()) + 2 * radius + 1
     key = beam[order] * beam_gap + (cidx_s - cidx.min())
     lo = np.searchsorted(key, key - radius, side='left')
     hi = np.searchsorted(key, key + radius, side='right')
 
     pos = np.empty_like(order)
-    pos[order] = np.arange(len(order))              # original row -> sorted position
-    rank  = np.argsort(-snr, kind='stable')         # visit hits in descending SNR
-    alive = np.ones(len(order), dtype=bool)         # indexed by sorted position
-    keep  = []
+    pos[order] = np.arange(len(order))
+    rank = np.argsort(-snr, kind='stable')
+    alive = np.ones(len(order), dtype=bool)
+    keep = []
     for i in rank:
         s = pos[i]
         if not alive[s]:
@@ -108,56 +128,31 @@ def merge_hits(hitlist: pd.DataFrame):
 
     hits = hitlist.iloc[keep].copy()
     t1 = time.time()
-    logger.debug(f"merge_hits: Merged {len(hitlist)} -> {len(hits)}, elapsed time: {(t1-t0)*1e3:2.2f}ms")
-
+    logger.debug(f"merge_hits: Merged {len(hitlist)} -> {len(hits)}, elapsed time: {(t1 - t0) * 1e3:2.2f}ms")
     return hits
 
 
-def get_signal_extent(data, d0: int, p0: int, g0: int, threshold: float=10, max_extent: int=512):
-    """ Find the extent (bandwidth) of a signal - simplified version
-
-    Args:
-        data (cp.ndarray): Data array (dedopp, beam_idx, channel)
-        g0 (int): Gulp index (channel)
-        d0 (int): Dedoppler index
-        p0 (int): beam index (pol)
-        threshold (float): S/N threshold to use for signal > threshold criterion
-        max_extent (int): Maximum search extent in channels
-
-    Returns:
-        edge_l, edge_u (int, int): Lower and upper offsets before threshold
-    """
-
+def get_signal_extent(data, d0: int, p0: int, g0: int, threshold: float = 10, max_extent: int = 512):
+    """Find the extent (bandwidth) of a signal in channels around (d0, p0, g0)."""
     if data[d0, p0, g0] < threshold:
         raise RuntimeError("Signal < threshold. Check indexing is correct")
 
     N_chan = data.shape[2]
-
-    # Search upper edge with bounds checking
     search_upper = min(g0 + max_extent, N_chan)
     upper_slice = data[d0, p0, g0:search_upper]
-    above_thresh_u = upper_slice > threshold
+    above_thresh_u = to_numpy(upper_slice > threshold)
 
-    if isinstance(upper_slice, cp.ndarray):
-        above_thresh_u = cp.asnumpy(above_thresh_u)
-
-    # Find first False (below threshold)
     if not above_thresh_u.all():
-        edge_u = np.argmin(above_thresh_u)
+        edge_u = int(np.argmin(above_thresh_u))
     else:
         edge_u = len(upper_slice)
 
-    # Search lower edge with bounds checking
     search_lower = max(g0 - max_extent, 0)
-    lower_slice = data[d0, p0, search_lower:g0+1]  # +1 to include g0
-    above_thresh_l = lower_slice > threshold
+    lower_slice = data[d0, p0, search_lower:g0 + 1]
+    above_thresh_l = to_numpy(lower_slice > threshold)
 
-    if isinstance(lower_slice, cp.ndarray):
-        above_thresh_l = cp.asnumpy(above_thresh_l)
-
-    # Find last False (below threshold) by searching backwards
     if not above_thresh_l.all():
-        edge_l = len(lower_slice) - 1 - np.argmin(above_thresh_l[::-1])
+        edge_l = len(lower_slice) - 1 - int(np.argmin(above_thresh_l[::-1]))
         edge_l = search_lower + edge_l - g0
     else:
         edge_l = search_lower - g0
@@ -165,46 +160,55 @@ def get_signal_extent(data, d0: int, p0: int, g0: int, threshold: float=10, max_
     return edge_l, edge_u
 
 
-def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame, threshold: int=10) -> (np.ndarray, np.ndarray):
-    """ Find the extent (bandwidth) of hits
+def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame,
+                       threshold: float = 10, max_extent: int = 512) -> tuple[np.ndarray, np.ndarray]:
+    """Find lower and upper channel extents for all hits in a single GPU pass (or CPU loop)."""
+    n_hits = len(hits)
+    if n_hits == 0:
+        return np.zeros(0, dtype='int32'), np.zeros(0, dtype='int32')
 
-    Args:
-        dedopp_array (DataArray): Data array (dedopp, beam_idx, channel)
-        hits (pd.DataFrame)
+    d_col = hits['driftrate_idx'].to_numpy(dtype='int32')
+    p_col = hits['beam_idx'].to_numpy(dtype='int32')
+    g_col = hits['gulp_channel_idx'].to_numpy(dtype='int32')
+    data = dedopp_array.data
 
-    Returns:
-        edges_l, edges_u (np.array, np.array): Lower and upper offsets before threshold
-    """
+    if is_cupy_array(data) and HAS_CUPY:
+        d_gpu = cp.ascontiguousarray(data, dtype=cp.float32)
+        D, B, F = d_gpu.shape
+        didx_g = cp.asarray(d_col, dtype=cp.int32)
+        bidx_g = cp.asarray(p_col, dtype=cp.int32)
+        gidx_g = cp.asarray(g_col, dtype=cp.int32)
+        if bool((d_gpu[didx_g, bidx_g, gidx_g] < threshold).any()):
+            raise RuntimeError("Signal < threshold. Check indexing is correct")
+        edge_l_g = cp.empty(n_hits, dtype=cp.int32)
+        edge_u_g = cp.empty(n_hits, dtype=cp.int32)
+        grid = (n_hits + _EXTENT_BLOCK - 1) // _EXTENT_BLOCK
+        kern = _get_signal_extent_kernel()
+        kern(
+            (grid,), (_EXTENT_BLOCK,),
+            (d_gpu, didx_g, bidx_g, gidx_g, edge_l_g, edge_u_g,
+             np.int32(D), np.int32(B), np.int32(F),
+             np.float32(threshold), np.int32(max_extent), np.int32(n_hits)),
+        )
+        return cp.asnumpy(edge_l_g), cp.asnumpy(edge_u_g)
 
-    edges_l = np.zeros(len(hits), dtype='int32')
-    edges_u = np.zeros(len(hits), dtype='int32')
-    d_col = hits['driftrate_idx']
-    p_col = hits['beam_idx']
-    g_col = hits['gulp_channel_idx']
-
-    for ii in range(len(hits)):
-        logger.debug(d_col[ii], p_col[ii], g_col[ii], dedopp_array.data[d_col[ii], p_col[ii], g_col[ii]])
-        e_l, e_u = get_signal_extent(dedopp_array.data, d_col[ii], p_col[ii], g_col[ii], threshold=threshold)
+    edges_l = np.zeros(n_hits, dtype='int32')
+    edges_u = np.zeros(n_hits, dtype='int32')
+    for ii in range(n_hits):
+        e_l, e_u = get_signal_extent(
+            data, int(d_col[ii]), int(p_col[ii]), int(g_col[ii]),
+            threshold=threshold, max_extent=max_extent,
+        )
         edges_l[ii] = e_l
         edges_u[ii] = e_u
-
     return edges_l, edges_u
 
 
 def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.DataFrame:
-    """ Add start/end time, duration, end frequency and coarse channel columns
-
-    Columns added:
-        t_start (float64): MJD of first sample
-        t_end (float64): MJD at end of last sample
-        duration (float64): Observation length spanned by the hit (s), N_time * tsamp
-        f_end (float64): Frequency (MHz) at t_end, f_start + drift_rate * duration
-        coarse_channel (int32): Coarse channel number (-1 if unknown)
-        coarse_channel_idx (int32): Channel index within coarse channel (-1 if unknown)
-    """
+    """Add start/end time, duration, end frequency and coarse channel columns."""
     from .coarse_channel import get_nfpc
     attrs = dedopp_array.attrs
-    duration = attrs['integration_time'].to('s').value
+    duration = float(attrs['integration_time'].to('s').value)
     if 'time_start' in attrs:
         t0 = attrs['time_start'].mjd
         hits['t_start'] = t0
@@ -222,109 +226,77 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
     return hits
 
 
-def hitsearch(dedopp_array: DataArray, threshold: int=10, min_fdistance: int=100,
-              sk_data: DataArray=None, mm: PeakFinderMan=None, **kwargs) -> pd.DataFrame:
-    """ Search for hits using custom relative maxima kernel
+def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int = 100,
+              sk_data: DataArray = None, mm=None, **kwargs) -> pd.DataFrame:
+    """Search for hits using custom relative maxima kernel."""
+    cupy = require_cupy("hitsearch")
+    from .kernels.peak_finder import PeakFinderMan
 
-    Args:
-        dedopp (np.array): Dedoppler search array of shape (N_trial, N_beam, N_chan)
-        metadata (dict): Dictionary of metadata needed to convert from indexes to frequencies etc
-        threshold (float): Threshold value (absolute) above which a peak can be considered
-        min_fdistance (int): Minimum distance in pixels to nearest peak along frequency axis
-        sk_data (DataArray): array of SK values
-
-    Returns:
-        results (pd.DataFrame): Pandas dataframe of results, with columns
-                                    driftrate: Drift rate in hz/s
-                                    f_start: Start frequency channel
-                                    snr: signal to noise ratio
-                                    driftrate_idx: Index in driftrate array
-                                    channel_idx: Index in frequency array
-    """
-    metadata = deepcopy(dedopp_array.metadata)
     dedopp_data = dedopp_array.data
+    attrs = dedopp_array.attrs
+    drift_trials = np.asarray(dedopp_array.drift_rate)
+    f_start_mhz = float(dedopp_array.frequency.start.to('MHz').value)
+    f_step_mhz = float(dedopp_array.frequency.step.to('MHz').value)
 
-    drift_trials = np.asarray(dedopp_array.drift_rate.data)
-
-    # Set kernel size to be 2^(N-1); min_fdistance can be 0 for short obs / small max_dd
     K = 2**(int(np.log2(max(min_fdistance, 1))))
-    if isinstance(mm, PeakFinderMan):
-        pf = mm
-    else:
-        pf = PeakFinderMan()
+    pf = mm if isinstance(mm, PeakFinderMan) else PeakFinderMan()
     pf.init(N_chan=dedopp_array.shape[2], N_time=dedopp_array.shape[0], K=K)
 
     t0 = time.time()
     dfs = []
     for beam_idx in range(dedopp_data.shape[1]):
-
-        # Run peak find (beam is selected inside the kernel, no copy needed)
-        intensity, fcoords, dcoords = pf.hitsearch(dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance)
-        #intensity, fcoords, dcoords = peak_find(imgdata, threshold=threshold, min_spacing=min_fdistance)
-        #print(intensity, fcoords, dcoords)
-
+        intensity, fcoords, dcoords = pf.hitsearch(
+            dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance,
+        )
         t1 = time.time()
-        logger.debug(f"hitsearch: Peak find time: {(t1-t0)*1e3:2.2f}ms")
-        t0 = time.time()
-        # copy results over to CPU space
-        intensity, fcoords, dcoords = cp.asnumpy(intensity), cp.asnumpy(fcoords), cp.asnumpy(dcoords)
-        t1 = time.time()
-        logger.debug(f"hitsearch: Peak find memcopy: {(t1-t0)*1e3:2.2f}ms")
+        logger.debug(f"hitsearch: Peak find time: {(t1 - t0) * 1e3:2.2f}ms")
 
         t0 = time.time()
         if len(fcoords) > 0:
             driftrate_peaks = drift_trials[dcoords]
-            logger.debug(f"hitsearch: {metadata['frequency_start']}, {metadata['frequency_step']}, {fcoords}")
-            frequency_peaks = metadata['frequency_start'] + metadata['frequency_step'] * fcoords
+            frequency_peaks = f_start_mhz + f_step_mhz * fcoords
+
+            channel_idx = np.copy(fcoords)
+            if dedopp_array.slice_info is not None:
+                _, _, fs = dedopp_array.slice_info
+                fs_start = 0 if fs.start is None else int(fs.start)
+                fs_step = 1 if fs.step is None else int(fs.step)
+                channel_idx = fs_start + fs_step * channel_idx
 
             results = {
                 'drift_rate': driftrate_peaks,
                 'f_start': frequency_peaks,
                 'snr': intensity,
                 'driftrate_idx': dcoords,
-                'channel_idx': fcoords,
+                'channel_idx': channel_idx,
                 'gulp_channel_idx': np.copy(fcoords),
-                'beam_idx': np.ones_like(fcoords, dtype='int32') * beam_idx
+                'beam_idx': np.ones_like(fcoords, dtype='int32') * beam_idx,
             }
 
-            # Check if we have a slice of data. If so, add slice start point
-            # Note: currently assumes slice is only on frequency channel
-            if dedopp_array.slice_info is not None:
-                ts, bs, fs = metadata['slice_info']
-                results['channel_idx'] += fs.start
-
-            # add in spectral kurtosis if computed
             if sk_data is not None:
-                if isinstance(sk_data, DataArray):
-                    sk_data = sk_data.data
-                sk_vals = sk_data[dcoords, beam_idx, fcoords]
-                results['ddsk'] = cp.asnumpy(sk_vals)
+                sk_arr = sk_data.data if isinstance(sk_data, DataArray) else sk_data
+                sk_vals = sk_arr[dcoords, beam_idx, fcoords]
+                results['ddsk'] = cupy.asnumpy(sk_vals)
 
+            for key in ('telescope_id', 'machine_id', 'nfpc', 'boxcar_size', 'n_integration'):
+                if key in attrs and isinstance(attrs[key], (int, float)) and not isinstance(attrs[key], bool):
+                    results[key] = attrs[key]
 
-            # Append numerical metadata keys
-            for key, val in metadata.items():
-                if isinstance(val, (int, float)):
-                    results[key] = val
-
-            # Convert into dataframe
             results = pd.DataFrame(results)
-
-            # Time / frequency extent of the drifting signal, and coarse channel
             results = _add_hit_extent_columns(results, dedopp_array)
 
-            # Compute and append extent (signal bandwidth)
-            threshold_ex = np.max((5, threshold/2)) # Minimum 5-sigma, default is 3 dB below detection threshold (i.e. 1/2)
+            threshold_ex = min(float(threshold), max(5.0, float(threshold) / 2.0))
             edges_l, edges_u = get_signal_extents(dedopp_array, results, threshold=threshold_ex)
             results['extent_lower'] = edges_l
             results['extent_upper'] = edges_u
-            results['signal_extent']  = (np.abs(edges_l) + np.abs(edges_u)) * np.abs(dedopp_array.frequency.step.to('Hz').value)
+            results['signal_extent'] = (
+                (np.abs(edges_l) + np.abs(edges_u)) * abs(float(dedopp_array.frequency.step.to('Hz').value))
+            )
 
             dfs.append(results)
-
             t1 = time.time()
-            logger.debug(f"hitsearch: Peak find to dataframe: {(t1-t0)*1e3:2.2f}ms")
+            logger.debug(f"hitsearch: Peak find to dataframe: {(t1 - t0) * 1e3:2.2f}ms")
 
-    # Combine hits from all beams (previously returned after the first beam)
     if len(dfs) == 0:
         return None
     return pd.concat(dfs, ignore_index=True)

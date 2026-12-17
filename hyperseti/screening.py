@@ -145,7 +145,7 @@ def screen_hits(hits: pd.DataFrame, rules, telescope=None, drop: bool=False) -> 
 
     def _limit(name):
         v = params[name]
-        has = np.array([x is not None for x in v])
+        has = np.array([x is not None for x in v], dtype=bool)
         return has, np.array([np.inf if x is None else x for x in v], dtype='float64')
 
     flags[params['reject'].astype(bool)] |= SCREEN_FLAGS['region_reject']
