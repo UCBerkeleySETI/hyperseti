@@ -13,7 +13,7 @@ Running a search
    :members: find_et, GulpPipeline
 
 .. automodule:: hyperseti.cadence
-   :members: find_et_cadence, find_events, Scan, EventSearch, SeticoreEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
+   :members: find_et_cadence, find_events, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, prefilter_candidates, midpoint_frequency_diff, find_frequency_combs, register_event_search, get_event_search, parse_cadence, check_cadence
 
 Loading data
 ------------

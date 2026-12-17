@@ -83,6 +83,42 @@ This method differs from seticore2 in four ways:
 * The range check in step 3 is from `low − wiggle_off` to `high + wiggle_off`; seticore2 uses `high − wiggle_off` for the upper limit, which appears to be a typo.
 * A range with two or more hits counts as two or more, whereas seticore2 can miss a second hit beyond the range.
 
+## The HDBSCAN method
+
+The `'hdbscan'` method (`HDBSCANEventSearch`) uses a fast $O(N \log N)$ pre-filter followed by density-based clustering (`sklearn.cluster.HDBSCAN`) and signal-property matching to separate ON-only events from RFI:
+
+0. **Pre-HDBSCAN candidate pruning** (when `prefilter=True`, default): Drops zero-drift ON hits, single-scan/incomplete ON hits that cannot reach `min_on_scans`, and obvious persistent ON+OFF matches within `pre_off_distance`, sending only surviving ON candidates and nearby OFF hits (`prefilter_pass=True`) into HDBSCAN.
+1. **Track clustering across scans**: Hits are compared pairwise at the **time midpoint** between two observations, $t_m = (t_1 + t_2)/2$:
+   $$\Delta f_{\text{mid}} = (f_2 - f_1) - \frac{1}{2}(\dot{f}_1 + \dot{f}_2)(t_2 - t_1)$$
+   Because linear extrapolation from both endpoints meets at the midpoint, $\Delta f_{\text{mid}} = 0$ for both constant-drift signals and signals with constant frequency acceleration ($\ddot{f} \neq 0$). Pairwise distances normalize $\Delta f_{\text{mid}}$ by $\sqrt{\sigma_f^2 + (\sigma_{\dot{f}} |\Delta t|)^2}$, drift differences by $\sqrt{\sigma_{\dot{f}}^2 + (\sigma_{\ddot{f}} |\Delta t|)^2}$, and spectral kurtosis (`ddsk` or `hit_sk`, transformed via $\log(1 + \max(\text{SK}, 0))$) plus any `extra_features`. An OFF hit crossing an ON track at a different drift rate, or with very different SK, does not false-veto the ON track.
+2. **Frequency comb detection**: Track summaries are checked for narrowband combs spaced at fixed frequency offsets (e.g. a drifting 100 Hz RFI comb), tolerating missing teeth up to `comb_max_gap`. Combs containing any OFF-scan hit veto all member tracks (including ON-only teeth), whereas ON-only multi-tone signals (such as Voyager carrier + sidebands) are preserved unless `max_on_only_comb_size` is set.
+3. **Non-local property clustering**: Tracks are clustered with HDBSCAN in normalized `(drift_rate, SK, ...)` space regardless of frequency. Any ON track falling in a property cluster with at least `property_min_off_tracks` OFF-contaminated tracks is vetoed as `property_rfi`.
+
+```python
+events, scans = find_et_cadence(filenames, config, pattern='ABACAD',
+                                method='hdbscan',
+                                method_kwargs={'drift_tol': 0.05, 'ddsk_tol': 0.75})
+```
+
+For full per-hit diagnostics (`prefilter_pass`, `cluster_id`, `track_id`, `comb_id`, `comb_spacing_hz`, `comb_size`, `property_cluster_id`, `is_rfi`, `rfi_reason`, `is_event`, `event_id`), call `HDBSCANEventSearch(...).label_hits(scans)` directly (summary counts are also stored in `last_prefilter_stats_`).
+
+Key `method_kwargs` settings (defaults are derived from channel width and scan duration when `None`):
+
+| Setting | Default | Description |
+|---|---|---|
+| `freq_tol_hz` | `10 * \|foff\|` | Midpoint frequency matching scale (Hz) at $\Delta t = 0$. |
+| `drift_tol` | `max(2*\|foff\|/dur, 1e-3)` | Drift-rate tolerance (Hz/s), also widens midpoint window with $\|\Delta t\|$. |
+| `accel_tol` | `0.0` | Drift-rate acceleration allowance (Hz/s²) for changing drift rates. |
+| `ddsk_tol` | `0.75` | Scale on $\log(1 + \text{SK})$ (`ddsk` or `hit_sk`; `None` disables SK matching). |
+| `extra_features` | `None` | Dict `{col: scale}` or `{col: (scale, transform_fn)}` for extra hit columns. |
+| `detect_combs` | `True` | Detect drifting or static frequency combs across tracks. |
+| `comb_min_spacing_hz` / `comb_max_spacing_hz` | `20.0` / `1e5` | Fundamental comb spacing range (Hz). |
+| `max_on_only_comb_size` | `None` | Optional size threshold above which even ON-only combs are vetoed. |
+| `enable_property_clustering` | `True` | Cluster tracks non-locally by `(drift_rate, SK, ...)`. |
+| `property_min_off_tracks` | `2` | Minimum OFF-contaminated tracks to veto a property cluster. |
+| `prefilter` | `True` | Prune zero-drift, incomplete ONs, and obvious OFF matches before HDBSCAN. |
+| `pre_off_distance` | `None` | Normalized direct OFF-match pre-veto radius (auto-derived when `None`). |
+
 ## Searching saved hit tables
 
 To run the event search again, for example with other settings, call `find_events` on the `scans` list that
