@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from .data_array import DataArray, from_metadata, split_metadata
 from .dimension_scale import DimensionScale, TimeScale
-from .gpu import require_cupy
+from .gpu import HAS_CUPY, cp, require_cupy
 
 current_gpu_id = 0
 
@@ -54,9 +54,19 @@ def timeme(func: Callable[[], Any]) -> Callable[[], Any]:
     """
     @wraps(func)    # keep the wrapped function's name, docstring and signature (for help() and autodoc)
     def wrapper(*arg, **kwargs):
-        t1 = time.time()
+        if HAS_CUPY:
+            try:
+                cp.cuda.Stream.null.synchronize()
+            except Exception:
+                pass
+        t1 = time.perf_counter()
         res = func(*arg, **kwargs)
-        tt = time.time() - t1
+        if HAS_CUPY:
+            try:
+                cp.cuda.Stream.null.synchronize()
+            except Exception:
+                pass
+        tt = time.perf_counter() - t1
         time_logger.info(f"Time taken: {func.__name__}, {tt:.3f} s")
         return res
     return wrapper
