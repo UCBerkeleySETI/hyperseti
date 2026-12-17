@@ -89,7 +89,9 @@ The `'hdbscan'` method (`HDBSCANEventSearch`) uses a fast $O(N \log N)$ pre-filt
 
 0. **Pre-HDBSCAN candidate pruning** (when `prefilter=True`, default): Drops zero-drift ON hits, single-scan/incomplete ON hits that cannot reach `min_on_scans`, and obvious persistent ON+OFF matches within `pre_off_distance`, sending only surviving ON candidates and nearby OFF hits (`prefilter_pass=True`) into HDBSCAN.
 1. **Track clustering across scans**: Hits are compared pairwise at the **time midpoint** between two observations, $t_m = (t_1 + t_2)/2$:
+
    $$\Delta f_{\text{mid}} = (f_2 - f_1) - \frac{1}{2}(\dot{f}_1 + \dot{f}_2)(t_2 - t_1)$$
+
    Because linear extrapolation from both endpoints meets at the midpoint, $\Delta f_{\text{mid}} = 0$ for both constant-drift signals and signals with constant frequency acceleration ($\ddot{f} \neq 0$). Pairwise distances normalize $\Delta f_{\text{mid}}$ by $\sqrt{\sigma_f^2 + (\sigma_{\dot{f}} |\Delta t|)^2}$, drift differences by $\sqrt{\sigma_{\dot{f}}^2 + (\sigma_{\ddot{f}} |\Delta t|)^2}$, and spectral kurtosis (`ddsk` or `hit_sk`, transformed via $\log(1 + \max(\text{SK}, 0))$) plus any `extra_features`. An OFF hit crossing an ON track at a different drift rate, or with very different SK, does not false-veto the ON track.
 2. **Frequency comb detection**: Track summaries are checked for narrowband combs spaced at fixed frequency offsets (e.g. a drifting 100 Hz RFI comb), tolerating missing teeth up to `comb_max_gap`. Combs containing any OFF-scan hit veto all member tracks (including ON-only teeth), whereas ON-only multi-tone signals (such as Voyager carrier + sidebands) are preserved unless `max_on_only_comb_size` is set.
 3. **Non-local property clustering**: Tracks are clustered with HDBSCAN in normalized `(drift_rate, SK, ...)` space regardless of frequency. Any ON track falling in a property cluster with at least `property_min_off_tracks` OFF-contaminated tracks is vetoed as `property_rfi`.

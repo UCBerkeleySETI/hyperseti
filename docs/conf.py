@@ -50,6 +50,7 @@ extensions = [
     'sphinx_rtd_theme',
     'sphinx.ext.autodoc',
     'sphinx.ext.napoleon',      # Google-style docstrings (Args:, Returns:)
+    'sphinx.ext.mathjax',
 ]
 
 # autodoc: mock packages that need a GPU or are optional, so the API reference builds
@@ -62,6 +63,12 @@ napoleon_numpy_docstring = False
 
 # Generate anchors for headings down to level 3, so pages can link to sections
 myst_heading_anchors = 3
+
+# Enable $...$ and $$...$$ math syntax in MyST Markdown
+myst_enable_extensions = [
+    'dollarmath',
+    'amsmath',
+]
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
