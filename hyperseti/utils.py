@@ -1,10 +1,7 @@
-import cupy as cp
-import numpy as np
 from functools import wraps
 from inspect import signature
 from astropy.units import Unit, Quantity
 import numpy as np
-import cupy as cp
 import pandas as pd
 import copy
 import time
@@ -12,6 +9,7 @@ from typing import Any, Callable
 
 from .data_array import DataArray, from_metadata, split_metadata
 from .dimension_scale import DimensionScale, TimeScale
+from .gpu import require_cupy
 
 current_gpu_id = 0
 
@@ -27,6 +25,7 @@ def attach_gpu_device(new_id: int):
         new_id (int): Integer ID of GPU to bind to
     """
     global current_gpu_id
+    cp = require_cupy("attach_gpu_device")
     try:
         if new_id == current_gpu_id:
             logger.info(f"attach_gpu_device: Already using GPU ({new_id})")

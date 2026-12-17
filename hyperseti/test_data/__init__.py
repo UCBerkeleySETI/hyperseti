@@ -88,7 +88,7 @@ def flip_data(h5_path: str) -> str: #pragma: no cover
                 d.attrs[k] = v
             foff, fch1, nchans = h['data'].attrs['foff'], h['data'].attrs['fch1'], h['data'].attrs['nchans']
             d.attrs['foff'] = -foff
-            d.attrs['fch1'] = fch1 + foff * nchans
+            d.attrs['fch1'] = fch1 + foff * (nchans - 1)
             d.attrs['source_name'] = 'Voyager1Flipped'
             if 'mask' in h:
                 o.create_dataset('mask', data=h['mask'][:][..., ::-1])

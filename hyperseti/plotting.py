@@ -1,7 +1,7 @@
 import pylab as plt
-import cupy as cp
 import pandas as pd
 from .data_array import DataArray
+from .gpu import to_numpy
 
 def _get_extent(data_array, xaxis: str, yaxis: str) -> tuple:
     """ Generate extents for imshow axis 
@@ -51,7 +51,7 @@ def _imshow(data_array: DataArray, xaxis: str, yaxis: str,
         before plotting
     """
 
-    data = cp.asnumpy(data_array.data[:, beam_id]).squeeze()
+    data = to_numpy(data_array.data[:, beam_id]).squeeze()
     
     if 'apply_transform' in kwargs:
         transform = kwargs.pop('apply_transform')

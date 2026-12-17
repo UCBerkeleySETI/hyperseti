@@ -10,5 +10,5 @@ def load_config(filename: str) -> dict:
         config (dict): Loaded configuration dictionary
     """
     with open(filename) as fh:
-        config = yaml.load(fh, yaml.Loader)
+        config = yaml.safe_load(fh)
     return config

@@ -5,7 +5,6 @@ from typing import Any, Callable
 from astropy.coordinates import SkyCoord
 from astropy.units import Quantity
 import itertools
-import cupy as cp
 from copy import deepcopy
 
 # Dask SVG HTML plotting
@@ -13,6 +12,7 @@ from .thirdparty.svg import svg
 
 # hyperseti
 from .dimension_scale import DimensionScale, TimeScale, ArrayBasedDimensionScale
+from .gpu import is_cupy_array, to_numpy, as_gpu, cp
 
 # Logging
 from .log import get_logger
@@ -40,7 +40,7 @@ class DataArray(object):
         scales: dict of {dim: DimensionScale}
         attrs: dict of metadata attributes (can be anything)
     """
-    def __init__(self, data: np.ndarray, dims: tuple, scales: tuple, attrs:tuple, units: tuple=None, 
+    def __init__(self, data: np.ndarray, dims: tuple, scales: dict, attrs: dict, units: str=None, 
                  slice_info: tuple=None, parent_shape: tuple=None):
         
         # Check correct setup
@@ -76,7 +76,7 @@ class DataArray(object):
     @property
     def space(self) -> str:
         """ Return data memory space (GPU or CPU) """
-        if isinstance(self.data, cp.ndarray):
+        if is_cupy_array(self.data):
             return 'gpu'
         else:
             return 'cpu'
@@ -107,6 +107,8 @@ class DataArray(object):
                 if scale.units is not None:
                     metadata[f"{scale_name}_step"] *= scale.units
                     metadata[f"{scale_name}_start"] *= scale.units
+            else:
+                metadata[scale_name] = scale.data
         
         if self.slice_info is not None:
             metadata['slice_info'] = self.slice_info
@@ -177,15 +179,22 @@ class DataArray(object):
         ]
         return "\n".join(html)
     
-    def __array__(self):
+    def __array__(self, dtype=None, copy=None):
         """ Returns an evaluated numpy array when np.asarray called. 
         
         See https://numpy.org/neps/nep-0030-duck-array-protocol.html
         """
-        if isinstance(self.data, cp.ndarray):
-            return cp.asnumpy(self.data)
+        if is_cupy_array(self.data):
+            arr = to_numpy(self.data)
+        elif isinstance(self.data, np.ndarray):
+            arr = self.data
         else:
-            return self.data[:]
+            arr = self.data[:]
+        if dtype is not None:
+            arr = np.asarray(arr, dtype=dtype)
+        if copy:
+            arr = np.array(arr, copy=True)
+        return arr
 
     def __duckarray__(self):
         """ Returns itself (original object) 
@@ -219,16 +228,39 @@ class DataArray(object):
         data = self.data[slices]
         logger.debug(f"sel data shape: {data.shape}")
         if space == 'cpu':
-            data = cp.asnumpy(data)
+            data = to_numpy(data)
         elif space == 'gpu':
-            data = cp.asarray(data)
+            data = as_gpu(data)
         else:
-            pass   
-        return DataArray(data, self.dims, new_scales, self.attrs, units=self.units,
-                         slice_info=slices, parent_shape=self.data.shape)
+            pass
+
+        if self.slice_info is not None:
+            composed = []
+            for p_sl, c_sl, p_len in zip(self.slice_info, slices, self.parent_shape):
+                p_start, p_stop, p_step = p_sl.indices(p_len)
+                c_len = len(range(p_start, p_stop, p_step))
+                c_start, c_stop, c_step = c_sl.indices(c_len)
+                new_start = p_start + c_start * p_step
+                new_step = p_step * c_step
+                new_n = len(range(c_start, c_stop, c_step))
+                new_stop = new_start + new_n * new_step
+                composed.append(
+                    slice(new_start, None if new_stop < 0 else new_stop,
+                          None if new_step == 1 else new_step)
+                )
+            out_slice_info = tuple(composed)
+            out_parent_shape = self.parent_shape
+        else:
+            out_slice_info = slices
+            out_parent_shape = self.data.shape
+
+        out = DataArray(data, self.dims, new_scales, self.attrs.copy(), units=self.units,
+                        slice_info=out_slice_info, parent_shape=out_parent_shape)
+        out._filename = self._filename
+        return out
     
 
-    def iterate_through_data(self, dims: tuple, overlap: dict={}, space: str=None):
+    def iterate_through_data(self, dims: tuple, overlap: dict=None, space: str=None):
         """ Generator to iterate through chunks of data
         
         Args:
@@ -244,6 +276,8 @@ class DataArray(object):
         Notes:
             modified from https://github.com/pangeo-data/xbatcher 
         """
+        overlap = {} if overlap is None else overlap
+
         def _slices(dimsize, size, overlap=0):
             """ return a list of slices to chop up a single dimension """
             slices = []
@@ -263,7 +297,7 @@ class DataArray(object):
             dim_idx = self.dims.index(dim)
             dimsize = self.data.shape[dim_idx]
             size = dims[dim]
-            if size == dimsize:
+            if size >= dimsize:
                 dim_slices.append([slice(0, dimsize, None)]) # Read whole dim
             else:
                 olap = overlap.get(dim, 0)
@@ -286,14 +320,10 @@ class DataArray(object):
         func = None
         if callable(transform):
             func = transform
-        elif isinstance(self.data, cp.ndarray):
-            cp_funcs = dir(cp)
-            if transform in cp_funcs:
-                func = getattr(cp, transform)
+        elif is_cupy_array(self.data):
+            func = getattr(cp, transform, None)
         else:
-            np_funcs = dir(np)
-            if transform in np_funcs:
-                func = getattr(np, transform)
+            func = getattr(np, transform, None)
         if func is None:
             raise RuntimeError(f"Could not interpret {transform} as cupy/numpy or callable function")
         self.data = func(self.data, *args, **kwargs)
@@ -318,6 +348,8 @@ class DataArray(object):
             self.fh.close()  
         except AttributeError:
             pass
+        if isinstance(self.data, np.memmap) and getattr(self.data, '_mmap', None) is not None:
+            self.data._mmap.close()
 
     def __exit__(self, type, value, tb):
         self.close()
@@ -370,23 +402,6 @@ def split_metadata(data_array: DataArray) -> tuple[np.ndarray, dict]:
     Returns:
         data, metadata (array + dict)
     """
-    metadata = deepcopy(data_array.attrs)
-    metadata["dims"] = data_array.dims
-
-    for scale_name, scale in data_array.scales.items():
-        if not isinstance(scale, ArrayBasedDimensionScale):       
-            metadata[f"{scale_name}_step"] = scale.val_step
-            metadata[f"{scale_name}_start"] = scale.val_start
-        
-            if scale.units is not None:
-                metadata[f"{scale_name}_step"] *= scale.units
-                metadata[f"{scale_name}_start"] *= scale.units
-        else:
-            metadata[scale_name] = scale.data
-            
-    if data_array.slice_info is not None:
-        metadata['slice_info'] = data_array.slice_info
-
-    return data_array.data, metadata
+    return data_array.data, data_array.metadata
 
 

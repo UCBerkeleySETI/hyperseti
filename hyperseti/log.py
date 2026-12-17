@@ -33,7 +33,7 @@ LOG_LEVELS = {
     'debug': logbook.DEBUG
 }
 
-def set_log_level(level: str, debug: list=[]):
+def set_log_level(level: str, debug: list=None):
     """ Set global logging level for hyperseti calls
     
     Args:
@@ -42,7 +42,7 @@ def set_log_level(level: str, debug: list=[]):
     """
     update_levels(level, debug)
 
-def update_levels(arg_group_level: str, arg_debug_name_list: list=[]):
+def update_levels(arg_group_level: str, arg_debug_name_list: list=None):
     """ Update logging levels 
     
     Args:
@@ -55,6 +55,8 @@ def update_levels(arg_group_level: str, arg_debug_name_list: list=[]):
         For each element of the logger_name_list & logger_list (singletons).
 
     """
+    if arg_debug_name_list is None:
+        arg_debug_name_list = ()
 
     if arg_group_level in LOG_LEVELS.keys():
         arg_group_level = LOG_LEVELS[arg_group_level]

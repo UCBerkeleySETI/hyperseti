@@ -33,6 +33,7 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
         (total beams, and which beam this file holds; e.g. ATA and Parkes write one
         beam per file with nbeams > 1) and are stored in attrs, not used for the shape.
     """
+    filename = os.fspath(filename)
     hdr    = sigproc.read_header(filename)
     hdrlen = sigproc.len_header(filename)
     n_int  = sigproc.calc_n_ints_in_file(filename)
@@ -56,7 +57,7 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
     dims  = ('time', 'beam_id', 'frequency')
     scales = {
         'time':      TimeScale('time', hdr['tstart'], hdr['tsamp'], data.shape[0], time_format='mjd', time_delta_format='sec'),
-        'beam_id':   DimensionScale('beam_id', 0, 0, data.shape[1], units=''),
+        'beam_id':   DimensionScale('beam_id', 0, 1, data.shape[1], units=''),
         'frequency': DimensionScale('frequency', hdr['fch1'], hdr['foff'], data.shape[2], units='MHz')
     }
 

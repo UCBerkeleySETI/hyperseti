@@ -236,7 +236,7 @@ class HitDatabase(object):
         Returns:
             md (dict): Metadata dictionary (generated from stored YAML, if present)
         """
-        return yaml.load(self.h5[obs_id].attrs['pipeline_config'], yaml.Loader)  
+        return yaml.safe_load(self.h5[obs_id].attrs['pipeline_config'])  
 
     def browse_obs(self, obs_id: str, data_array: DataArray=None) -> HitBrowser:
         """ Return a HitBrowser object for given obs_id

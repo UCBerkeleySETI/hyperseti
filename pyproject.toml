@@ -32,7 +32,6 @@ capnp = ["pycapnp"]
 findET = "hyperseti.findET:cmd_tool"
 tsdat  = "hyperseti.tsdat:cmd_tool"
 hsconvert = "hyperseti.convert:cmd_tool"
-hyperfrost = "hyperseti.hyperfrost.cmd_tool:cmd_tool"
 
 [tool.poetry.group.test.dependencies]
 pytest           = ">=7.2"

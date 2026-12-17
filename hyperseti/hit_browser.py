@@ -1,14 +1,13 @@
 from __future__ import annotations  # Treat type hints as strings to avoid circular import
 
 import pandas as pd
-import cupy as cp
 import numpy as np
 import pylab as plt
 from astropy import units as u
 
 from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
 from hyperseti.data_array import DataArray
-from hyperseti.dedoppler import dedoppler, calc_delta_dd
+from hyperseti.gpu import to_numpy, as_gpu
 
 #logging
 from .log import get_logger
@@ -91,9 +90,9 @@ class HitBrowser(object):
             {'frequency': slice(chan0, chanX)}
             )
         if space == 'cpu':
-            data_sel.data = cp.asnumpy(data_sel.data)
+            data_sel.data = to_numpy(data_sel.data)
         else:
-            data_sel.data = cp.asarray(data_sel.data)
+            data_sel.data = as_gpu(data_sel.data)
         
         if apply_preprocessing:
             if hit.get('b0_gulp_mean', None):
@@ -150,6 +149,8 @@ class HitBrowser(object):
             ```
         """
         
+        from hyperseti.dedoppler import dedoppler, calc_delta_dd
+
         hit_darr = self.extract_hit(hit_idx, padding, space='cpu')
     
         
@@ -169,15 +170,15 @@ class HitBrowser(object):
             # Reload data so we can pad with maximum dd
             n_chan_dedopp = abs(int(max_dd / delta_dd))
             hit_darr = self.extract_hit(hit_idx, padding + n_chan_dedopp, space='cpu')
-            hit_darr.data = cp.asarray(hit_darr.data)
+            hit_darr.data = as_gpu(hit_darr.data)
             if plot == 'ddsk':
                 hit_dedopp, hit_dedopp_sk = dedoppler(hit_darr, max_dd=max_dd, 
                 plan='optimal', kernel='ddsk')
-                hit_dedopp_sk.data = cp.asnumpy(hit_dedopp_sk.data)
+                hit_dedopp_sk.data = to_numpy(hit_dedopp_sk.data)
             else:
                 hit_dedopp = dedoppler(hit_darr, max_dd=max_dd, 
                 plan='optimal', kernel='dedoppler')
-            hit_dedopp.data = cp.asnumpy(hit_dedopp.data)
+            hit_dedopp.data = to_numpy(hit_dedopp.data)
 
         if plot == 'waterfall':
             kwargs = plot_config.get('waterfall', {})

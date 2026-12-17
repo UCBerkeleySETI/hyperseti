@@ -43,7 +43,7 @@ def write_header_lines(fd, h5_file, header, max_drift_rate, obs_length):
 
     info_str_1 = f"# Source:{header['source_name']}\n"
     info_str_2 = f"# MJD: {header['tstart']:18.12f}\tRA: {str(header['src_raj'])}\tDEC: {str(header['src_dej'])}\n"
-    info_str_3a = f"# DELTAT: {header['tsamp']:10.6f}\tDELTAF(Hz): {header['foff']:10.6f}"
+    info_str_3a = f"# DELTAT: {header['tsamp']:10.6f}\tDELTAF(Hz): {header['foff'] * 1e6:10.6f}"
     info_str_3b = f"\tmax_drift_rate: {max_drift_rate:10.6f}\tobs_length: {obs_length:10.6f}\n"
 
     fd.write(info_str_1)
@@ -131,19 +131,19 @@ def cmd_tool(args=None):
     path_csv_file = os.path.abspath(args.csv_file)
     if not exists(path_csv_file):
         print(f"*** CSV file {args.csv_file} does not exist !")
-        os.system("tsdat -h")
+        parser.print_help()
         sys.exit(1)
 
     path_h5_file = os.path.abspath(args.h5_file)
     if not exists(path_h5_file):
         print(f"*** HDF5 file {args.h5_file} does not exist !")
-        os.system("tsdat -h")
+        parser.print_help()
         sys.exit(1)
 
     path_dat_dir = os.path.abspath(args.outdir)
-    h5_filename = path_h5_file.split("/")[-1]
-    dat_filename = h5_filename.replace(".h5", ".dat")
-    path_dat_file = path_dat_dir + "/" + dat_filename
+    h5_filename = os.path.basename(path_h5_file)
+    dat_filename = os.path.splitext(h5_filename)[0] + ".dat"
+    path_dat_file = os.path.join(path_dat_dir, dat_filename)
 
     with open(path_dat_file, mode="w", encoding="utf-8") as fd:
         tophit_count = 0
