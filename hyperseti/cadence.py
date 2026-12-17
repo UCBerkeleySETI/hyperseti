@@ -20,12 +20,26 @@ and is then selected by name: find_et_cadence(..., method='mine', method_kwargs=
 
 Bundled methods:
     'seticore': the seticore / seticore2 algorithm (find_events.cpp), see SeticoreEventSearch.
+    'hdbscan': HDBSCAN track, comb, and property clustering with midpoint-frequency
+               matching, see HDBSCANEventSearch.
 """
 from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
 from .log import get_logger
+from .cadence_cluster import (
+    midpoint_frequency_diff,
+    find_frequency_combs,
+    cluster_tracks_hdbscan,
+    summarize_tracks,
+    cluster_track_properties_hdbscan,
+    prefilter_candidates,
+    fast_group_off_tracks,
+    _resolve_sk_column,
+    _transform_sk,
+    _extract_extra_features,
+)
 logger = get_logger('hyperseti.cadence')
 
 EVENT_SEARCH_METHODS = {}
@@ -108,6 +122,8 @@ def parse_cadence(pattern, n_scans: int) -> list:
 
 def check_cadence(scans: list, rtol: float=1e-6):
     """ Check scans share a frequency setup and time resolution (as seticore requires) """
+    if not scans:
+        return
     s0 = scans[0]
     for s in scans[1:]:
         for key in ('foff', 'tsamp'):
@@ -236,6 +252,595 @@ class SeticoreEventSearch(EventSearch):
 
         logger.info(f"SeticoreEventSearch: {n_events} events from {len(hits[0])} candidate ON hits")
         return pd.DataFrame(rows)
+
+
+@register_event_search
+class HDBSCANEventSearch(EventSearch):
+    """ HDBSCAN cadence RFI filter and event search with midpoint-frequency comparison
+
+    Combines three stages:
+      1. Track clustering (HDBSCAN) using exact midpoint-frequency comparison between
+         scans, drift-rate similarity, and signal properties (ddsk/hit_sk and optional
+         extra columns) to separate ON-only tracks from ON+OFF RFI tracks.
+      2. Frequency comb detection across track summaries using pairwise midpoint
+         frequency offsets (e.g. a drifting 100 Hz comb), vetoing combs with OFF hits
+         while preserving ON-only multi-tone signals unless max_on_only_comb_size is set.
+      3. Non-local signal property clustering (HDBSCAN) in (drift_rate, SK, ...) space
+         to veto ON tracks sharing an RFI signature with OFF-contaminated tracks.
+
+    Args:
+        snr_on (float): Minimum SNR for ON hits (None: use all hits)
+        snr_off (float): Minimum SNR for OFF hits (None: use all hits)
+        remove_zero_drift (bool): Mark hits with |drift_rate| <= zero_drift_tol as RFI
+        zero_drift_tol (float): Zero-drift threshold in Hz/s (default 0.0)
+        freq_tol_hz (float): Midpoint frequency scale at dt=0 in Hz (default 10 * |foff|)
+        drift_tol (float): Drift-rate tolerance in Hz/s (default max(2 * |foff| / dur, 1e-3))
+        accel_tol (float): Drift-rate acceleration allowance in Hz/s^2 (default 0.0)
+        ddsk_tol (float): Transformed SK scale log1p(sk) for track clustering (default 0.75)
+        sk_col (str or None): SK column ('auto', 'ddsk', 'hit_sk', or None)
+        extra_features (dict): Extra columns {col: scale} or {col: (scale, transform_fn)}
+        min_cluster_size (int): HDBSCAN min_cluster_size for track clustering (default 2)
+        min_samples (int): HDBSCAN min_samples for track clustering (default 2)
+        cluster_selection_epsilon (float): HDBSCAN cluster_selection_epsilon (default 1.0)
+        max_distance (float): Maximum pairwise normalized step inside a track cluster (2.0)
+        min_on_scans (int): Minimum ON scans required for an event (default: all ON scans)
+        max_hits_per_on_scan (int): Optional cap on hits per ON scan in a track
+        detect_combs (bool): Enable frequency comb detection (default True)
+        comb_min_spacing_hz (float): Minimum comb spacing in Hz (default 20.0)
+        comb_max_spacing_hz (float): Maximum comb spacing in Hz (default 1e5)
+        comb_tol_hz (float): Comb lattice frequency tolerance in Hz (default max(2*|foff|, 5))
+        comb_drift_tol (float): Comb drift tolerance in Hz/s (default: drift_tol)
+        comb_ddsk_tol (float): Optional transformed SK tolerance for comb linking (default: ddsk_tol)
+        comb_min_size (int): Minimum distinct teeth in a comb (default 3)
+        comb_max_gap (int): Maximum missing-tooth gap allowed (default 3)
+        comb_spacings_hz (sequence): Optional known comb spacings (Hz) to check explicitly
+        max_on_only_comb_size (int): Optional size threshold to veto even ON-only combs
+        enable_property_clustering (bool): Enable non-local property clustering (default True)
+        property_min_cluster_size (int): HDBSCAN min_cluster_size for properties (default 3)
+        property_min_off_tracks (int): Minimum OFF-contaminated tracks to veto a property cluster (2)
+        property_epsilon (float): HDBSCAN cluster_selection_epsilon for properties (default 1.0)
+        property_max_distance (float): Max Euclidean step inside a property cluster (default 2.0)
+        property_features (sequence or dict): Explicit columns/scales for property clustering
+        prefilter (bool): Fast O(N log N) pre-HDBSCAN filter to prune zero-drift hits,
+            incomplete ON candidates, and obvious OFF matches before running HDBSCAN (True)
+        pre_off_distance (float): Normalized distance within which an ON hit with a direct
+            OFF match is vetoed by the pre-filter (default: cluster_selection_epsilon when
+            min_samples <= 2, else 0.5 * cluster_selection_epsilon)
+    """
+    name = 'hdbscan'
+
+    def __init__(self, snr_on: float=None, snr_off: float=None,
+                 remove_zero_drift: bool=True, zero_drift_tol: float=0.0,
+                 freq_tol_hz: float=None, drift_tol: float=None, accel_tol: float=0.0,
+                 ddsk_tol: float=0.75, sk_col: str='auto', extra_features: dict=None,
+                 min_cluster_size: int=2, min_samples: int=2,
+                 cluster_selection_epsilon: float=1.0, max_distance: float=2.0,
+                 min_on_scans: int=None, max_hits_per_on_scan: int=None,
+                 detect_combs: bool=True, comb_min_spacing_hz: float=20.0,
+                 comb_max_spacing_hz: float=1e5, comb_tol_hz: float=None,
+                 comb_drift_tol: float=None, comb_ddsk_tol: float=None,
+                 comb_min_size: int=3, comb_max_gap: int=3, comb_spacings_hz=None,
+                 max_on_only_comb_size: int=None,
+                 enable_property_clustering: bool=True, property_min_cluster_size: int=3,
+                 property_min_off_tracks: int=2, property_epsilon: float=1.0,
+                 property_max_distance: float=2.0, property_features=None,
+                 prefilter: bool=True, pre_off_distance: float=None):
+        self.snr_on = snr_on
+        self.snr_off = snr_off
+        self.remove_zero_drift = remove_zero_drift
+        self.zero_drift_tol = zero_drift_tol
+        self.freq_tol_hz = freq_tol_hz
+        self.drift_tol = drift_tol
+        self.accel_tol = accel_tol
+        self.ddsk_tol = ddsk_tol
+        self.sk_col = sk_col
+        self.extra_features = extra_features
+        self.min_cluster_size = min_cluster_size
+        self.min_samples = min_samples
+        self.cluster_selection_epsilon = cluster_selection_epsilon
+        self.max_distance = max_distance
+        self.min_on_scans = min_on_scans
+        self.max_hits_per_on_scan = max_hits_per_on_scan
+        self.detect_combs = detect_combs
+        self.comb_min_spacing_hz = comb_min_spacing_hz
+        self.comb_max_spacing_hz = comb_max_spacing_hz
+        self.comb_tol_hz = comb_tol_hz
+        self.comb_drift_tol = comb_drift_tol
+        self.comb_ddsk_tol = comb_ddsk_tol
+        self.comb_min_size = comb_min_size
+        self.comb_max_gap = comb_max_gap
+        self.comb_spacings_hz = comb_spacings_hz
+        self.max_on_only_comb_size = max_on_only_comb_size
+        self.enable_property_clustering = enable_property_clustering
+        self.property_min_cluster_size = property_min_cluster_size
+        self.property_min_off_tracks = property_min_off_tracks
+        self.property_epsilon = property_epsilon
+        self.property_max_distance = property_max_distance
+        self.property_features = property_features
+        self.prefilter = prefilter
+        self.pre_off_distance = pre_off_distance
+        self.last_prefilter_stats_ = None
+
+    @staticmethod
+    def _empty_labeled_table() -> pd.DataFrame:
+        return pd.DataFrame(columns=[
+            'scan_idx', 'filename', 'is_on', 'f_start', 'drift_rate', 'snr',
+            't_mid', 'f_mid', 'prefilter_pass', 'cluster_id', 'track_id', 'comb_id',
+            'comb_spacing_hz', 'comb_size', 'property_cluster_id',
+            'is_rfi', 'rfi_reason', 'is_event', 'event_id',
+        ])
+
+    def label_hits(self, scans: list) -> pd.DataFrame:
+        """ Label every hit in scans with track, comb, property-cluster, RFI, and event info """
+        if not scans:
+            self.last_prefilter_stats_ = {
+                'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
+                'n_incomplete_on': 0, 'n_pre_off_veto': 0,
+                'n_cand_on': 0, 'n_to_hdbscan': 0,
+            }
+            return self._empty_labeled_table()
+
+        t0_mjd = min(s.tstart for s in scans)
+        foff_hz = abs(float(scans[0].foff)) * 1e6
+        durations = [s.duration for s in scans if s.duration > 0]
+        median_dur = float(np.median(durations)) if durations else 1.0
+
+        freq_tol_hz = (10.0 * foff_hz) if self.freq_tol_hz is None else float(self.freq_tol_hz)
+        drift_tol = (
+            max(2.0 * foff_hz / max(median_dur, 1e-6), 1e-3)
+            if self.drift_tol is None else float(self.drift_tol)
+        )
+        accel_tol = float(self.accel_tol)
+        comb_tol_hz = max(2.0 * foff_hz, 5.0) if self.comb_tol_hz is None else float(self.comb_tol_hz)
+        comb_drift_tol = drift_tol if self.comb_drift_tol is None else float(self.comb_drift_tol)
+        comb_ddsk_tol = self.ddsk_tol if self.comb_ddsk_tol is None else self.comb_ddsk_tol
+
+        parts = []
+        orig_cols = []
+        for idx, s in enumerate(scans):
+            h = s.hits if s.hits is not None else pd.DataFrame(columns=['f_start', 'drift_rate', 'snr'])
+            if len(orig_cols) == 0 and len(h.columns) > 0:
+                orig_cols = list(h.columns)
+            h = h.copy()
+            snr_min = self.snr_on if s.is_on else self.snr_off
+            if snr_min is not None and len(h):
+                h = h[h['snr'] >= snr_min].copy()
+            if len(h) == 0:
+                continue
+            h['scan_idx'] = idx
+            h['filename'] = s.filename
+            h['is_on'] = bool(s.is_on)
+            h['t_mid'] = s.tstart + 0.5 * s.duration / 86400.0
+            h['_t_mid_s'] = (s.tstart - t0_mjd) * 86400.0 + 0.5 * s.duration
+            h['f_mid'] = h['f_start'].to_numpy(dtype='float64') + 0.5 * h['drift_rate'].to_numpy(dtype='float64') * s.duration / 1e6
+            parts.append(h)
+
+        if not parts:
+            self.last_prefilter_stats_ = {
+                'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
+                'n_incomplete_on': 0, 'n_pre_off_veto': 0,
+                'n_cand_on': 0, 'n_to_hdbscan': 0,
+            }
+            return self._empty_labeled_table()
+
+        df = pd.concat(parts, ignore_index=True)
+        n_hits = len(df)
+
+        f_mid_all = df['f_mid'].to_numpy(dtype='float64')
+        f_ref_mhz = float(np.median(f_mid_all))
+        f_mid_hz = (f_mid_all - f_ref_mhz) * 1e6
+        t_mid_s = df['_t_mid_s'].to_numpy(dtype='float64')
+        drift_arr = df['drift_rate'].to_numpy(dtype='float64')
+        is_on_arr = df['is_on'].to_numpy(dtype=bool)
+        scan_idx_arr = df['scan_idx'].to_numpy(dtype='int64')
+
+        sk_col_name = _resolve_sk_column(df, self.sk_col)
+        sk_transformed = _transform_sk(df[sk_col_name]) if sk_col_name is not None else None
+        extra_names, extra_arrays, extra_scales = _extract_extra_features(df, self.extra_features)
+
+        track_feat_arrays, track_feat_scales = [], []
+        if sk_transformed is not None and self.ddsk_tol is not None:
+            track_feat_arrays.append(sk_transformed)
+            track_feat_scales.append(float(self.ddsk_tol))
+        track_feat_arrays.extend(extra_arrays)
+        track_feat_scales.extend(extra_scales)
+
+        n_on_scans_total = sum(1 for s in scans if s.is_on)
+        req_on = n_on_scans_total if self.min_on_scans is None else int(self.min_on_scans)
+        hit_zero_drift = self.remove_zero_drift & (np.abs(drift_arr) <= float(self.zero_drift_tol))
+
+        # Pre-HDBSCAN candidate pruning + Stage 1: HDBSCAN track clustering across scans
+        if self.prefilter:
+            if self.pre_off_distance is not None:
+                pre_off_dist = float(self.pre_off_distance)
+            elif int(self.min_samples) <= 2:
+                pre_off_dist = float(self.cluster_selection_epsilon)
+            else:
+                pre_off_dist = 0.5 * float(self.cluster_selection_epsilon)
+
+            pf = prefilter_candidates(
+                f_mid_hz, t_mid_s, drift_arr, scan_idx_arr, is_on_arr,
+                freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                feature_arrays=track_feat_arrays, feature_scales=track_feat_scales,
+                req_on=max(req_on, 1),
+                remove_zero_drift=self.remove_zero_drift,
+                zero_drift_tol=self.zero_drift_tol,
+                max_distance=self.max_distance,
+                pre_off_distance=pre_off_dist,
+            )
+            self.last_prefilter_stats_ = pf['stats']
+            logger.info(
+                f"HDBSCANEventSearch.prefilter: {pf['stats']['n_total']} -> "
+                f"{pf['stats']['n_to_hdbscan']} hits to HDBSCAN "
+                f"(zero_drift={pf['stats']['n_zero_drift']}, "
+                f"incomplete_on={pf['stats']['n_incomplete_on']}, "
+                f"pre_off={pf['stats']['n_pre_off_veto']})"
+            )
+            prefilter_pass = pf['hdbscan_mask']
+            pre_off_match = pf['pre_off_match']
+
+            cluster_id = np.full(n_hits, -1, dtype='int64')
+            track_id = np.full(n_hits, -1, dtype='int64')
+            hdb_idx = np.flatnonzero(prefilter_pass)
+
+            if len(hdb_idx) > 0:
+                c_sub, t_sub = cluster_tracks_hdbscan(
+                    f_mid_hz[hdb_idx], t_mid_s[hdb_idx], drift_arr[hdb_idx],
+                    freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                    feature_arrays=[a[hdb_idx] for a in track_feat_arrays],
+                    feature_scales=track_feat_scales,
+                    min_cluster_size=self.min_cluster_size, min_samples=self.min_samples,
+                    cluster_selection_epsilon=self.cluster_selection_epsilon,
+                    max_distance=self.max_distance,
+                )
+                cluster_id[hdb_idx] = c_sub
+                track_id[hdb_idx] = t_sub
+                next_tid = int(t_sub.max()) + 1
+
+                hdb_tracks = summarize_tracks(
+                    t_sub, c_sub, scan_idx_arr[hdb_idx], is_on_arr[hdb_idx],
+                    f_mid_hz[hdb_idx], t_mid_s[hdb_idx], drift_arr[hdb_idx],
+                )
+                surv_mask = (~hdb_tracks['has_off']) & (hdb_tracks['n_on_scans'] >= max(req_on, 1))
+                if req_on >= 2:
+                    surv_mask &= (hdb_tracks['cluster_id'] >= 0)
+                surv_tids = hdb_tracks.loc[surv_mask, 'track_id'].to_numpy(dtype='int64')
+            else:
+                hdb_tracks = None
+                next_tid = 0
+                surv_tids = np.empty(0, dtype='int64')
+
+            # Fast exit if no ON track survived Stage 1 (skip Stage 2 combs & Stage 3 property HDBSCAN)
+            if len(surv_tids) == 0 or req_on < 1:
+                untouched = track_id < 0
+                if untouched.any():
+                    track_id[untouched] = np.arange(next_tid, next_tid + int(untouched.sum()), dtype='int64')
+                    total_tracks = next_tid + int(untouched.sum())
+                else:
+                    total_tracks = next_tid
+                tr_has_off = np.zeros(total_tracks, dtype=bool)
+                if hdb_tracks is not None and len(hdb_tracks) > 0:
+                    tr_has_off[hdb_tracks['track_id'].to_numpy(dtype='int64')] = hdb_tracks['has_off'].to_numpy(dtype=bool)
+
+                is_rfi = np.zeros(n_hits, dtype=bool)
+                rfi_reason = np.full(n_hits, '', dtype=object)
+
+                def _mark_fast(mask, label):
+                    new_mask = mask & (~is_rfi)
+                    if new_mask.any():
+                        is_rfi[new_mask] = True
+                        rfi_reason[new_mask] = label
+
+                _mark_fast(~is_on_arr, 'off_scan')
+                _mark_fast(hit_zero_drift, 'zero_drift')
+                _mark_fast(pre_off_match | tr_has_off[track_id], 'off_match')
+
+                df = df.drop(columns=['_t_mid_s'])
+                df['prefilter_pass'] = prefilter_pass
+                df['cluster_id'] = cluster_id
+                df['track_id'] = track_id
+                df['comb_id'] = np.full(n_hits, -1, dtype='int64')
+                df['comb_spacing_hz'] = np.full(n_hits, np.nan, dtype='float64')
+                df['comb_size'] = np.zeros(n_hits, dtype='int64')
+                df['property_cluster_id'] = np.full(n_hits, -1, dtype='int64')
+                df['is_rfi'] = is_rfi
+                df['rfi_reason'] = rfi_reason
+                df['is_event'] = np.zeros(n_hits, dtype=bool)
+                df['event_id'] = np.full(n_hits, -1, dtype='int64')
+                return df
+
+            # Group drift-relevant OFF hits outside prefilter_pass for Stage 2 & Stage 3
+            surv_drifts = hdb_tracks.loc[surv_mask, 'drift_rate'].to_numpy(dtype='float64')
+            no_drift_prop = (
+                self.enable_property_clustering
+                and self.property_features is not None
+                and 'drift_rate' not in self.property_features
+            )
+            cadence_span_s = float(np.max(t_mid_s) - np.min(t_mid_s))
+            if no_drift_prop:
+                drift_margin = None
+            else:
+                prop_reach = (2.5 * float(self.property_max_distance) if self.property_max_distance is not None else 5.0) * drift_tol
+                drift_margin = max(comb_drift_tol + accel_tol * cadence_span_s, prop_reach)
+
+            rem_off_idx = np.flatnonzero((~is_on_arr) & (~prefilter_pass))
+            kept_off_idx, off_tids = fast_group_off_tracks(
+                rem_off_idx, f_mid_hz, t_mid_s, drift_arr,
+                freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                feature_arrays=track_feat_arrays, feature_scales=track_feat_scales,
+                max_distance=self.max_distance, start_track_id=next_tid,
+                anchor_drifts=None if drift_margin is None else surv_drifts,
+                drift_margin=drift_margin,
+            )
+            if len(kept_off_idx) > 0:
+                track_id[kept_off_idx] = off_tids
+                next_tid = int(off_tids.max()) + 1
+
+            active_idx = np.concatenate([hdb_idx, kept_off_idx]) if len(kept_off_idx) > 0 else hdb_idx
+            untouched = track_id < 0
+            if untouched.any():
+                track_id[untouched] = np.arange(next_tid, next_tid + int(untouched.sum()), dtype='int64')
+                total_tracks = next_tid + int(untouched.sum())
+            else:
+                total_tracks = next_tid
+        else:
+            prefilter_pass = np.ones(n_hits, dtype=bool)
+            pre_off_match = np.zeros(n_hits, dtype=bool)
+            self.last_prefilter_stats_ = {
+                'n_total': int(n_hits), 'n_on': int(is_on_arr.sum()),
+                'n_zero_drift': 0, 'n_incomplete_on': 0, 'n_pre_off_veto': 0,
+                'n_cand_on': int(is_on_arr.sum()), 'n_to_hdbscan': int(n_hits),
+            }
+            cluster_id, track_id = cluster_tracks_hdbscan(
+                f_mid_hz, t_mid_s, drift_arr,
+                freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                feature_arrays=track_feat_arrays, feature_scales=track_feat_scales,
+                min_cluster_size=self.min_cluster_size, min_samples=self.min_samples,
+                cluster_selection_epsilon=self.cluster_selection_epsilon,
+                max_distance=self.max_distance,
+            )
+            active_idx = np.arange(n_hits, dtype='int64')
+            total_tracks = int(track_id.max()) + 1
+            surv_tids = None
+
+        tracks = summarize_tracks(
+            track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
+            is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
+            drift_arr[active_idx],
+            sk_transformed=sk_transformed[active_idx] if sk_transformed is not None else None,
+            extra_arrays=[a[active_idx] for a in extra_arrays],
+        )
+        n_tracks = len(tracks)
+        active_tids = tracks['track_id'].to_numpy(dtype='int64')
+
+        # Stage 2: Frequency comb detection on active track summaries
+        if self.detect_combs:
+            comb_res = find_frequency_combs(
+                tracks['f_mid_hz'].to_numpy(dtype='float64'),
+                tracks['t_mid_s'].to_numpy(dtype='float64'),
+                tracks['drift_rate'].to_numpy(dtype='float64'),
+                tracks['has_off'].to_numpy(dtype=bool),
+                sk_val=tracks['sk_val'].to_numpy(dtype='float64') if sk_col_name is not None else None,
+                min_spacing_hz=self.comb_min_spacing_hz,
+                max_spacing_hz=self.comb_max_spacing_hz,
+                tol_hz=comb_tol_hz,
+                drift_tol=comb_drift_tol,
+                accel_tol=accel_tol,
+                ddsk_tol=comb_ddsk_tol,
+                min_size=self.comb_min_size,
+                max_gap=self.comb_max_gap,
+                known_spacings_hz=self.comb_spacings_hz,
+            )
+            act_comb_id = comb_res['comb_id']
+            act_comb_spacing = comb_res['comb_spacing_hz']
+            act_comb_size = comb_res['comb_size']
+            act_comb_has_off = comb_res['comb_has_off']
+        else:
+            act_comb_id = np.full(n_tracks, -1, dtype='int64')
+            act_comb_spacing = np.full(n_tracks, np.nan, dtype='float64')
+            act_comb_size = np.zeros(n_tracks, dtype='int64')
+            act_comb_has_off = np.zeros(n_tracks, dtype=bool)
+
+        # Stage 3: Non-local signal property clustering on active tracks
+        act_prop_id = np.full(n_tracks, -1, dtype='int64')
+        act_prop_rfi = np.zeros(n_tracks, dtype=bool)
+        if self.enable_property_clustering and n_tracks > 0:
+            prop_cols = []
+            if self.property_features is not None:
+                if isinstance(self.property_features, dict):
+                    p_names, p_arrays, p_scales = _extract_extra_features(df, self.property_features)
+                    for arr, sc in zip(p_arrays, p_scales):
+                        p_tr = summarize_tracks(
+                            track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
+                            is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
+                            drift_arr[active_idx], extra_arrays=[arr[active_idx]],
+                        )['extra_0'].to_numpy(dtype='float64')
+                        prop_cols.append(p_tr / sc)
+                else:
+                    extra_map = {name: (idx_e, extra_scales[idx_e]) for idx_e, name in enumerate(extra_names)}
+                    for col in self.property_features:
+                        if col == 'drift_rate':
+                            prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
+                        elif col == sk_col_name:
+                            sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
+                            prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / sc)
+                        elif col in ('ddsk', 'hit_sk') and col in df.columns:
+                            arr = _transform_sk(df[col])
+                            p_tr = summarize_tracks(
+                                track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
+                                is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
+                                drift_arr[active_idx], extra_arrays=[arr[active_idx]],
+                            )['extra_0'].to_numpy(dtype='float64')
+                            sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
+                            prop_cols.append(p_tr / sc)
+                        elif col in extra_map:
+                            idx_e, sc = extra_map[col]
+                            prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
+                        elif col in df.columns:
+                            raw = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
+                            p_tr = summarize_tracks(
+                                track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
+                                is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
+                                drift_arr[active_idx], extra_arrays=[raw[active_idx]],
+                            )['extra_0'].to_numpy(dtype='float64')
+                            fin = np.isfinite(p_tr)
+                            if fin.any():
+                                med = float(np.median(p_tr[fin]))
+                                mad = float(np.median(np.abs(p_tr[fin] - med))) * 1.4826
+                                sc = mad if mad > 0 else (float(np.std(p_tr[fin])) or 1.0)
+                                prop_cols.append(p_tr / sc)
+                run_prop = len(prop_cols) >= 1
+            else:
+                prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
+                if sk_col_name is not None and self.ddsk_tol is not None:
+                    prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / float(self.ddsk_tol))
+                for idx_e, sc in enumerate(extra_scales):
+                    prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
+                run_prop = len(prop_cols) >= 2
+
+            if run_prop:
+                prop_matrix = np.column_stack(prop_cols)
+                anchor_mask = None if surv_tids is None else np.isin(active_tids, surv_tids)
+                act_prop_id = cluster_track_properties_hdbscan(
+                    prop_matrix,
+                    min_cluster_size=self.property_min_cluster_size,
+                    epsilon=self.property_epsilon,
+                    max_distance=self.property_max_distance,
+                    anchor_mask=anchor_mask,
+                )
+                act_has_off = tracks['has_off'].to_numpy(dtype=bool)
+                for pcid in np.unique(act_prop_id):
+                    if pcid < 0:
+                        continue
+                    mask_p = act_prop_id == pcid
+                    if int(act_has_off[mask_p].sum()) >= int(self.property_min_off_tracks):
+                        act_prop_rfi[mask_p] = True
+
+        # Scatter active-track properties into full track arrays of length total_tracks
+        tr_has_off = np.zeros(total_tracks, dtype=bool)
+        tr_comb_id = np.full(total_tracks, -1, dtype='int64')
+        tr_comb_spacing = np.full(total_tracks, np.nan, dtype='float64')
+        tr_comb_size = np.zeros(total_tracks, dtype='int64')
+        tr_comb_has_off = np.zeros(total_tracks, dtype=bool)
+        tr_prop_id = np.full(total_tracks, -1, dtype='int64')
+        prop_rfi_track = np.zeros(total_tracks, dtype=bool)
+        tr_cluster_id = np.full(total_tracks, -1, dtype='int64')
+        tr_f_mid_hz = np.zeros(total_tracks, dtype='float64')
+
+        tr_has_off[active_tids] = tracks['has_off'].to_numpy(dtype=bool)
+        tr_comb_id[active_tids] = act_comb_id
+        tr_comb_spacing[active_tids] = act_comb_spacing
+        tr_comb_size[active_tids] = act_comb_size
+        tr_comb_has_off[active_tids] = act_comb_has_off
+        tr_prop_id[active_tids] = act_prop_id
+        prop_rfi_track[active_tids] = act_prop_rfi
+        tr_cluster_id[active_tids] = tracks['cluster_id'].to_numpy(dtype='int64')
+        tr_f_mid_hz[active_tids] = tracks['f_mid_hz'].to_numpy(dtype='float64')
+
+        # Track-level RFI masks
+        tr_comb_rfi = tr_comb_has_off.copy()
+        if self.max_on_only_comb_size is not None:
+            tr_comb_rfi |= (tr_comb_id >= 0) & (tr_comb_size >= int(self.max_on_only_comb_size))
+
+        tr_too_many_on = np.zeros(total_tracks, dtype=bool)
+        if self.max_hits_per_on_scan is not None and is_on_arr.any():
+            on_counts = pd.DataFrame({
+                'track_id': track_id[is_on_arr],
+                'scan_idx': scan_idx_arr[is_on_arr],
+            }).groupby(['track_id', 'scan_idx']).size()
+            bad_tids = on_counts[on_counts > int(self.max_hits_per_on_scan)].index.get_level_values(0).unique()
+            tr_too_many_on[bad_tids.to_numpy(dtype='int64')] = True
+
+        # Map track attributes to hit rows
+        hit_comb_id = tr_comb_id[track_id]
+        hit_comb_spacing = tr_comb_spacing[track_id]
+        hit_comb_size = tr_comb_size[track_id]
+        hit_prop_id = tr_prop_id[track_id]
+        hit_off_match = tr_has_off[track_id] | pre_off_match
+        hit_comb_rfi = tr_comb_rfi[track_id]
+        hit_prop_rfi = prop_rfi_track[track_id]
+        hit_too_many_on = tr_too_many_on[track_id]
+
+        is_rfi = np.zeros(n_hits, dtype=bool)
+        rfi_reason = np.full(n_hits, '', dtype=object)
+
+        def _mark(mask, label):
+            new_mask = mask & (~is_rfi)
+            if new_mask.any():
+                is_rfi[new_mask] = True
+                rfi_reason[new_mask] = label
+
+        _mark(~is_on_arr, 'off_scan')
+        _mark(hit_zero_drift, 'zero_drift')
+        _mark(hit_off_match, 'off_match')
+        _mark(hit_comb_rfi, 'comb_rfi')
+        _mark(hit_prop_rfi, 'property_rfi')
+        _mark(hit_too_many_on, 'too_many_on_hits')
+
+        # Event selection among non-RFI ON hits
+        is_event = np.zeros(n_hits, dtype=bool)
+        event_id = np.full(n_hits, -1, dtype='int64')
+
+        if req_on >= 1 and (~is_rfi).any():
+            clean_on = (~is_rfi) & is_on_arr
+            clean_df = pd.DataFrame({
+                'track_id': track_id[clean_on],
+                'scan_idx': scan_idx_arr[clean_on],
+            })
+            on_scan_counts = clean_df.groupby('track_id')['scan_idx'].nunique()
+            qual_tids = on_scan_counts[on_scan_counts >= req_on].index.to_numpy(dtype='int64')
+            if req_on >= 2:
+                qual_tids = qual_tids[tr_cluster_id[qual_tids] >= 0]
+
+            if len(qual_tids) > 0:
+                f_order = np.argsort(tr_f_mid_hz[qual_tids], kind='mergesort')
+                qual_tids = qual_tids[f_order]
+                tid_to_eid = np.full(total_tracks, -1, dtype='int64')
+                tid_to_eid[qual_tids] = np.arange(len(qual_tids), dtype='int64')
+                hit_eid = tid_to_eid[track_id]
+                ev_mask = clean_on & (hit_eid >= 0)
+                is_event[ev_mask] = True
+                event_id[ev_mask] = hit_eid[ev_mask]
+
+        df = df.drop(columns=['_t_mid_s'])
+        df['prefilter_pass'] = prefilter_pass
+        df['cluster_id'] = cluster_id
+        df['track_id'] = track_id
+        df['comb_id'] = hit_comb_id
+        df['comb_spacing_hz'] = hit_comb_spacing
+        df['comb_size'] = hit_comb_size
+        df['property_cluster_id'] = hit_prop_id
+        df['is_rfi'] = is_rfi
+        df['rfi_reason'] = rfi_reason
+        df['is_event'] = is_event
+        df['event_id'] = event_id
+        return df
+
+    def find_events(self, scans: list) -> pd.DataFrame:
+        labeled = self.label_hits(scans)
+        ev_hits = labeled[labeled['is_event']].copy()
+        if len(ev_hits) == 0:
+            logger.info("HDBSCANEventSearch: 0 events")
+            return pd.DataFrame()
+
+        ev_hits = (
+            ev_hits.sort_values('snr', ascending=False, kind='mergesort')
+            .drop_duplicates(subset=['event_id', 'scan_idx'], keep='first')
+            .sort_values(['event_id', 'scan_idx'], kind='mergesort')
+            .reset_index(drop=True)
+        )
+        diag_cols = [
+            't_mid', 'f_mid', 'cluster_id', 'comb_id',
+            'comb_spacing_hz', 'comb_size', 'property_cluster_id',
+        ]
+        head_cols = ['event_id', 'scan_idx', 'filename']
+        exclude = set(head_cols) | set(diag_cols) | {
+            'is_on', 'prefilter_pass', 'track_id', 'is_rfi', 'rfi_reason', 'is_event',
+        }
+        mid_cols = [c for c in ev_hits.columns if c not in exclude]
+        ev_hits = ev_hits[head_cols + mid_cols + diag_cols]
+        logger.info(f"HDBSCANEventSearch: {ev_hits['event_id'].nunique()} events from {len(labeled)} hits")
+        return ev_hits
 
 
 def find_events(scans: list, method='seticore', **kwargs) -> pd.DataFrame:
