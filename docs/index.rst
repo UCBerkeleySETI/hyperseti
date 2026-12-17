@@ -38,6 +38,7 @@ quantify the prevalence of intelligent life within the Universe.
    pipeline/preprocessing
    pipeline/dedoppler
    pipeline/hitsearch
+   pipeline/cadence_filtering
 
 .. toctree::
    :maxdepth: 1

@@ -50,7 +50,8 @@ def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedo
     inv_sqrt_t = np.float32(1.0 / np.sqrt(n_time))
 
     for d_idx, shift in enumerate(dd_shifts):
-        chan = f + np.trunc(int(shift) * t / n_time).astype('int64')
+        # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
+        chan = f + int(np.sign(shift)) * ((abs(int(shift)) * t + n_time // 2) // n_time)
         valid = (chan >= 0) & (chan < n_chan)
         chan_c = np.clip(chan, 0, n_chan - 1)
         for b in range(n_beam):

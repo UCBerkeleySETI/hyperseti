@@ -1,79 +1,80 @@
-"""parkes_uwl.py: Run hyperseti on a UWL session at BLPD.
+"""parkes_uwl.py: Run hyperseti on a Parkes UWL session at BLPD.
 
 Runs a hit search on all blcXY subfolders within a session folder,
 e.g. /datag/collate_mb/PKS_0620_2020-06-11T11:00
 """
-import glob, os, pprint
-from datetime import datetime
-from hyperseti import find_et
-from hyperseti.io import load_config
-from hyperseti.io.hit_db import HitDatabase
+import glob
+import os
+import pprint
+import sys
+import time
+from datetime import datetime, timezone
+
 from astropy.time import Time
 
-fpath       = '/datag/collate_mb/PKS_0620_2020-06-11T11:00'
-config_file = 'pks_for_joe.yaml'                    # Pipeline config file to load
-hit_db      = '2024_07_18-pks_uwl.hitdb'            # Output HitDatabase name
-hires_ext   = '*.0000.h5'                           # Extension to use to ID hi-freq res data
-gpu_id      = 0                                     # GPU to attach to (blpc nodes can be busy!)
-gulp_size   = 2**19                                 # Read about 1 MHz data (2^19 = 524288, chan_bw = 2 Hz)
-n_overlap   = 1024                                  # Overlap read by 1024 channels
+from hyperseti import HitDatabase, find_et
+from hyperseti.io import load_config
 
-folders_to_skip = ('blc00', 'blc01', 'blc02', 'blc03')  # Skipping low-band 
+fpath = '/datag/collate_mb/PKS_0620_2020-06-11T11:00'
+config_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'parkes_uwl.yaml')
+hit_db = '2024_07_18-pks_uwl.hitdb'                    # Output HitDatabase filename
+hires_suffix = '.0000.h5'                              # Suffix identifying hi-freq res data
+hires_ext = f'*{hires_suffix}'
+gpu_id = 0                                             # GPU device to attach to
+gulp_size = 2**19                                      # ~1 MHz per gulp (2^19 = 524288, chan_bw ~ 2 Hz)
+n_overlap = 1024                                       # Overlap gulps by 1024 channels
+
+folders_to_skip = {'blc00', 'blc01', 'blc02', 'blc03'}  # Skip low-band nodes
 
 # Setup
-dt0 = datetime.utcnow()
-ts  = Time(dt0).isot
+ts = Time(datetime.now(timezone.utc)).isot
 errlog_fn = f'errors_{ts}.log'
 
-# Load config and glob folder list
-blc_folders = sorted(glob.glob(os.path.join(fpath, 'blc*')))
-for dirname in folders_to_skip:
-    dpath = f'/datag/collate_mb/PKS_0620_2020-06-11T11:00/{dirname}'
-    if dpath in blc_folders:
-        blc_folders.pop(blc_folders.index(dpath))
+# Load config and discover blcXX folders
+blc_folders = [
+    d for d in sorted(glob.glob(os.path.join(fpath, 'blc*')))
+    if os.path.basename(d) not in folders_to_skip
+]
 
 config = load_config(config_file)
 pprint.pprint(config)
-
 print("Subfolders:")
 pprint.pprint(blc_folders)
 
-# Create new hit database
-db = HitDatabase(hit_db, mode='w')
-
-# Loop through blcXX folders, and search for hires H5 files
-for ff, folder in enumerate(blc_folders):
-    filelist = sorted(glob.glob(os.path.join(folder, hires_ext)))
-    for ii, filename in enumerate(filelist):
-        print(f"(node {ff+1} / {len(blc_folders)}: file {ii + 1}/{len(filelist)}) Opening {filename}...")
-        
-        # A slightly more friendly observation ID, prepending blcXX to ensure ID is unique
+# Open HitDatabase with append mode so partial runs can resume safely
+with HitDatabase(hit_db, mode='a') as db:
+    for ff, folder in enumerate(blc_folders):
+        filelist = sorted(glob.glob(os.path.join(folder, hires_ext)))
         blc_id = os.path.basename(folder)
-        obs_id = os.path.basename(filename)
-        obs_id = obs_id.replace('guppi_', '').replace(hires_ext,'')
-        obs_id = f'{blc_id}_{obs_id}'
-	
-	
-        try:
-            # Search for hits, file by file. Do not save to file here as we save to HitDatabase
-            hit_browser = find_et(filename, config, 
-                        gulp_size=gulp_size,
-                        n_overlap=n_overlap,
-			gpu_id=gpu_id,
-                        filename_out=None, log_output=False, log_config=False
-                        )
+        for ii, filename in enumerate(filelist):
+            print(f"(node {ff + 1}/{len(blc_folders)}: file {ii + 1}/{len(filelist)}) Opening {filename}...")
 
-            # Save to the HitDatabase 
-            print(f"Saving to obs_id: {obs_id}")
-            hit_browser.to_db(db, obs_id=obs_id)
-        except KeyboardInterrupt:
-            import sys
-            print("Keyboard interrupt, exiting...")
-            sys.exit(0)
-        except:
-            with open(f'errors.log', 'a') as eh:
-                now = datetime.utcnow()
-                eh.write(f"[{now}] {filename}\n")
-                import time
+            stem = os.path.basename(filename).replace('guppi_', '')
+            if stem.endswith(hires_suffix):
+                stem = stem[:-len(hires_suffix)]
+            obs_id = f'{blc_id}_{stem}'
+
+            try:
+                # Search file by file and store hits into HitDatabase
+                with find_et(
+                    filename, config,
+                    gulp_size=gulp_size,
+                    n_overlap=n_overlap,
+                    gpu_id=gpu_id,
+                    filename_out=None,
+                    log_output=False,
+                    log_config=False,
+                ) as hit_browser:
+                    print(f"Saving {len(hit_browser)} hits to obs_id: {obs_id}")
+                    hit_browser.to_db(db, obs_id=obs_id, overwrite=True)
+            except KeyboardInterrupt:
+                print("Keyboard interrupt, exiting...")
+                sys.exit(0)
+            except Exception as exc:
+                now = datetime.now(timezone.utc).isoformat()
+                with open(errlog_fn, 'a') as eh:
+                    eh.write(f"[{now}] {filename}: {exc}\n")
                 time.sleep(0.25)
                 raise
+
+    print(db.summary())

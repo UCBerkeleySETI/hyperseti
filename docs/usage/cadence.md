@@ -7,7 +7,8 @@ with a different OFF position between each. A signal from the target appears onl
 local interference usually appears in the OFF scans too.
 
 Hyperseti calls a signal that passes this test an 'event': it is seen in every ON scan, along a consistent
-drift path, and in no OFF scan.
+drift path, and in no OFF scan. For the mathematical and algorithmic details of both event-search methods,
+see [Cadence filtering](../pipeline/cadence_filtering.md).
 
 ## Running a cadence search
 
