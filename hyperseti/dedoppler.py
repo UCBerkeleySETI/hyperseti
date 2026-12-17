@@ -97,6 +97,12 @@ def plan_stepped(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.array:
     
     This plan is good for large drift rate search ranges, as it requires
     log2(N) fewer trials.  
+
+    The trials are drawn from a grid symmetric about zero: N_time trials with
+    step 1, then N_time with step 2, then step 4, and so on. Only the trials
+    within [N_dopp_lower, N_dopp_upper] are kept, and the two limits themselves
+    are always included, so the plan covers the requested range and never
+    searches beyond it.
     
     Args:
         N_time (int): Number of time integrations in data array
@@ -104,42 +110,26 @@ def plan_stepped(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.array:
         N_dopp_upper (int): Maximum drift rate correction in # channels
     
     Returns
-        steps (np.array): Numpy array of dedoppler trials as integer steps
+        steps (np.array): Numpy array of dedoppler trials as integer steps,
+                          ascending, or descending if N_dopp_lower > N_dopp_upper
     """
-    reverse = False
-    if N_dopp_lower > N_dopp_upper:
-        reverse = True
-        N_dopp_lower, N_dopp_upper = N_dopp_upper, N_dopp_lower
-    N_stages, step, curval = 0, 1, 0
-    steps_upper = []
-    while curval < N_dopp_upper:
-        if curval >= N_dopp_lower:
-            steps_upper.append(np.arange(N_time, dtype='int32') * step + curval)
+    reverse = N_dopp_lower > N_dopp_upper
+    lo, hi = (N_dopp_upper, N_dopp_lower) if reverse else (N_dopp_lower, N_dopp_upper)
+
+    # Build the positive half of the stepped grid until it reaches past the
+    # largest |limit|; the last stage generally overshoots, so it is clipped below
+    n_max = max(abs(lo), abs(hi))
+    stages, step, curval = [], 1, 0
+    while curval <= n_max:
+        stages.append(np.arange(N_time, dtype='int64') * step + curval)
         curval += N_time * step
-        #print(curval, step, N_stages)
-        step *=2
-        N_stages += 1
-        
-    steps_lower = []
-    N_stages, step, curval = 0, 1, 0
-    while curval > N_dopp_lower:
-        if curval <= N_dopp_upper:
-            steps_lower.append(-np.arange(N_time, dtype='int32') * step + curval)
-        curval -= N_time * step
-        #print(curval, step, N_stages)
         step *= 2
-        N_stages += 1
-    
-    if len(steps_upper) > 0:
-        steps = steps_upper
-        if len(steps_lower) > 0:
-            steps += steps_lower 
-    elif len(steps_lower) > 0:
-        steps = steps_lower
-    else:
-        raise RuntimeError("No steps!")
-    steps = np.unique(np.concatenate(steps))
-    steps.sort()
+    pos = np.concatenate(stages)
+    grid = np.concatenate([-pos, pos])
+
+    # Keep only in-range trials, plus the limits so the range edges are searched
+    steps = grid[(grid >= lo) & (grid <= hi)]
+    steps = np.unique(np.concatenate([steps, [lo, hi]])).astype('int32')
     if reverse:
         steps = steps[::-1]
     return steps
@@ -200,8 +190,15 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity=None
     obs_len, delta_dd = calc_delta_dd(data_array)
     
     # Compute dedoppler shift schedules
-    N_dopp_upper   = int(max_dd / delta_dd)
-    N_dopp_lower   = int(min_dd / delta_dd)
+    # Round each limit inward (floor for max_dd, ceil for min_dd, in units of
+    # |delta_dd|) so no trial lies outside [min_dd, max_dd], then apply the sign
+    # of delta_dd. int() truncation is not enough: it rounds a positive min_dd
+    # (or negative max_dd) outward. The 1e-9 guards against float round-off.
+    dd_sign, abs_dd = np.sign(delta_dd), np.abs(delta_dd)
+    max_dd_val = max_dd.to('Hz/s').value if isinstance(max_dd, u.Quantity) else max_dd
+    min_dd_val = min_dd.to('Hz/s').value if isinstance(min_dd, u.Quantity) else min_dd
+    N_dopp_upper   = int(dd_sign * np.floor(max_dd_val / abs_dd + 1e-9))
+    N_dopp_lower   = int(dd_sign * np.ceil(min_dd_val / abs_dd - 1e-9))
 
     if max_dd == 0 and min_dd is None:
         dd_shifts = np.array([0], dtype='int32')
@@ -212,9 +209,10 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity=None
         plan_func = plans.get(plan)
         dd_shifts = plan_func(N_time, N_dopp_lower, N_dopp_upper)
     
-    # Correct for negative frequency step
-    if data_array.frequency.val_step < 0:
-        dd_shifts *= -1
+    # No sign correction is needed for a negative frequency step: delta_dd takes
+    # the sign of the frequency step, so N_dopp_upper/lower (and the plan) already
+    # flip sign, and drift_rate = dd_shifts * delta_dd matches the kernel, which
+    # moves dd_shifts channels in channel-index order over the observation.
 
     logger.debug("dedoppler: delta_dd={}, N_dopp_upper={}, N_dopp_lower={}, dd_shifts={}"
                  .format(delta_dd, N_dopp_upper, N_dopp_lower, dd_shifts))
