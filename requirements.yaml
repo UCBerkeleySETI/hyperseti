@@ -18,9 +18,7 @@ test:
   - pytest
   - coverage
   - pytest-cov
-  - pytest-runner
   - pytest-order
-  - codecov 
 build:
   - python
   - poetry
