@@ -6,7 +6,7 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.blanking import blank_edges, blank_hit
+from hyperseti.blanking import blank_edges, blank_hit, blank_hits
 from hyperseti.data_array import DataArray, from_metadata
 from hyperseti.dimension_scale import DimensionScale
 from hyperseti.gpu import HAS_CUPY, cp
@@ -45,6 +45,31 @@ def test_blank_hit_cpu_edge_clamping_no_wraparound():
     assert np.all(da.data[:, :, 0] == 0.0)
     # High end of the band must remain completely untouched
     assert np.all(da.data[:, :, 16:] == 1.0)
+
+
+def test_blank_hits_cpu_hz_axis_with_mhz_f_start():
+    """blank_hits must convert MHz f_start to the DataArray's frequency units (e.g. Hz)."""
+    data = np.ones((8, 1, 64), dtype="float32")
+    da = DataArray(
+        data,
+        ("time", "beam_id", "frequency"),
+        {
+            "time": DimensionScale("time", 60000.0, 1.0, 8, "s"),
+            "beam_id": DimensionScale("beam_id", 0, 1, 1),
+            "frequency": DimensionScale("frequency", 6095.214842353016e6, 2.7939677238464355, 64, "Hz"),
+        },
+        {"source": "SYNTH"},
+    )
+    assert str(da.frequency.units) == "Hz"
+    f_hit_mhz = (da.frequency[20] * da.frequency.units).to(u.MHz).value
+    df_hits = pd.DataFrame({
+        "f_start": [f_hit_mhz],
+        "drift_rate": [0.0],
+        "boxcar_size": [1],
+    })
+    blank_hits(da, df_hits, padding=1)
+    assert np.all(da.data[:, 0, 20] == 0.0)
+    assert np.all(da.data[:, 0, 40:] == 1.0)
 
 
 def test_timeme_preserves_metadata_and_return_value():

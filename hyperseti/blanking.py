@@ -94,7 +94,8 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
 def blank_hits(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4) -> DataArray:
     """Blank all hits in a data_array by calling blank_hit() iteratively."""
     for _, row in df_hits.iterrows():
-        f0, drate = float(row['f_start']), float(row['drift_rate'])
+        f0 = float(row['f_start']) * u.MHz
+        drate = float(row['drift_rate']) * (u.Hz / u.s)
         box_width = int(row['boxcar_size'])
         data_array = blank_hit(data_array, f0, drate, padding=padding + box_width)
     return data_array
