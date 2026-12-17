@@ -1,13 +1,14 @@
-## Pipeline config
+# Pipeline config
 
 The main search function, `find_et`, accepts a Python dict as its primary configuration.
 
-The pipeline config dict has for primary keys, each of which holds its own config dict:
+The pipeline config dict has four required keys and two optional ones, each of which holds its own config dict:
 
 * `preprocess`: For pre-processing tasks (normalizing and blanking data).
-* `deoppler`: For options controlling dedoppler search.
+* `dedoppler`: For options controlling dedoppler search.
 * `hitsearch`: Searching for hits in dedoppler space.
 * `pipeline`: Control and iteration of dedoppler/hitsearch.
+* `sk_flag` (optional): Options for spectral kurtosis flagging, used when `preprocess` sets `sk_flag: True`.
 * `screening` (optional): Telescope-specific RFI rules applied to the final hit table.
 
 
@@ -37,7 +38,8 @@ config = {
         'sk_flag': True,                        # Apply spectral kurtosis flagging
         'normalize': True,                      # Normalize data
         'blank_edges': {'n_chan': 32},          # Blank edges channels
-        'blank_extrema': {'threshold': 100000}  # Blank ridiculously bright signals before search
+        'blank_extrema': {'threshold': 100000}, # Blank ridiculously bright signals before search
+        'poly_fit': 5                           # Subtract a 5th-order polynomial bandpass
     },
     'dedoppler': {
         'kernel': 'ddsk',                       # Doppler + kurtosis doppler (ddsk)
@@ -63,7 +65,7 @@ config = {
 }
 ```
 
-### Preprocessing options
+## Preprocessing options
 
 | Key | Default | Description |
 |---|---|---|
@@ -82,53 +84,37 @@ config = {
 Choose `gulp_size` to be much smaller than a coarse channel (and a divisor of it), so
 bandpass removal works well; `find_et` warns if gulps straddle coarse channel edges.
 
-### Hit columns
+## Hit columns
 
-Besides drift rate, frequency and S/N, each hit records `t_start`/`t_end` (MJD),
-`duration` (s), `f_end` (MHz), `coarse_channel` and `coarse_channel_idx`, and per-hit
-RFI features: `power` (mean excess power per time sample, input units), `hit_sk`
-(spectral kurtosis of the raw data along the drift path: ~1 for noise, ~0 for a
-steady tone), `flag_frac` (fraction of the path on SK-flagged channels), and `blk_sk`
-/ `in_bb_segment` if `blk_sk` is enabled.
+Besides drift rate, frequency and S/N, each hit records its time and frequency extent, its coarse channel,
+and features that help identify interference, such as `hit_sk` and `flag_frac`.
+[Hit table columns](../pipeline/hitsearch.md#hit-table-columns) lists them all.
 
-### Screening
+## Screening
+
+The optional `screening` section applies telescope-specific interference rules to the final hit table and adds
+`screen_pass` and `screen_flags` columns:
 
 ```python
 config['screening'] = {'rules': 'gbt_seticore2',   # bundled rule set, YAML path, or dict
                        'drop': False}              # True: remove failing hits
 ```
 
-Rules are checked against the file's `telescope_id`, so a GBT rule set is not applied
-to Parkes data. `gbt_seticore2` reproduces seticore2's hit screener (block SK, hit SK
-and zero-drift limits, with frequency-range overrides). Hits get `screen_pass` and
-`screen_flags` columns; see `hyperseti/screening.py` for the rule file format.
+[Hit screening](screening.md) explains the rules, the bundled GBT rule set and how to write your own.
 
-### Output formats
+## Output formats
 
-`find_et(..., filename_out=...)` writes CSV (`.csv`), a hit database (`.hitdb`/`.h5`),
-a turboSETI `.dat` file (`.dat`) or a seticore-compatible Cap'n Proto file (`.hits`,
-needs `pycapnp`). Existing CSV / hit-database outputs can be converted with
-`hsconvert hits.csv --input obs.h5 --to dat` (or `--to hits`).
+`find_et(..., filename_out=...)` writes the hits as CSV (`.csv`), a hit database (`.hitdb` or `.h5`), a
+turboSETI `.dat` file or a seticore-compatible `.hits` file, chosen by the extension. See
+[output formats](outputs.md) for what each holds, and [`hsconvert`](cli.md#hsconvert) to convert files
+you have already written.
 
-### Cadence (ON-OFF) search
+## Cadence (ON-OFF) search
 
-```python
-from hyperseti.cadence import find_et_cadence
-events, scans = find_et_cadence(filenames, config, pattern='ABACAD',
-                                off_threshold=10,                  # lower threshold for OFFs
-                                method='seticore',                 # event search method
-                                method_kwargs={'drift_tol': 0.0},  # 0 = seticore's fixed window
-                                gulp_size=2**18)
-```
+To search a cadence of ON and OFF scans for events, pass the same config to `find_et_cadence`, which runs
+`find_et` on each scan; see [cadence search](cadence.md).
 
-The `seticore` method follows seticore/seticore2: a hit in every ON scan along the
-extrapolated drift path (within `wiggle_on` channels, widened by `drift_tol`), and no
-hit near it in any OFF scan. Use the `optimal` dedoppler plan for cadence searches:
-the `stepped` plan's coarser drift resolution makes extrapolation across scans less
-accurate. New methods can be added by subclassing `hyperseti.cadence.EventSearch`
-and registering with `@register_event_search`.
-
-### YAML config
+## YAML config
 
 Pipeline configuration can also be loaded from a YAML file using the `io.load_config()` method.
 
@@ -138,6 +124,7 @@ preprocess:
   blank_edges:
     n_chan: 32
   normalize: true
+  poly_fit: 5
   sk_flag: true
 dedoppler:
   apply_smearing_corr: true
@@ -151,7 +138,7 @@ hitsearch:
 pipeline:
   merge_boxcar_trials: true
   n_boxcar: 1
-  blank_hits: 
-    n_blank: 4, 
+  blank_hits:
+    n_blank: 4
     padding: 16
 ```

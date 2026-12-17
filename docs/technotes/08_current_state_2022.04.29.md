@@ -1,4 +1,4 @@
-## Current state of hyperseti, April 2022
+# Current state of hyperseti, April 2022
 
 hyperseti 0.0.6 is now installed on the blpc nodes. To access it:
 
@@ -9,7 +9,7 @@ conda activate hyperseti
 
 There is a findET  command line utility (thanks Richard!) which I've so far only tested on the Voyager data to create a CSV file of hits, and a tsdat utility to  convert output into a turbo_seti compatible csv file.
 
-### Nice features:
+## Nice features:
 * Applies spectral kurtosis (SK) flagging before applying normalization, so S/N estimate should be better
 * Applies a polynomial fit to the bandpass to account for the edges of the channel during normalization
 * Applies a correction for spectral smearing due to dedoppler, retrieving a sqrt(N_smear) improvement in S/N for high drift rates
@@ -22,7 +22,7 @@ There is a findET  command line utility (thanks Richard!) which I've so far only
 * some nice plotting for dedoppler space,  including an overlay_hits  method
 * lots of tests using setigen and 90% code coverage
 
-### Not nice features:
+## Not nice features:
 * It currently uses an unreasonable amount of GPU memory, not quite sure why but my suspicion is that my on_gpu decorator is making numerous copies of the array.
 * The datwrapper decorator, while kinda cool, is admittedly a complex solutions that probably made my life harder overall.
 * dedoppler is brute-force, not taylor tree. But its' very fast and not the bottleneck in the search pipeline  (the hit search is the bottleneck)

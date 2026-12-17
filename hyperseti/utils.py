@@ -53,6 +53,7 @@ def timeme(func: Callable[[], Any]) -> Callable[[], Any]:
         def do_something(x):
             return x
     """
+    @wraps(func)    # keep the wrapped function's name, docstring and signature (for help() and autodoc)
     def wrapper(*arg, **kwargs):
         t1 = time.time()
         res = func(*arg, **kwargs)

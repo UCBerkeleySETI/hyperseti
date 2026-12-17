@@ -10,18 +10,35 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 #
-# import os
-# import sys
-# sys.path.insert(0, os.path.abspath('.'))
+import os
+import sys
+sys.path.insert(0, os.path.abspath('..'))     # import hyperseti from the repository for autodoc
 
 # -- Project information -----------------------------------------------------
 
 project = 'hyperseti'
-copyright = '2023, Danny C. Price'
+copyright = '2023-2026, Danny C. Price'
 author = 'Danny C. Price'
 
-# The full version, including alpha/beta/rc tags
-release = '0.5.2'
+# The full version, including alpha/beta/rc tags (read from pyproject.toml)
+import re
+with open(os.path.join(os.path.dirname(__file__), '..', 'pyproject.toml')) as fh:
+    release = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.M).group(1)
+version = release
+
+# hyperseti.version reads the installed package version. The docs build imports hyperseti
+# from the source tree without installing it (installing would pull in cupy, which needs
+# CUDA), so fall back to the pyproject.toml version when the package is not installed.
+import importlib.metadata as _metadata
+_installed_version = _metadata.version
+def _version(name):
+    try:
+        return _installed_version(name)
+    except _metadata.PackageNotFoundError:
+        if name == 'hyperseti':
+            return release
+        raise
+_metadata.version = _version
 
 # -- General configuration ---------------------------------------------------
 
@@ -30,8 +47,21 @@ release = '0.5.2'
 # ones.
 extensions = [
     'myst_parser',
-    'sphinx_rtd_theme'
+    'sphinx_rtd_theme',
+    'sphinx.ext.autodoc',
+    'sphinx.ext.napoleon',      # Google-style docstrings (Args:, Returns:)
 ]
+
+# autodoc: mock packages that need a GPU or are optional, so the API reference builds
+# on machines without CUDA (e.g. Read the Docs)
+autodoc_mock_imports = ['cupy', 'cupyx', 'setigen', 'hdf5plugin', 'blimpy', 'capnp']
+autodoc_member_order = 'bysource'
+autodoc_typehints = 'description'
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
+
+# Generate anchors for headings down to level 3, so pages can link to sections
+myst_heading_anchors = 3
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
@@ -56,3 +86,49 @@ html_theme = 'sphinx_rtd_theme'
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['_static']
+
+# -- Docstring clean-up for autodoc -------------------------------------------
+# hyperseti docstrings are written as plain text, not reStructuredText. This hook, which runs
+# after napoleon, makes them parse:
+#   - module docstrings are dropped (the usage pages cover the same ground);
+#   - ``` fences, and indented blocks that follow a top-level line (method lists, usage
+#     examples), are shown verbatim as literal blocks;
+#   - elsewhere '|' is escaped, so '|x|' is not read as a substitution.
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _clean_docstring(app, what, name, obj, options, lines):
+    if what == 'module':
+        lines[:] = []
+        return
+    out = []
+    in_fence = False          # inside a ``` fence
+    block_indent = None       # indent of the line that opened an indented literal block
+    for line in lines:
+        if line.strip().startswith('```'):
+            if not in_fence:
+                out.extend([line[:_indent(line)] + '::', ''])
+            else:
+                out.append('')
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            out.append('    ' + line)
+            continue
+        if block_indent is not None and line.strip() and _indent(line) <= block_indent:
+            out.append('')                      # end of literal block
+            block_indent = None
+        prev = out[-1] if out else ''
+        if (block_indent is None and line.strip() and prev.strip()
+                and _indent(prev) == 0 and _indent(line) > 0
+                and not prev.startswith((':', '..', '* ', '- ')) and not prev.endswith('::')):
+            out[-1] = prev[:-1] + '::' if prev.endswith(':') else prev + '::'
+            out.append('')
+            block_indent = 0
+        out.append(line if block_indent is not None else line.replace('|', r'\|'))
+    lines[:] = out
+
+
+def setup(app):
+    app.connect('autodoc-process-docstring', _clean_docstring)

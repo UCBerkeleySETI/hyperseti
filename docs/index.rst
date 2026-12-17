@@ -23,9 +23,13 @@ quantify the prevalence of intelligent life within the Universe.
 
    usage/quickstart
    usage/config
+   usage/cli
    usage/data_array
-   usage/hit_db
    usage/hit_browser
+   usage/hit_db
+   usage/outputs
+   usage/screening
+   usage/cadence
 
 .. toctree::
    :maxdepth: 2
@@ -34,6 +38,13 @@ quantify the prevalence of intelligent life within the Universe.
    pipeline/preprocessing
    pipeline/dedoppler
    pipeline/hitsearch
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   api
+   technotes/index
 
 Indices and tables
 ==================

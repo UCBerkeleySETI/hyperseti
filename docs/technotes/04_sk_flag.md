@@ -1,4 +1,4 @@
-## Spectral Kurtosis flagging
+# Spectral Kurtosis flagging
 
 [Kurtosis](https://en.wikipedia.org/wiki/Kurtosis) is essentially a statistical measure of how un-noiselike data is.
 
@@ -13,7 +13,7 @@ In short, the time stream for a channel in a power spectral density waterfall pl
 
 Most commonly, SK is used in high time resolution data to get rid of impulsive interference.
 
-### Using SK for narrowband tone detection
+## Using SK for narrowband tone detection
 To use SK to detect constant wave tones we need to look for values close to zero. However, before we can use an
 N-sigma threshold we need to first normalize the data by taking the log:
 
@@ -26,15 +26,15 @@ TLDR: Any frequency bins including constant tones (that don't drift) will have a
 Bins that are crossed by drifting tones will have high SK values. Bins with only noise will have
 SK values close to 1.
 
-### Why are we using SK flagging?
+## Why are we using SK flagging?
 
 We are using SK flagging when normalizing data. To normalize data, we want to compute the signal-to-noise ratio. By flagging anything with spurious SK values, we can get a good 
 estimate of the true noise.
 
-### SK definition
+## SK definition
 
-```python
-    SK =  ((N_acc × n) + 1) / (n-1) * (n (∑x²) / (∑x)²) - 1)
+```
+    SK = ((N_acc × n) + 1) / (n - 1) * (n * (∑x²) / (∑x)² - 1)
 ```
 
 Where `N_acc` is the number of accumulations per time bin, and `n` is the length of the x array.

@@ -1,77 +1,114 @@
-## Hitsearch
+# Hitsearch
 
-### Doppler smearing
+The dedoppler step turns each gulp into an array of S/N values, one for every drift-rate trial, beam and
+frequency channel. Hitsearch finds the local maxima in this array that lie above a threshold, records each
+one as a 'hit', and measures its properties. This page explains how peaks are found, how the pipeline
+combines repeated searches, and what each column of the hit table means.
 
-If a narrowband signal drifts too fast, its power will be smeared across frequency bins.
+## Doppler 'butterflies'
 
-For each time step, the amount of smearing expected (in number of channels) is given by:
-```
-N = integration_time * drift_rate / channel_bw
-```
-For example, a signal with a 10 Hz/s drift rate will drift across 10x channels of 1 Hz width
-in 1 second integration. 
-
-This leads to a O(N) loss in sensitivity, unless smearing is accounted for. In incoherent 
-searches (i.e. on power spectra), a sqrt(N) factor can be retrieved by averaging neighboring
-channels together. 
-
-In `hyperseti`, a smearing correction can be applied using the `apply_smearing_correction=True` 
-argument in `dedoppler()`. The function that applies this is `filter.apply_boxcar_drift`, which
-applies different boxcar filters depending on the drift rate trial:
-
-```python
-    # Apply boxcar filter to compensate for smearing
-    for boxcar_size in range(2, smearing_nchan_max+1):
-        idxs = cp.where(smearing_nchan == boxcar_size)
-        # 1. uniform_filter1d computes mean. We want sum, so *= boxcar_size
-        # 2. we want noise to stay the same, so divide by sqrt(boxcar_size)
-        # combined 1 and 2 give aa sqrt(boxcar_size) factor
-        data[idxs] = uniform_filter1d(data[idxs], size=boxcar_size, axis=2) * np.sqrt(boxcar_size)
-```
-
-In pipelines, smearing correction can be enabled by setting `config['dedoppler']['apply_smearing_corr']=True`.
-
-Note that S/N calculations will be incorrect if smearing correction is used along with multiple boxcar trials,
-so use one approach or the other. Smearing correction will be faster in general than multiple boxcar trials.
-
-### Doppler 'butterflies' 
-
-To find a single 'hit' in dedoppler space requires finding the local maxima, and figuring out which pixels are associated with each local maxima. In dedoppler space, a narrowband signal will produce a 'butterfly' pattern 
-(or 'footprint'), which narrows toward a 'waist' at which at the optimal drift rate trial. At this waist point,
-signal power is maximally concentrated; as you move away from the waist the signal power is spread out over multiple channels creating the butterfly 'wings'. The butterfly footprint for each hit can cover a large fraction of the search space, particularly when searching for high drift rate signals.
+A narrowband signal does not appear as a single bright pixel in dedoppler space. Instead, it produces a
+'butterfly' pattern (or 'footprint'), which narrows to a 'waist' at the drift-rate trial that matches the
+signal. At the waist, the signal power is concentrated in the fewest channels; away from it, the power
+spreads over more channels and forms the butterfly 'wings'. For high drift rates, one hit's footprint can
+cover a large fraction of the search space, so the peak finder must avoid reporting the wings as separate hits.
 
 ![butterfly](https://user-images.githubusercontent.com/713251/230712277-7aed5bc5-cff3-4684-b220-5f9a7b018f82.png)
 
-#### Signal extent
+## Finding peaks
 
-If the hit is not a perfect narrowband signal, the width of the butterfly waist is determined by the signal's 
-intrinsic bandwidth. The `hyperseti.hits.get_signal_extent` method is called on each hit to estimate its extent:
-that is, the signals' apparent bandwidth at the optimal dedoppler trial that maximizes signal-to-noise. 
+Hyperseti finds peaks on the GPU in three stages, separately for each beam:
 
-### Iterative blanking
+1. For every frequency channel, take the maximum over all drift-rate trials.
+2. Split the channels into blocks of `K` channels, where `K` is the largest power of two not greater than `min_fdistance`, and keep the maximum of each block if it exceeds `threshold`.
+3. Group the remaining peaks that lie less than `min_fdistance` channels apart, and keep the brightest peak in each group.
 
-Our local maxima approach to finding hits requires setting a minimum distance within which all other maxima are ignored. This minimum distance means that if there are other bona-fide hits within the excluded zone, they will be missed. Our solution to this is called 'iterative blanking'. After finding the highest S/N hits, we blank these in the original input spectra (i.e. in frequency-time space, where the signals have smaller footprints). The code then re-searches the dedoppler space for other hits.
+The two hitsearch settings are:
 
-An example of iterative blanking is show below; in the example, the highest S/N hit is blanked, then the data are searched again. As can be seen, hits hiding below the bright S/N hits become apparent.
+```python
+config['hitsearch'] = {
+    'threshold': 20,          # S/N above which a peak is a hit
+    'min_fdistance': None     # minimum channel spacing between hits (None: computed)
+}
+```
+
+The dedoppler kernel divides each sum by √N_time, so `threshold` is in the same S/N units as the
+normalized data. When `min_fdistance` is `None`, the pipeline sets it to the number of channels that a signal
+at the maximum drift rate crosses during the observation, `|N_time × t × max_dd / Δf|`, for `N_time` samples of
+length `t` and channel width `Δf`. For example, the Voyager file has 16 samples of 18.25 s and 2.79 Hz
+channels, so a 10 Hz/s search gives `min_fdistance = 1045` and `K = 1024`.
+
+The minimum spacing is what separates one hit from its own butterfly wings, but it also hides any weaker,
+genuine hit within `min_fdistance` channels of a brighter one. [Iterative blanking](#iterative-blanking)
+recovers those hits.
+
+## Boxcar trials and merging
+
+A signal that is wider than one channel, or that is smeared by a fast drift, has a lower S/N in any single
+channel. Boxcar trials recover some of that S/N by averaging adjacent channels before the dedoppler step.
+With `config['pipeline']['n_boxcar'] = N`, the pipeline repeats dedoppler and hitsearch `N` times, with
+boxcar widths of 1, 2, 4, ..., 2^(N-1) channels. The averaged data are scaled by √(width) so that the
+noise level, and therefore the threshold, stays the same.
+
+The same signal is often found in several boxcar trials. With `merge_boxcar_trials: True` (the default),
+the pipeline merges them: it takes hits in order of decreasing S/N and drops any other hit in the same beam
+whose drift-rate index and channel index are both within `w + 1` of it, where `w` is the larger of the two
+boxcar widths. Each hit records the width that found it as `boxcar_size`.
+
+Note that boxcar trials and the dedoppler smearing correction both compensate for smearing, and S/N values
+are not reliable if you use both. Use either `n_boxcar > 1` or
+[`apply_smearing_corr`](dedoppler.md#doppler-smearing), not both.
+
+## Signal extent
+
+The width of the butterfly waist reflects the signal's own bandwidth. For each hit, `hits.get_signal_extent`
+starts at the peak and steps along the channels at the hit's drift rate, in both directions, until the S/N
+falls below half the detection threshold (with a floor of S/N 5), searching at most 512 channels each way.
+The hit records the result in three columns:
+
+* `extent_lower`: the offset in channels to the lower edge (zero or negative).
+* `extent_upper`: the offset in channels to the upper edge.
+* `signal_extent`: the total width in Hz, `(|extent_lower| + |extent_upper|) × Δf`.
+
+## Iterative blanking
+
+The minimum spacing between peaks means that a bright hit can hide weaker ones nearby. 'Iterative blanking'
+finds them: after each search, the pipeline zeroes every new hit along its drift path in the input
+frequency-time data, where signals have much smaller footprints than in dedoppler space, and then searches
+again. In the example below, blanking the brightest hit reveals the weaker hits that it was hiding.
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-Iterative blanking can be enabled by setting `config['pipeline']['n_blank']` to 1 or greater, where `n_blank` is the 
-number of iterations to apply. Note that if no new hits are found after blanking, the process will stop. 
+To enable iterative blanking, set `config['pipeline']['blank_hits'] = {'n_blank': N, 'padding': P}`, where `N` is the
+number of search iterations and `P` is the number of extra channels blanked either side of each hit's drift path,
+beyond the hit's [signal extent](#signal-extent). The older form, `config['pipeline']['n_blank'] = N` with a padding of 4 channels,
+still works, but `blank_hits` takes precedence. Blanking stops early if an iteration finds no new hits, and
+each hit records the iteration that found it as `blank_count`.
 
-### Browsing hits
+## Hit table columns
 
-Results from `find_et` are returned as a `HitBrowser`, which has a `view_hits()` method for viewing this, and an `extract_hits()` method for extracting hits. 
+`find_et` returns every hit in one Pandas DataFrame, sorted by decreasing S/N. The columns fall into the
+groups below; the [hit database schema](../usage/hit_db.md#database-schema) gives the data type and units of each.
 
-A Pandas DataFrame of all hits found is attached as `hit_brower.hit_table`, and the data are accessible via `hit_browser.data_array`. 
+| Group | Columns |
+|---|---|
+| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `snr`, and `ddsk` when `kernel: 'ddsk'` |
+| Position | `channel_idx` (in the file), `gulp_channel_idx` (in the gulp), `beam_idx`, `driftrate_idx` |
+| Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
+| Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
+| Pipeline | `boxcar_size`, `blank_count`, `n_blank`, `gulp_idx`, `gulp_size`, `hits_in_gulp` |
+| Normalization | `bX_gulp_mean`, `bX_gulp_std` and `bX_gulp_flag_frac` for each beam `X`, and `n_poly` and `bX_gulp_poly_cY` for a polynomial bandpass |
+| Screening | `screen_pass` and `screen_flags`, when a `screening` section is configured |
+| File | numeric header values, such as `n_integration`, `telescope_id`, `machine_id` and `nfpc` |
 
-```python
-hit_browser = find_et(voyager_h5, config, gulp_size=2**20)
-display(hit_browser.hit_table)
+The coarse-channel columns are -1 when hyperseti cannot determine the number of fine channels per coarse
+channel (see [DC spike removal](preprocessing.md#dc-spike-removal)).
 
-hit_browser.view_hit(0, padding=128, plot='dual')
-```
+The interference features describe each hit's drift path in the raw data:
 
-![image](https://user-images.githubusercontent.com/713251/227728999-1bec6e2f-bfca-4ab7-ae59-d08010ad8a8d.png)
+* `power`: the mean excess power per time sample, in the input data units.
+* `hit_sk`: the spectral kurtosis along the drift path, which is about 1 for noise, about 0 for a steady tone, and much larger than 1 for bursty interference.
+* `flag_frac`: the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
+* `blk_sk` and `in_bb_segment`: the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
 
-
+To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.md) that `find_et` returns.

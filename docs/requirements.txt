@@ -1,2 +1,10 @@
 myst-parser
 sphinx-rtd-theme
+# Needed to import hyperseti for the API reference (GPU packages are mocked in conf.py)
+numpy
+pandas
+astropy
+h5py
+pyyaml
+Logbook
+matplotlib

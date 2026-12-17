@@ -1,4 +1,4 @@
-## Logging
+# Logging
 
 Add a logger for each file:
 ```python

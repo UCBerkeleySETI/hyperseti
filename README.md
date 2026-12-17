@@ -9,22 +9,45 @@
 </a>
 </p>
 
-`Hyperseti` is a GPU-accelerated code for searching radio astronomy spectral datasets for 
+`Hyperseti` is a GPU-accelerated code for searching radio astronomy spectral datasets for
 narrowband technosignatures that indicate the presence of intelligent (i.e. technologically capable)
-life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to 
+life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to
 quantify the prevalence of intelligent life within the Universe.
 
-Hyperseti is centered around a brute-force dedoppler CUDA code, and has a Python-based frontend.
-Hyperseti is intended as the spiritual successor to the [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/)
-package. 
+Hyperseti is built around a brute-force dedoppler CUDA code, with a Python frontend, and is intended as
+the spiritual successor to the [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/) package.
+A search runs these stages, each configured from one Python dict or YAML file:
 
+* preprocessing: DC spike removal, spectral kurtosis flagging, and bandpass removal to convert the data to S/N;
+* dedoppler: brute-force search over drift rates, optionally with dedopplered spectral kurtosis (DDSK);
+* hit search: peak finding with boxcar trials and iterative blanking, plus interference features for each hit;
+* screening: optional telescope-specific interference rules, including the seticore2 rules for the Green Bank Telescope;
+* cadence search: matching hits across ON and OFF scans to find events.
 
-#### Example Usage
+Hits can be written as CSV, a hyperseti hit database, a turboSETI `.dat` file or a seticore `.hits` file.
 
-The following code searches a filterbank file which contains telemetry data from the Voyager space mission 
-([data available here](https://bldata.berkeley.edu/seti_benchmarking/voyager/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5);
-this is also the file used by the unit tests, see `hyperseti.test_data`).
+### Installation
 
+Hyperseti uses the GPU heavily, so it needs a working CUDA environment and Python 3.8 or above.
+It relies on `cupy`, which is easiest to install with `conda` (or `mamba`):
+
+```
+conda install -c technosignatures hyperseti
+```
+
+To install the latest version from GitHub instead, create an environment with `cupy` and install with `pip`:
+
+```
+conda create -n hyper -c nvidia -c conda-forge python=3.10 cupy
+conda activate hyper
+pip install git+https://github.com/ucberkeleyseti/hyperseti
+```
+
+### Example
+
+This example searches one coarse channel of a Green Bank Telescope observation of Voyager 1
+([download it here](https://bldata.berkeley.edu/seti_benchmarking/voyager/single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5));
+the unit tests use the same file.
 
 ```python
 from hyperseti.pipeline import find_et
@@ -36,12 +59,13 @@ config = {
         'sk_flag': True,                        # Apply spectral kurtosis flagging
         'normalize': True,                      # Normalize data
         'blank_edges': {'n_chan': 32},          # Blank edges channels
-        'blank_extrema': {'threshold': 10000}   # Blank ridiculously bright signals before search
+        'blank_extrema': {'threshold': 10000},  # Blank ridiculously bright signals before search
+        'poly_fit': 5                           # Subtract a 5th-order polynomial bandpass
     },
     'dedoppler': {
         'kernel': 'ddsk',                       # Doppler + kurtosis doppler (ddsk)
-        'max_dd': 10.0,                         # Maximum dedoppler delay, 10 Hz/s
-        'apply_smearing_corr': True,            # Correct  for smearing within dedoppler kernel 
+        'max_dd': 10.0,                         # Maximum drift rate, 10 Hz/s
+        'apply_smearing_corr': True,            # Correct for smearing within dedoppler kernel
         'plan': 'stepped'                       # Dedoppler trial spacing plan (stepped = less memory)
     },
     'hitsearch': {
@@ -52,69 +76,16 @@ config = {
     }
 }
 
-hit_browser = find_et(voyager_h5, config, gulp_size=2**20)
+hit_browser = find_et(voyager_h5, config, gulp_size=2**18)
 display(hit_browser.hit_table)
 
 hit_browser.view_hit(0, padding=128, plot='dual')
-
 ```
 
-Hyperseti can natively load data generated with [setigen](https://github.com/bbrzycki/setigen):
+### Documentation
 
-```python
-import numpy as np
-import cupy as cp
-import pylab as plt
-from astropy import units as u
+The full documentation is at [hyperseti.readthedocs.io](https://hyperseti.readthedocs.io). Good places to start are:
 
-import setigen as stg
-from hyperseti.io import from_setigen
-from hyperseti.dedoppler import dedoppler
-from hyperseti.plotting import imshow_waterfall, imshow_dedopp
-
-# Create data using setigen
-frame = stg.Frame(...)
-
-# Convert data into hyperseti DataArray
-d = from_setigen(frame)
-d.data = cp.asarray(d.data) # Copy to GPU
-
-# Run dedoppler
-dedopp_array = dedoppler(d, boxcar_size=1, max_dd=8.0, plan='optimal')
-
-# Plot waterfall / dedoppler
-plt.figure(figsize=(8, 3))
-plt.subplot(1,2,1)
-imshow_waterfall(d)
-plt.subplot(1,2,2)
-imshow_dedopp(dedopp_array)
-plt.tight_layout()
-```
-
-![image](https://user-images.githubusercontent.com/713251/164058073-88ccf3b1-b4a1-4160-b650-fca37770f96d.png)
-
-### Installation
-
-Hyperseti uses the GPU heavily, so a working CUDA environment is needed, and
-requires Python 3.7 or above.  hyperseti relies upon `cupy`, which is easiest to install using `conda` (or `mamba`). 
-
-To install from [conda/mamba package](https://anaconda.org/technosignatures/hyperseti):
-
-```
-conda install -c technosignatures hyperseti
-```
-
-If starting from scratch, this should get you most of the way there:
-
-```
-conda create -n hyper -c nvidia -c conda-forge python=3.10 cupy jupyterlab ipywidgets
-```
-
-Jupyterlab and ipywidgets are optional, but useful for a base environment.
-
-From there:
-
-```
-conda activate hyper
-pip install git+https://github.com/ucberkeleyseti/hyperseti
-```
+* the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, loading data and a first search;
+* the [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) page, for every search option;
+* the [command-line tools](https://hyperseti.readthedocs.io/en/latest/usage/cli.html), for running a search without writing Python.

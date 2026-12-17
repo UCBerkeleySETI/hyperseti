@@ -1,4 +1,4 @@
-## Peak finding comparisons
+# Peak finding comparisons
 
 This is a gist comparing several approaches to finding peaks.
 
@@ -9,7 +9,7 @@ fainter hits hiding behind strong hits.
 I tried several approaches from ML clustering and computer vision, but these were too slow.
 My current thought is to first find strong hits, then blank these from the data and rerun. 
 
-### Imports
+## Imports
 
 These may or may not be needed and/or out of date
 ```python
@@ -37,7 +37,7 @@ import pyfof
 import hyperseti
 ```
 
-### setigen test data
+## setigen test data
 
 ```python
 metadata = {'fch1': 6095.214842353016*u.MHz, 
@@ -75,7 +75,7 @@ pd.DataFrame(test_tones)
 ```
 
 
-### argrelmax from cusignal
+## argrelmax from cusignal
 
 The fastest approach uses argrelmax from cusignal:
 
@@ -110,7 +110,7 @@ def find_peaks_argrelmax(data, metadata, threshold=20, order=100):
 2.82 ms ± 20.4 µs per loop (mean ± std. dev. of 7 runs, 100 loops each)
 ```
 
-### DBSCAN from cuml
+## DBSCAN from cuml
 
 DBSCAN is a clustering algorithm which can be found in `cuml`.
 
@@ -153,7 +153,7 @@ def find_hits_dbscan(data, metadata, threshold=20,
 9.53 ms ± 126 µs per loop (mean ± std. dev. of 7 runs, 100 loops each)
 ```
 
-### Friends of friends (pyfof)
+## Friends of friends (pyfof)
 
 ```python
 def find_peaks_fof(data, threshold=10, link_length=10):
@@ -199,7 +199,7 @@ def find_peaks_fof(data, threshold=10, link_length=10):
 7.06 ms ± 230 µs per loop (mean ± std. dev. of 7 runs, 100 loops each)
 ```
 
-### Recursive blanking 
+## Recursive blanking 
 
 ```python
 def find_max_idx(data):
@@ -295,4 +295,4 @@ def find_hits_recursive(data, metadata, max_hits=100, threshold=20, padding=4):
         else:
             break
     return hv[:hit_id], hf[:hit_id], hdr[:hit_id]
-    ```
+```
