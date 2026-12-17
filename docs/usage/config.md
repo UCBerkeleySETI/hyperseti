@@ -72,7 +72,7 @@ config = {
 | `dc_spike` | `False` | Replace the DC bin at the centre of each coarse channel. `True`, or `{'n_chan': 1, 'n_avg': 4}` (bins to replace; bins either side to average). Needs fine channels per coarse channel, from the `nfpc` header keyword or a known Breakthrough Listen channelisation. |
 | `sk_flag` | `False` | Spectral kurtosis channel flagging before normalisation. Options go in a top-level `sk_flag` dict. Note: by default both tails are flagged, so steady narrowband tones (low SK) are flagged too. |
 | `normalize` | `False` | Convert data to units of S/N. |
-| `bandpass` | `None` | `None`/`'poly'`: subtract a polynomial of degree `poly_fit` (works well when a gulp is much smaller than a coarse channel). `'moving_average'`: divide by a robust (outlier-clipped) moving average of the time-averaged spectrum, giving uniform noise even where the gain varies. |
+| `bandpass` | `None` | `None`/`'poly'`: subtract a polynomial of degree `poly_fit` (works well when a gulp is much smaller than a coarse channel). `'moving_average'`: divide by a robust (outlier-clipped) moving average of the time-averaged spectrum, giving uniform noise even where the gain varies; note that it may attenuate or remove broadband signals comparable in width to the window, so use care when running a wideband search. |
 | `poly_fit` | `0` | Polynomial degree for `'poly'` bandpass (0 = none). |
 | `bandpass_n_points` | `10000` | Data points per moving-average window: window = `bandpass_n_points / N_time` channels, so the bandpass error is ~1% of the noise. |
 | `bandpass_window` | `None` | Moving-average window in channels (overrides `bandpass_n_points`). |

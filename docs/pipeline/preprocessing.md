@@ -124,6 +124,11 @@ The moving-average window holds `bandpass_n_points` data points (default 10 000)
 For example, the 16-sample Voyager file gives a window of 625 channels. Set `bandpass_window` to give the
 window in channels directly.
 
+Because this moving-mean bandpass fits the local continuum over `window` channels, it may follow and remove
+broadband signals (or fast-drifting signals whose power is spread across a large fraction of the window).
+Use care when running a wideband search: ensure `bandpass_window` (or `bandpass_n_points`) is much wider
+than the widest signal you want to detect, or use the polynomial (`'poly'`) bandpass model instead.
+
 The two noise estimators are:
 
 * `'std'` (default): the mean and standard deviation.
