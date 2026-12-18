@@ -30,27 +30,31 @@ def _safe_username() -> str:
         return os.environ.get('USER') or os.environ.get('USERNAME') or 'unknown'
 
 
-def generate_metadata(input_filename: str | None = None, input_filepath: str | None = None) -> dict:
+def generate_metadata(input_filename: str | None = None, input_filepath: str | None = None,
+                      include_user: bool = False) -> dict:
     """Create basic provenance metadata for an observation group.
 
-    Records the username, host name, Python and hyperseti versions, working directory
-    and creation time (UTC, ISO 8601).
+    Records the Python and hyperseti versions and the creation time (UTC, ISO 8601).
+    The username, host name and working directory identify a person and their
+    machine, so they are only recorded when ``include_user`` is True.
 
     Args:
         input_filename (str or None): input file name to record (omitted if None).
         input_filepath (str or None): input file directory to record (omitted if None).
+        include_user (bool): also record ``username``, ``host`` and ``workdir``.
 
     Returns:
         dict: metadata, suitable for HDF5 group attributes.
     """
     user_dict = {
-        'username': _safe_username(),
-        'host': socket.gethostname(),
         'python_version': sys.version,
         'hyperseti_version': HYPERSETI_VERSION,
-        'workdir': os.getcwd(),
         'created_at': datetime.now(timezone.utc).isoformat(),
     }
+    if include_user:
+        user_dict['username'] = _safe_username()
+        user_dict['host'] = socket.gethostname()
+        user_dict['workdir'] = os.getcwd()
     if input_filename is not None:
         user_dict['input_filename'] = input_filename
     if input_filepath is not None:
@@ -150,12 +154,16 @@ class HitDatabase(object):
         return list(self.h5.keys())
 
     def add_obs(self, obs_id: str, hit_table: pd.DataFrame, input_filename: str | os.PathLike | None = None,
-                config: dict | None = None, overwrite: bool = False, compression: str | None = 'lzf') -> None:
+                config: dict | None = None, overwrite: bool = False, compression: str | None = 'lzf',
+                store_path: bool = True, include_user: bool = False) -> None:
         """Add an observation hit table to the database.
 
         Each column is stored as one dataset, with the dtype, description and units from
         the hit_db schema where the column is known; other string columns are stored as
-        UTF-8. Provenance from generate_metadata() is stored as group attributes.
+        UTF-8. Provenance from generate_metadata() is stored as group attributes:
+        software versions and creation time, plus the input file name and (with
+        ``store_path``) its absolute directory, which browse_obs() uses to reload the data.
+        Nothing that identifies the user or host is stored unless ``include_user`` is True.
 
         Args:
             obs_id (str): Unique name for observation (e.g. input filterbank filename).
@@ -164,6 +172,11 @@ class HitDatabase(object):
             config (dict): Pipeline config dict stored as YAML in group attrs.
             overwrite (bool): If True, replace an existing obs_id instead of raising.
             compression (str or None): HDF5 dataset compression for numeric columns.
+            store_path (bool): record the input file's absolute directory as
+                ``input_filepath``. Set False when sharing a database outside your own
+                systems (the path can contain a username); browse_obs() then needs
+                ``data_dir`` or ``data_array``.
+            include_user (bool): record the username, host name and working directory.
 
         Raises:
             ValueError: if obs_id already exists and overwrite is False.
@@ -204,7 +217,7 @@ class HitDatabase(object):
                 if col_md.get(md_key):
                     dset.attrs[md_key] = col_md[md_key]
 
-        for key, val in generate_metadata().items():
+        for key, val in generate_metadata(include_user=include_user).items():
             obs_group.attrs[key] = val
 
         if config is not None:
@@ -212,7 +225,8 @@ class HitDatabase(object):
 
         if input_filename is not None:
             abs_path = os.path.abspath(os.fspath(input_filename))
-            obs_group.attrs['input_filepath'] = os.path.dirname(abs_path)
+            if store_path:
+                obs_group.attrs['input_filepath'] = os.path.dirname(abs_path)
             obs_group.attrs['input_filename'] = os.path.basename(abs_path)
 
     def remove_obs(self, obs_id: str) -> None:
@@ -387,7 +401,8 @@ class HitDatabase(object):
             data_array (DataArray): Optional pre-loaded DataArray to pair with hits.
             data_dir (str or PathLike): Optional directory containing the input file
                                         (useful when files moved from their original host).
-                                        If None, the stored input file path is used.
+                                        It is searched first; the stored input file
+                                        directory is tried if the file is not there.
 
         Returns:
             HitBrowser: the stored hits paired with the data and pipeline config.
@@ -402,15 +417,20 @@ class HitDatabase(object):
         if isinstance(data_array, DataArray):
             return HitBrowser(data_array, hit_table, config=config)
 
+        # Look in data_dir first (files moved or copied), then the directory stored at
+        # add_obs() time; the first candidate that exists wins.
         fn = None
-        if data_dir is not None and 'input_filename' in md:
-            candidate = os.path.join(os.fspath(data_dir), md['input_filename'])
-            if os.path.exists(candidate):
-                fn = candidate
-        elif 'input_filepath' in md and 'input_filename' in md:
-            candidate = os.path.join(md['input_filepath'], md['input_filename'])
-            if os.path.exists(candidate):
-                fn = candidate
+        if 'input_filename' in md:
+            dirs = []
+            if data_dir is not None:
+                dirs.append(os.fspath(data_dir))
+            if md.get('input_filepath'):
+                dirs.append(md['input_filepath'])
+            for d in dirs:
+                candidate = os.path.join(d, md['input_filename'])
+                if os.path.exists(candidate):
+                    fn = candidate
+                    break
 
         if fn is not None:
             ds = load_data(fn)

@@ -37,7 +37,7 @@ and `mode='w'` (truncate and recreate), as well as context managers (`with HitDa
 A `HitDatabase` provides the following methods:
 
 * `list_obs()`: list the observations in the database.
-* `add_obs(obs_id, hit_table, input_filename=None, config=None, overwrite=False)`: add an observation (set `overwrite=True` to replace an existing `obs_id`).
+* `add_obs(obs_id, hit_table, input_filename=None, config=None, overwrite=False, store_path=True, include_user=False)`: add an observation (set `overwrite=True` to replace an existing `obs_id`). The input file's name and absolute directory are stored so `browse_obs()` can reload the data; pass `store_path=False` to keep the directory, which can contain your username, out of a database you will share. The username, host name and working directory are only stored with `include_user=True`.
 * `remove_obs(obs_id)`: delete an observation from the database.
 * `get_obs(obs_id)`: return an observation's hit table as a DataFrame.
 * `get_obs_schema(obs_id)`: return a description of each column, from the schema below.
@@ -46,7 +46,7 @@ A `HitDatabase` provides the following methods:
 * `summary()`: return a DataFrame with per-observation hit counts, max S/N, frequency range, source path, and timestamp.
 * `to_dataframe(obs_ids=None)`: concatenate hit tables across multiple observations with an `obs_id` column.
 * `query(expr, obs_ids=None)`: evaluate a Pandas query across multiple observations at once.
-* `browse_obs(obs_id, data_array=None, data_dir=None)`: return a [`HitBrowser`](hit_browser.md) for the observation (pass `data_dir` if files were moved or copied onto another machine).
+* `browse_obs(obs_id, data_array=None, data_dir=None)`: return a [`HitBrowser`](hit_browser.md) for the observation (pass `data_dir` if files were moved or copied onto another machine; the stored directory is tried if the file is not in `data_dir`).
 
 For interactive analysis, `summary()`, `query()`, and `browse_obs()` are the fastest entry points.
 

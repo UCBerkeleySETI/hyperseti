@@ -86,43 +86,6 @@ void maxReduceKernel(const float* __restrict__ maxval_in, const int* __restrict_
 }
 ''', 'maxReduceKernel')
 
-# Stage 3: Single-pass local-window non-maximum suppression over sorted candidate hits.
-# Each thread scans all sorted neighbours within +/- min_spacing (stopping early once
-# |f_j - f_i| >= min_spacing), guaranteeing no two surviving hits are closer than min_spacing.
-filter_adjacent_kernel = cp.RawKernel(r'''
-extern "C" __global__
-void filterAdjacentKernel(const float* __restrict__ maxval_k,
-                          const int* __restrict__ maxidx_f,
-                          bool* __restrict__ keep_mask,
-                          const int N, const float min_spacing)
-{
-    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= N) return;
-
-    const float my_val = maxval_k[tid];
-    const int my_f = maxidx_f[tid];
-    bool keep = !isnan(my_val);
-
-    // Suppress if any earlier hit within min_spacing is stronger or tied (leftmost wins ties)
-    for (int j = tid - 1; j >= 0 && keep; j--) {
-        if ((float)(my_f - maxidx_f[j]) >= min_spacing) break;
-        if (maxval_k[j] >= my_val) {
-            keep = false;
-        }
-    }
-
-    // Suppress if any later hit within min_spacing is strictly stronger
-    for (int j = tid + 1; j < N && keep; j++) {
-        if ((float)(maxidx_f[j] - my_f) >= min_spacing) break;
-        if (maxval_k[j] > my_val) {
-            keep = false;
-        }
-    }
-
-    keep_mask[tid] = keep;
-}
-''', 'filterAdjacentKernel')
-
 
 def _as_3d(d_gpu: cp.ndarray) -> cp.ndarray:
     """Return a C-contiguous float32 (T, B, F) view of a 2D (T, F) or 3D (T, B, F) array.

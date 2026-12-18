@@ -183,9 +183,11 @@ def test_data_array_chunking_nested_sel_and_metadata(tmp_path):
         },
         {"source": "synthetic"},
     )
-    assert np.array_equal(ab.metadata["drift_rate"], np.array([-1.0, 0.0, 1.0]))
+    md_dr = ab.metadata["drift_rate"]
+    assert np.array_equal(md_dr.value, np.array([-1.0, 0.0, 1.0]))
+    assert str(md_dr.unit) == "Hz / s"
     _, split_md = split_metadata(ab)
-    assert np.array_equal(split_md["drift_rate"], np.array([-1.0, 0.0, 1.0]))
+    assert np.array_equal(split_md["drift_rate"].value, np.array([-1.0, 0.0, 1.0]))
 
 
 def test_io_beam_id_pathlib_and_hdf5_attrs(tmp_path):

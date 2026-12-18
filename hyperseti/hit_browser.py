@@ -715,7 +715,11 @@ class HitBrowser(object):
         """Return hits from hit_table that fall inside ``hit_darr``'s frequency span (excluding primary)."""
         if len(self.hit_table) <= 1:
             return self.hit_table.iloc[0:0]
-        f_vals = np.asarray(hit_darr.frequency, dtype='float64')
+        # f_start is in MHz; the stamp's frequency axis may be in Hz (setigen) or MHz
+        freq = hit_darr.frequency
+        if getattr(freq, 'units', None) is not None:
+            freq = freq.to('MHz')
+        f_vals = np.asarray(freq, dtype='float64')
         f_lo, f_hi = float(np.min(f_vals)), float(np.max(f_vals))
         f_col = self.hit_table['f_start'].to_numpy(dtype='float64')
         in_win = (f_col >= f_lo) & (f_col <= f_hi)

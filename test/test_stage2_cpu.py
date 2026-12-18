@@ -213,7 +213,7 @@ def test_hit_db_lifecycle_queries_and_schema(tmp_path):
         get_col_schema("sub_b0_col")
 
     md = generate_metadata()
-    assert "created_at" in md and "username" in md
+    assert "created_at" in md and "username" not in md
 
     # mode='a' initializes CLASS/VERSION and appends without wiping
     with HitDatabase(db_path, mode="a") as db:

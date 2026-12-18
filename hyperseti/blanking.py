@@ -190,10 +190,12 @@ def blank_extrema(data_array: DataArray, threshold: float, do_neg: bool = False)
 def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding: int = 4) -> DataArray:
     """Blank a hit in an array by setting its drift path (plus padding) to zero.
 
-    The path starts at the channel closest to ``f0`` and moves
-    ``drate * tsamp / foff`` channels per time step (truncated to integer channels).
-    All beams are blanked. The half-width is ``padding + int(|channels per step| + 1)``
-    channels either side of the path, clipped to the band edges.
+    The path is the one the dedoppler and GPU blanking kernels use: it starts at the
+    channel closest to ``f0`` and is offset by ``round(shift * t / (n_time - 1))``
+    channels at time step t (rounded half away from zero), where ``shift`` is the hit's
+    total drift in channels (``drift_to_shift``). All beams are blanked. The half-width
+    is ``padding + int(|channels per step| + 1)`` channels either side of the path,
+    clipped to the band edges.
 
     Args:
         data_array (DataArray): Data, shape (time, beam, frequency). Modified in place.
@@ -215,8 +217,11 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
     i0 = data_array.frequency.index(f0)
     i_step = t_step * drate / f_step
 
+    from .dedoppler import drift_offsets, drift_to_shift
     xp = cp if is_cupy_array(data_array.data) else np
-    i_off = (i_step * xp.arange(n_time) + i0).astype('int64')
+    # Same integer path as blank_hits_gpu and the dedoppler kernels
+    shift = int(drift_to_shift(drate, n_time, t_step, f_step))
+    i_off = drift_offsets(shift, xp.arange(n_time), n_time, xp=xp) + int(i0)
 
     min_padding = int(abs(i_step) + 1)
     padding += min_padding

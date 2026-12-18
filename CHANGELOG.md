@@ -11,6 +11,16 @@ All notable changes to `hyperseti` are documented in this file.
 - **Docker**: the image is based on `nvidia/cuda:12.6.3-runtime-ubuntu24.04` and installs hyperseti from `uv.lock`, replacing the CuPy 9 image that installed turbo_seti files.
 - Read the Docs installs the `docs` group from `uv.lock` (`docs/requirements.txt` removed); the conda recipe reads the `[project]` table; coverage settings moved from `.coveragerc` into `pyproject.toml`.
 
+### Fixes
+- **Hit database privacy**: hit databases no longer record the username, host name or working directory (`add_obs(..., include_user=True)` / `generate_metadata(include_user=True)` restore them). `add_obs(..., store_path=False)` leaves out the input file's directory too.
+- `HitDatabase.browse_obs()` tries the stored input directory when the file is not in `data_dir`.
+- `HitBrowser.view_hit(overlay_nearby=True)` found no nearby hits when the frequency axis was in Hz (setigen and injected data): it compared MHz with Hz.
+- `DataArray.metadata` / `from_metadata()` now round-trip unevenly spaced scales such as the stepped-plan drift-rate axis (previously rebuilt as all zeros).
+- `None` overrides: `resolve_config(..., screening=None)` and `find_et(..., screening=None)` turn screening off, and `min_dd=None` / `min_fdistance=None` / `bandpass=None` clear the setting, instead of being ignored. `find_et` passes any other keyword to the config as an override (e.g. `min_dd`, `kernel`) and raises `ValueError` for unknown ones, instead of ignoring them.
+- `normalize()` raises `ValueError` for an unknown `noise` estimator with every bandpass method.
+- The CPU `blank_hit()` follows the same drift path as the GPU blanking and dedoppler kernels (`drift_offsets`), instead of truncating the offset each time step.
+- Removed the unused `filter_adjacent_kernel` from `kernels/peak_finder.py`.
+
 ### Search behaviour (changes results)
 - **Defaults** (`hyperseti/config.py`, new): every option now has one default in `DEFAULT_CONFIG`, which is the `standard` preset, merged into every config by `merge_config()` (used by `find_et`, `GulpPipeline`, `findET`, the survey functions and `resolve_config()`). The other presets are defined as changes to it (`PRESET_CHANGES`), so `None`, `{}` and `'standard'` give the same search. The `wideband` preset now keeps the smearing correction on, since it combines correctly with boxcar trials. Normalisation, SK flagging of the noise statistics, the moving-average bandpass, DC-spike removal when the channelisation is known (`dc_spike: 'auto'`) and the smearing correction are now on by default; set a key to `False` to turn a step off. Configs that set `poly_fit` without a `bandpass` keep the polynomial bandpass. On Voyager 1 the defaults find all 5 Voyager signals with the carrier at S/N 1064 (788 without the smearing correction; ~450 false hits without bandpass flattening).
 - **Drift-rate grid**: a drift path is now defined by its total shift between the first and last samples, `(N_time - 1)` intervals apart, so the drift step is `foff / ((N_time - 1) * tsamp)` (as in bliss) instead of `foff / (N_time * tsamp)`. One helper, `dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and CPU stamp code. The Voyager carrier is reported at -0.3674 Hz/s (bliss: -0.3674). `f_end` is now the frequency at the last sample centre.

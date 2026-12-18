@@ -115,7 +115,9 @@ def resolve_config(config: dict | str | os.PathLike | None = None, preset: str =
             YAML file, or ``None`` to use ``default_config(preset)``.
         preset (str): Preset used when ``config is None``.
         **overrides: Flat overrides applied on top of the resolved config (see
-            default_config). Overrides whose value is ``None`` are ignored here.
+            default_config). ``None`` clears the setting for ``min_dd``,
+            ``min_fdistance``, ``bandpass`` and ``screening`` (screening off); for the
+            other overrides it means "keep the configured value".
 
     Returns:
         dict: Resolved pipeline configuration dictionary, with any keys the config
@@ -145,7 +147,7 @@ def resolve_config(config: dict | str | os.PathLike | None = None, preset: str =
     else:
         raise TypeError(f"Expected dict, preset name, YAML path, or None; got {type(config).__name__}")
 
-    clean_overrides = {k: v for k, v in overrides.items() if v is not None}
-    if clean_overrides:
-        cfg = _apply_overrides(cfg, clean_overrides)
+    if overrides:
+        # _apply_overrides decides per key whether None clears the value or is skipped
+        cfg = _apply_overrides(cfg, overrides)
     return merge_config(cfg)

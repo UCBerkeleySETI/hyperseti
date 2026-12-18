@@ -707,6 +707,16 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
 
 
 @timeme
+class _KeepConfig:
+    """Sentinel default for find_et overrides: keep the value in pipeline_config."""
+
+    def __repr__(self) -> str:
+        return '<keep config value>'
+
+
+_KEEP = _KeepConfig()
+
+
 def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             pipeline_config: dict | str | None = None,
             filename_out: str | None = None,
@@ -724,9 +734,9 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             threshold: float | None = None,
             plan: str | None = None,
             n_boxcar: int | None = None,
-            screening: str | dict | None = None,
+            screening: str | dict | None = _KEEP,
             verbose: bool = True,
-            *args, **kwargs) -> HitBrowser:
+            **overrides) -> HitBrowser:
     """Find ET across all frequency gulps in an input observation.
 
     Args:
@@ -754,28 +764,29 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         threshold (float): Override for the S/N threshold.
         plan (str): Override for the dedoppler plan ('stepped' or 'optimal').
         n_boxcar (int): Override for the number of boxcar trials.
-        screening (str or dict): Screening rules to apply (a rule-set name, or a dict
-            with ``rules`` and optional ``drop``). ``None`` for these overrides means
-            the value in pipeline_config is kept.
+        screening (str, dict or None): Screening rules to apply (a rule-set name, or a
+            dict with ``rules`` and optional ``drop``), or ``None`` to switch screening
+            off. Left out, the value in pipeline_config is kept. ``None`` for max_dd,
+            threshold, plan and n_boxcar likewise keeps the configured value.
         verbose (bool): emit per-gulp progress logs (False for quiet runs).
-        ``*args``, ``**kwargs``: Accepted and ignored.
+        ``**overrides``: Any other flat config override accepted by default_config,
+            e.g. ``min_dd``, ``kernel``, ``apply_smearing_corr``, ``n_blank``.
 
     Returns:
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
 
     Raises:
-        ValueError: If ``log_output=True`` or ``log_config=True`` without
-            ``filename_out``, or if the gulp overlap is half the gulp size or more.
+        ValueError: If an override name is unknown, if ``log_output=True`` or
+            ``log_config=True`` without ``filename_out``, or if the gulp overlap is half
+            the gulp size or more.
     """
     require_cupy("find_et")
-    pipeline_config = resolve_config(
-        pipeline_config,
-        max_dd=max_dd,
-        threshold=threshold,
-        plan=plan,
-        n_boxcar=n_boxcar,
-        screening=screening,
-    )
+    # None means "keep the config value" for these, so only pass the ones given
+    named = {'max_dd': max_dd, 'threshold': threshold, 'plan': plan, 'n_boxcar': n_boxcar}
+    overrides.update({k: v for k, v in named.items() if v is not None})
+    if screening is not _KEEP:
+        overrides['screening'] = screening
+    pipeline_config = resolve_config(pipeline_config, **overrides)
     prev_prog_level = proglog.level
     if not verbose:
         proglog.level = logbook.WARNING

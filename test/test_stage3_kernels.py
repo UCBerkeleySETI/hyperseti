@@ -42,7 +42,10 @@ def test_blank_hit_cpu_edge_clamping_no_wraparound():
     da = _make_cpu_array(data, df=1.0, dt=1.0)
     # Start at channel 1 (1000 MHz + 1 Hz), drift negatively off the left edge
     blank_hit(da, 1000.0 * u.MHz + 1.0 * u.Hz, -0.5 * u.Hz / u.s, padding=2)
-    assert np.all(da.data[:, :, 0] == 0.0)
+    # The path (shift -4 over 7 steps, as in the GPU kernel) reaches channel -3 at the
+    # last step, so the +-2 channel window stops short of channel 0 there
+    assert np.all(da.data[:7, :, 0] == 0.0)
+    assert np.all(da.data[7, :, 0] == 1.0)
     # High end of the band must remain completely untouched
     assert np.all(da.data[:, :, 16:] == 1.0)
 

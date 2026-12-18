@@ -109,9 +109,9 @@ class DataArray(object):
         """ Return metadata as a dict, from which from_metadata() can rebuild the DataArray
 
         A copy of attrs, plus 'dims', '<dim>_start' and '<dim>_step' (Quantities if the
-        scale has units) for each evenly spaced scale, the values array for each
-        ArrayBasedDimensionScale (under the dimension name), and 'slice_info' if this is a
-        slice.
+        scale has units) for each evenly spaced scale, the values for each
+        ArrayBasedDimensionScale under the dimension name (a Quantity if it has units),
+        and 'slice_info' if this is a slice.
         """
         metadata = deepcopy(self.attrs)
         metadata["dims"] = self.dims
@@ -125,7 +125,9 @@ class DataArray(object):
                     metadata[f"{scale_name}_step"] *= scale.units
                     metadata[f"{scale_name}_start"] *= scale.units
             else:
-                metadata[scale_name] = scale.data
+                # Unevenly spaced scale (e.g. the stepped drift-rate plan): keep the values,
+                # as a Quantity if it has units, so from_metadata() can rebuild it
+                metadata[scale_name] = scale.data * scale.units if scale.units is not None else scale.data
         
         if self.slice_info is not None:
             metadata['slice_info'] = self.slice_info
@@ -452,8 +454,10 @@ def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
 
     The time scale is built from 'time_start' (Quantity in s since the unix epoch, or
     astropy Time) and 'time_step' (Quantity). Every other dimension uses '<dim>_start' and
-    '<dim>_step' (default 0), with units taken from '<dim>_start' if it is a Quantity.
-    These keys are removed; the rest of metadata becomes attrs.
+    '<dim>_step' (default 0), with units taken from '<dim>_start' if it is a Quantity,
+    except that a 1D array (or Quantity) of length n stored under '<dim>' itself, as
+    DataArray.metadata does for an unevenly spaced scale, becomes an
+    ArrayBasedDimensionScale. These keys are removed; the rest of metadata becomes attrs.
     
     Args:
         darray (array-like): Data array (np.array, cp.array, h5py.dataset np.memmap, etc)
@@ -484,6 +488,13 @@ def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
             time_format = 'unix' if isinstance(time_start, Quantity) else time_start.format
             scales[dim] = TimeScale('time', time_start.value, time_step.to('s').value, 
                                 nstep, time_format=time_format, time_delta_format='sec')
+        elif dim in attrs and f"{dim}_start" not in attrs and np.ndim(attrs[dim]) == 1 \
+                and len(attrs[dim]) == nstep:
+            # Values stored by DataArray.metadata for an ArrayBasedDimensionScale
+            vals = attrs.pop(dim)
+            scale_unit = vals.unit if isinstance(vals, Quantity) else None
+            scales[dim] = ArrayBasedDimensionScale(dim, np.asarray(getattr(vals, 'value', vals)),
+                                                   units=scale_unit)
         else:
             scale_start, scale_step = attrs.pop(f"{dim}_start", 0), attrs.pop(f"{dim}_step", 0)
             logger.debug(f"{dim} {scale_start}")
