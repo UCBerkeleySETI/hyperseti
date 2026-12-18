@@ -116,7 +116,8 @@ def test_plotting_extents_pcolormesh_and_overlays(tmp_path):
         assert (ex_y0, ex_y1) == (16.0, 0.0)
 
         ex_c = _get_extent(cut, "channel", "time_elapsed")
-        assert ex_c == (100.0, 101.0, 160.0, 0.0)
+        # Pixels are centred on their channel: channel 100 spans [99.5, 100.5)
+        assert ex_c == (99.5, 100.5, 160.0, 0.0)
 
         ex_mhz = _get_extent(ds, "frequency_mhz", "timestep")
         assert np.isclose(ex_mhz[0], 1420.0)

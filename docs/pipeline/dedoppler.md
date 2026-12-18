@@ -15,7 +15,7 @@ We can compute the SK estimator along different drift rates. Here's example with
 Unlike regular dedoppler summation, the 'peak' is zero for the constant tone (low SK), and large for the varying SK. 
 This gives us extra information 
 
-The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hyperseti/kernels/dedoppler.py), short for for 'de-dopplered spectral kurtosis' computes SK and regular dedoppler sum at the same time. A 'ddsk' column is added. For example, from a Voyager 1 run:
+The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hyperseti/kernels/dedoppler.py), short for 'de-dopplered spectral kurtosis', computes SK and regular dedoppler sum at the same time. A 'ddsk' column is added. For example, from a Voyager 1 run:
 
 ```
      drift_rate      f_start           snr  driftrate_idx  channel_idx  beam_idx  boxcar_size      ddsk  n_integration
@@ -26,7 +26,7 @@ The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hype
 ```
 
 Here we have found:
-* the DC bin (6) with a very low ddk at zero drift.
+* the DC bin (6) with a very low `ddsk` at zero drift.
 * The carrier (8), with a ddsk < 1 (less than chi-squared expectation), meaning it's somewhat stable
 * The two sidebands (9 and 7), which have high ddsk values, due to the modulation.
 
@@ -88,27 +88,24 @@ dd = df / t_obs
 
 where `dd` is the dedoppler resolution in Hz/s, `df` is the frequency resolution in Hz, and `t_obs` is the total observation time. For example, for a 5-minute (300 s) observation with 3 Hz channel resolution, the dedoppler resolution is 0.01 Hz/s. 
 
-The optimal plan searches every possible dedoppler trial up to `max_dedopp` (in Hz/s), so the the number of trials required (`N_dd`) is 
+The optimal plan searches every possible dedoppler trial up to `max_dd` (in Hz/s), so the number of trials required (`N_dd`) is:
 
 
 ```
 N_dd = max_dedopp / dd
 ```
 
-For example, a search up to 10 Hz/s with 0.01 Hz/s resolution requires 1000 trials. The memory required to store an array with `N_dd` trials and `N_chan` channels in float32 data is `N_dd x N_chan x 4` Byes. If reading 2^20 (~1 million) channels per gulp, 4 GB of memory is required to search up to 10 Hz/s with 0.01 Hz/s resolution. 
+For example, a search up to 10 Hz/s with 0.01 Hz/s resolution requires 1000 trials. The memory required to store an array with `N_dd` trials and `N_chan` channels in float32 data is `N_dd x N_chan x 4` bytes. If reading 2^20 (~1 million) channels per gulp, 4 GB of memory is required to search up to 10 Hz/s with 0.01 Hz/s resolution. 
 
 ### Stepped plan
 
 The stepped plan is motivated primarily to reduce memory usage. In the stepped plan, the step between drift rates doubles every `T` trials, where `T` is the number of timesteps. This doubling matches up with dedoppler smearing across channels, so works well in tandem with `apply_smearing_corr`. 
  
-The stepped plan is kinda similar to searching your data up to `T` drift trials, then iterative decimating the input data by a factor of 2 (aka 'frequency scrunching') and running the search again at higher drift rates. The number of trials needed is decreased by `O(log2(T))`.
+The stepped plan is conceptually similar to searching your data up to `T` drift trials, then iteratively decimating the input data by a factor of 2 (aka 'frequency scrunching') and running the search again at higher drift rates. The number of trials needed is decreased to `O(T log2(max_shift / T))`.
 
 ![optimal-vs-stepped](https://user-images.githubusercontent.com/713251/227719265-2553f687-aebc-4c83-a923-5e304fec601b.png)
 
-Note that the stepped plan always completes the stage of `T` trials that contains `max_dd`, so it searches beyond
-`max_dd`, by up to a factor of two. For example, the 16-sample Voyager file with `max_dd = 10` Hz/s is searched
-out to ±18.83 Hz/s, and `max_dd = 5` Hz/s out to ±9.34 Hz/s. Hits beyond `max_dd` therefore appear in the
-hit table; to apply a hard limit, filter the table on `drift_rate`, or use the optimal plan, which stops at `max_dd`.
+Note that `plan_stepped()` filters the stepped grid to `[lo, hi]` so all trial drift rates remain within `[min_dd, max_dd]`.
 
 ## Comparison to turboSETI
 
@@ -116,7 +113,7 @@ Hyperseti uses a brute force dedoppler algorithm, whereas [turboSETI](https://gi
 
 1) The Taylor tree only searches up drifts corresponding to `T` channels, where T is the number of timesteps in the spectrogram. To get to higher driftrates, you need to copy the data, apply a manual
 dedoppler correction, and then run the Taylor tree algorithm again. This means many memory operations and can easily wipe out any computational savings (particularly for high drift rates). 
-2) The Taylor tree loses reuses precomputed sums to lower its computational cost, and these sums are not
+2) The Taylor tree reuses precomputed sums to lower its computational cost, and these sums are not
 optimal for all drift rates. As a result, not all power is recovered for many drift rates; as the number of timesteps increases the 'lost' power fraction increases [JLM+21](https://ui.adsabs.harvard.edu/abs/2021AJ....161...55M/abstract).
 
 GPUs are particularly good at brute-force algorithms, as they can parallelize across drift-rate trials. The hyperseti dedoppler kernel is very fast, and we argue that other bottlenecks such as disk I/O and peak finding algorithms are more deserving of optimization efforts. 

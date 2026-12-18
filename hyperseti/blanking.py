@@ -10,21 +10,68 @@ from .log import get_logger
 logger = get_logger('hyperseti.blanking')
 
 
-def blank_edges(data_array: DataArray, n_chan: int) -> DataArray:
-    """Blank n_chan at left and right edges of data array."""
+def edge_channel_mask(data_array: DataArray, n_chan: int,
+                      coarse_only: bool = False, nfpc: int = None):
+    """Return a 1D boolean mask (True = edge channel) for ``data_array``.
+
+    When ``coarse_only=False``, marks the outer ``n_chan`` channels at both
+    ends of the gulp. When ``coarse_only=True`` and coarse-channel width ``nfpc``
+    is known, marks only the outer ``n_chan`` channels at true coarse-channel
+    boundaries so interior gulp seams remain unmasked.
+    """
+    n_total = data_array.data.shape[-1]
+    xp = cp if is_cupy_array(data_array.data) else np
+    mask = xp.zeros(n_total, dtype=bool)
+    if n_chan <= 0 or n_total == 0:
+        return mask
+
+    if coarse_only:
+        from .coarse_channel import get_nfpc, gulp_channel_offset
+        if nfpc is None:
+            nfpc = get_nfpc(data_array)
+        if nfpc is not None and nfpc > 0:
+            offset = gulp_channel_offset(data_array)
+            k_min = offset // nfpc
+            k_max = (offset + n_total - 1) // nfpc
+            for k in range(k_min, k_max + 1):
+                c0 = k * nfpc - offset
+                c1 = (k + 1) * nfpc - offset
+                if c0 + n_chan > 0 and c0 < n_total:
+                    mask[max(0, c0):min(n_total, c0 + n_chan)] = True
+                if c1 > 0 and c1 - n_chan < n_total:
+                    mask[max(0, c1 - n_chan):min(n_total, c1)] = True
+            return mask
+        logger.debug("edge_channel_mask: nfpc unknown with coarse_only=True; masking gulp edges")
+
+    mask[:n_chan] = True
+    mask[max(0, n_total - n_chan):] = True
+    return mask
+
+
+def blank_edges(data_array: DataArray, n_chan: int,
+                coarse_only: bool = False, nfpc: int = None) -> DataArray:
+    """Blank ``n_chan`` channels at edges of data array (or coarse-channel edges if ``coarse_only=True``)."""
     if n_chan <= 0:
+        return data_array
+    if coarse_only:
+        mask = edge_channel_mask(data_array, n_chan, coarse_only=True, nfpc=nfpc)
+        if bool(mask.any()):
+            data_array.data[..., mask] = 0
         return data_array
     data_array.data[..., :n_chan] = 0
     data_array.data[..., max(0, data_array.data.shape[-1] - n_chan):] = 0
     return data_array
 
 
-def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4, nfpc: int = None) -> DataArray:
+def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
+                    nfpc: int = None, dc_bin: int = None) -> DataArray:
     """Replace the DC spike at the centre of each coarse channel.
 
     FFT-based fine channelisation (e.g. rawspec) leaves a spike in the centre bin of
-    every coarse channel. The n_chan bins centred on it are replaced, separately for
-    each timestep and beam, by the mean of the n_avg bins on either side.
+    every coarse channel. The ``n_chan`` bins centred on ``dc_bin`` (default ``nfpc // 2``,
+    or ``nfpc - 1 - nfpc // 2`` on frequency-flipped ``foff > 0`` files when power peaks
+    there) are replaced, separately for each timestep and beam, by the mean of ``n_avg``
+    neighbouring bins on either side.
     """
     from .coarse_channel import get_nfpc, gulp_channel_offset
     if nfpc is None:
@@ -38,7 +85,28 @@ def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4, nfpc
     n_total = d.shape[-1]
     offset = gulp_channel_offset(data_array)
     half = n_chan // 2
-    first_dc = (offset // nfpc) * nfpc + nfpc // 2
+
+    if dc_bin is None:
+        dc_fwd = nfpc // 2
+        dc_rev = nfpc - 1 - dc_fwd
+        dc_off = dc_fwd
+        foff = float(data_array.frequency.step.to('Hz').value)
+        if foff > 0 and dc_rev != dc_fwd and dc_rev >= 0:
+            k_start = (offset // nfpc) * nfpc
+            fwd_sum, rev_sum, n_chk = 0.0, 0.0, 0
+            for base in range(k_start, offset + n_total, nfpc):
+                lf = base + dc_fwd - offset
+                lr = base + dc_rev - offset
+                if 0 <= lf < n_total and 0 <= lr < n_total:
+                    fwd_sum += float(d[..., lf].mean())
+                    rev_sum += float(d[..., lr].mean())
+                    n_chk += 1
+            if n_chk > 0 and rev_sum > 1.5 * fwd_sum:
+                dc_off = dc_rev
+    else:
+        dc_off = int(dc_bin)
+
+    first_dc = (offset // nfpc) * nfpc + dc_off
     for dc_abs in range(first_dc, offset + n_total + half, nfpc):
         dc = dc_abs - offset
         lo, hi = dc - half, dc - half + n_chan

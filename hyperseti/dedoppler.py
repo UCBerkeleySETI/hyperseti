@@ -5,6 +5,7 @@ from astropy import units as u
 
 from .data_array import DataArray
 from .dimension_scale import ArrayBasedDimensionScale
+from .filter import apply_boxcar
 from .gpu import cp, is_cupy_array, require_cupy
 from .log import get_logger
 
@@ -46,7 +47,6 @@ def calc_ndrift(data_array: DataArray, max_dd: u.Quantity) -> int:
 def apply_boxcar_drift(data_array: DataArray) -> DataArray:
     """Apply boxcar filter to compensate for doppler smearing."""
     cupy = require_cupy("apply_boxcar_drift")
-    from cupyx.scipy.ndimage import uniform_filter1d
 
     logger.debug("apply_boxcar_drift: Applying moving average based on drift rate.")
     attrs = data_array.attrs
@@ -60,8 +60,8 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
         idxs = cupy.where(smearing_nchan == boxcar_size)
         logger.debug(f"boxcar_size: {boxcar_size}, dedopp idxs: {idxs}")
         if boxcar_size > 1:
-            data_array.data[idxs] = (
-                uniform_filter1d(data_array.data[idxs], size=boxcar_size, axis=2) * np.sqrt(boxcar_size)
+            data_array.data[idxs] = apply_boxcar(
+                data_array.data[idxs], boxcar_size=boxcar_size, axis=2, mode='gaussian'
             )
     return data_array
 
@@ -97,7 +97,7 @@ def plan_optimal(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarra
 def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = None,
               boxcar_size: int = 1, kernel: str = 'dedoppler',
               apply_smearing_corr: bool = False, plan: str = 'stepped',
-              mm=None, mm_sc=None) -> DataArray:
+              mm=None, mm_sc=None, blank_mask=None, min_valid: int = None) -> DataArray:
     """Apply brute-force dedoppler kernel to data.
 
     Args:
@@ -108,6 +108,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
         kernel (str): 'dedoppler', 'kurtosis', or 'ddsk'.
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
         plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
+        blank_mask (cp.ndarray): Optional boolean mask (time, beam, freq) of blanked samples to skip.
+        min_valid (int): Minimum valid samples along a path before normalizing S/N (default max(1, (T+1)//2)).
     """
     cupy = require_cupy("dedoppler")
     from .kernels.dedoppler import DedopplerMan
@@ -117,8 +119,14 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
     if plan not in plans:
         raise ValueError(f"Unknown dedoppler plan '{plan}': expected one of {tuple(plans)}")
 
+    max_dd_val = float(max_dd.to('Hz/s').value) if isinstance(max_dd, u.Quantity) else float(max_dd)
     if min_dd is None:
-        min_dd = np.abs(max_dd) * -1
+        if max_dd_val < 0:
+            raise ValueError(
+                f"dedoppler: max_dd ({max_dd_val}) must be non-negative when min_dd is None "
+                "(pass min_dd explicitly for asymmetric negative ranges)"
+            )
+        min_dd = -abs(max_dd_val)
     else:
         logger.debug(f"dedoppler: Minimum dedoppler rate supplied: {min_dd} Hz/s")
 
@@ -127,7 +135,6 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
 
     dd_sign = 1.0 if delta_dd >= 0 else -1.0
     abs_dd = abs(delta_dd)
-    max_dd_val = float(max_dd.to('Hz/s').value) if isinstance(max_dd, u.Quantity) else float(max_dd)
     min_dd_val = float(min_dd.to('Hz/s').value) if isinstance(min_dd, u.Quantity) else float(min_dd)
     if min_dd_val > max_dd_val:
         raise ValueError(f"dedoppler: min_dd ({min_dd_val}) > max_dd ({max_dd_val})")
@@ -156,9 +163,13 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
     ddman.init(N_time, N_beam, N_chan, N_dopp, kernel=kernel)
 
     if kernel == 'ddsk':
-        dedopp_gpu, dedopp_sk_gpu = ddman.execute(data_array, dd_shifts_gpu, boxcar_size)
+        dedopp_gpu, dedopp_sk_gpu = ddman.execute(
+            data_array, dd_shifts_gpu, boxcar_size, blank_mask=blank_mask, min_valid=min_valid
+        )
     else:
-        dedopp_gpu = ddman.execute(data_array, dd_shifts_gpu, boxcar_size)
+        dedopp_gpu = ddman.execute(
+            data_array, dd_shifts_gpu, boxcar_size, blank_mask=blank_mask, min_valid=min_valid
+        )
 
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_units = data_array.units
@@ -198,16 +209,24 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
 
 
 def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity) -> DataArray:
-    """Simple dedoppler algorithm for removing a given drift rate via integer rolls."""
+    """Simple dedoppler algorithm for removing a given drift rate via zero-padded integer shifts."""
     deltaf = float(data_array.frequency.step.to('Hz').value)
     deltat = float(data_array.time.step.to('s').value)
     dr_val = float(drift_rate.to('Hz/s').value) if isinstance(drift_rate, u.Quantity) else float(drift_rate)
-    n_t = data_array.data.shape[0]
+    n_t, _, n_f = data_array.data.shape
     n_drift = int(round(deltat * n_t * dr_val / deltaf))
 
     xp = cp if is_cupy_array(data_array.data) else np
-    for bb in range(data_array.data.shape[1]):
-        for ii in range(n_t):
-            n_roll = int(round((ii / n_t) * n_drift))
-            data_array.data[ii, bb] = xp.roll(data_array.data[ii, bb], -(n_roll - n_drift // 2))
+    out = xp.zeros_like(data_array.data)
+    for ii in range(n_t):
+        n_roll = int(round((ii / n_t) * n_drift))
+        shift = -(n_roll - n_drift // 2)
+        if shift == 0:
+            out[ii] = data_array.data[ii]
+        elif abs(shift) < n_f:
+            if shift > 0:
+                out[ii, :, shift:] = data_array.data[ii, :, :n_f - shift]
+            else:
+                out[ii, :, :n_f + shift] = data_array.data[ii, :, -shift:]
+    data_array.data = out
     return data_array

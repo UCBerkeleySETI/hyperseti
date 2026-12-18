@@ -1,3 +1,4 @@
+import bisect
 import numpy as np
 import cupy as cp
 
@@ -158,24 +159,44 @@ def find_max_reduce(maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray, maxval_k_gpu
 def filter_adjacent_hits(maxval_k_gpu: cp.ndarray, maxidx_f_gpu: cp.ndarray,
                          maxidx_t_gpu: cp.ndarray, min_spacing: float,
                          keep_mask: cp.ndarray = None):
-    """Filter adjacent hits that violate min_spacing requirement on GPU.
+    """Filter adjacent hits that violate min_spacing requirement using exact greedy NMS.
 
-    Uses a single-pass local-window non-maximum suppression kernel so no two
-    surviving peaks are closer than min_spacing.
+    Candidates are visited in descending SNR order (ties broken toward smaller
+    frequency index), so no suppressed peak can falsely suppress a weaker peak
+    outside the true winner's exclusion window.
     """
     N = len(maxval_k_gpu)
     if N == 0:
         return maxval_k_gpu, maxidx_f_gpu, maxidx_t_gpu
 
+    vals = cp.asnumpy(maxval_k_gpu)
+    f_arr = cp.asnumpy(maxidx_f_gpu)
+    min_sp = float(min_spacing)
+
+    # Sort descending by value, ascending by frequency index for deterministic tie-breaking
+    safe_vals = np.where(np.isnan(vals), -np.inf, vals)
+    order = np.lexsort((f_arr, -safe_vals))
+
+    keep_np = np.zeros(N, dtype=bool)
+    kept_f = []
+    for idx in order:
+        if np.isnan(vals[idx]):
+            continue
+        f = int(f_arr[idx])
+        if min_sp > 0:
+            pos = bisect.bisect_left(kept_f, f)
+            if pos > 0 and (f - kept_f[pos - 1]) < min_sp:
+                continue
+            if pos < len(kept_f) and (kept_f[pos] - f) < min_sp:
+                continue
+        keep_np[idx] = True
+        bisect.insort(kept_f, f)
+
     if keep_mask is None or keep_mask.size < N:
-        keep_buf = cp.empty(N, dtype=cp.bool_)
+        keep_buf = cp.asarray(keep_np, dtype=cp.bool_)
     else:
         keep_buf = keep_mask[:N]
-
-    grid_size = (N + PEAK_BLOCK - 1) // PEAK_BLOCK
-    filter_adjacent_kernel((grid_size,), (PEAK_BLOCK,),
-                           (maxval_k_gpu, maxidx_f_gpu, keep_buf,
-                            np.int32(N), np.float32(min_spacing)))
+        keep_buf[...] = cp.asarray(keep_np, dtype=cp.bool_)
 
     return maxval_k_gpu[keep_buf], maxidx_f_gpu[keep_buf], maxidx_t_gpu[keep_buf]
 

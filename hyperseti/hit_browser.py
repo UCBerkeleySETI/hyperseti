@@ -11,15 +11,25 @@ from astropy import units as u
 
 from hyperseti.data_array import DataArray
 from hyperseti.dimension_scale import ArrayBasedDimensionScale
+from hyperseti.filter import apply_boxcar
 from hyperseti.gpu import HAS_CUPY, as_gpu, to_numpy
 from hyperseti.log import get_logger
-from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
-from hyperseti.screening import describe_flags
+from hyperseti.plotting import (
+    _channel_origin,
+    imshow_dedopp,
+    imshow_waterfall,
+    overlay_hits,
+    plot_hit_summary,
+    plot_hits,
+)
+from hyperseti.rfi import n_accumulations
+from hyperseti.screening import describe_flags, screen_hits
 
 logger = get_logger('hyperseti.hit_browser')
 
 
-def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedoppler'):
+def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedoppler',
+                         boxcar_size: int = 1):
     """Lightweight NumPy dedoppler for postage-stamp cutouts on CPU-only machines."""
     obs_len = float(hit_darr.time.elapsed.to('s').value)
     delta_dd = float(hit_darr.frequency.step.to('Hz').value) / obs_len
@@ -35,34 +45,53 @@ def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedo
         dd_shifts = dd_shifts[::-1]
 
     data_np = to_numpy(hit_darr.data).astype('float32', copy=False)
+    if boxcar_size > 1:
+        data_np = apply_boxcar(data_np, boxcar_size=int(boxcar_size), axis=2, mode='gaussian')
+
     n_dopp = len(dd_shifts)
     dedopp = np.empty((n_dopp, n_beam, n_chan), dtype='float32')
     compute_sk = (kernel == 'ddsk')
     dedopp_sk = np.empty((n_dopp, n_beam, n_chan), dtype='float32') if compute_sk else None
+    n_acc = n_accumulations(hit_darr) * max(1, int(boxcar_size)) if compute_sk else 1
+    min_valid = max(1, (n_time + 1) // 2)
 
-    if compute_sk:
-        samps_per_sec = abs((1.0 / hit_darr.frequency.step).to('s').value) / 2.0
-        n_acc = int(hit_darr.time.step.to('s').value / samps_per_sec)
-        sk_scale = (n_acc * n_time + 1.0) / (n_time - 1.0) if n_time > 1 else np.nan
+    sk_off = None
+    pp = hit_darr.attrs.get('preprocess', None) if compute_sk else None
+    if pp is not None and 'level' in pp and 'scale' in pp:
+        lvl = to_numpy(pp['level']).astype('float32', copy=False)
+        scl = to_numpy(pp['scale']).astype('float32', copy=False)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            sk_off = np.where(scl != 0, lvl / scl, np.float32(0.0))
+        sk_off = np.nan_to_num(sk_off, nan=0.0, posinf=0.0, neginf=0.0)
+        if boxcar_size > 1:
+            sk_off = apply_boxcar(sk_off, boxcar_size=int(boxcar_size), axis=1, mode='gaussian')
 
     t = np.arange(n_time, dtype='int64')[:, None]
     f = np.arange(n_chan, dtype='int64')[None, :]
-    inv_sqrt_t = np.float32(1.0 / np.sqrt(n_time))
 
     for d_idx, shift in enumerate(dd_shifts):
         # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
         chan = f + int(np.sign(shift)) * ((abs(int(shift)) * t + n_time // 2) // n_time)
         valid = (chan >= 0) & (chan < n_chan)
         chan_c = np.clip(chan, 0, n_chan - 1)
+        n_valid = valid.sum(axis=0, dtype='float64')
+        denom_sn = np.sqrt(np.maximum(n_valid, 1.0))
         for b in range(n_beam):
             vals = np.where(valid, data_np[:, b, :][t, chan_c], 0.0)
             s1 = vals.sum(axis=0, dtype='float64')
-            dedopp[d_idx, b] = s1.astype('float32') * inv_sqrt_t
+            dedopp[d_idx, b] = np.where(n_valid >= min_valid, s1 / denom_sn, 0.0).astype('float32')
             if compute_sk:
-                s2 = (vals * vals).sum(axis=0, dtype='float64')
+                if sk_off is not None:
+                    vals_sk = np.where(valid, data_np[:, b, :][t, chan_c] + sk_off[b, :][chan_c], 0.0)
+                    s1_sk = vals_sk.sum(axis=0, dtype='float64')
+                    s2 = (vals_sk * vals_sk).sum(axis=0, dtype='float64')
+                else:
+                    s1_sk = s1
+                    s2 = (vals * vals).sum(axis=0, dtype='float64')
                 with np.errstate(divide='ignore', invalid='ignore'):
-                    sk = sk_scale * (n_time * (s2 / (s1 * s1)) - 1.0)
-                dedopp_sk[d_idx, b] = np.where(s1 != 0, sk, np.nan).astype('float32')
+                    sk_scale = np.where(n_valid > 1.0, (n_acc * n_valid + 1.0) / (n_valid - 1.0), np.nan)
+                    sk = sk_scale * (n_valid * (s2 / (s1_sk * s1_sk)) - 1.0)
+                dedopp_sk[d_idx, b] = np.where((n_valid > 1.0) & (s1_sk != 0), sk, np.nan).astype('float32')
 
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_scales = {
@@ -71,7 +100,7 @@ def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedo
         'frequency': hit_darr.frequency,
     }
     output_attrs = deepcopy(hit_darr.attrs)
-    output_attrs['boxcar_size'] = 1
+    output_attrs['boxcar_size'] = int(boxcar_size)
     output_attrs['n_integration'] = n_time
     output_attrs['integration_time'] = hit_darr.time.elapsed
     output_attrs['time_start'] = hit_darr.time.time_start
@@ -90,32 +119,39 @@ def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedo
 
 
 class HitBrowser(object):
-    """Class for browsing, filtering, exporting, and plotting hits.
+    """Class for browsing, filtering, screening, exporting, and plotting hits.
 
     HitBrowser provides:
         browser = HitBrowser(data_array, hit_table)
-        browser.filter(...) / browser.query(...) - subset hits into a new HitBrowser
-        browser.extract_hit()  - extract a hit cutout from data_array
-        browser.view_hit()     - plot a hit (waterfall, dedoppler, ddsk, or dual)
-        browser.view_hits()    - plot a contact-sheet grid of hits
+        browser.summary()         - observation and hit-table summary
+        browser.filter(...)       - subset hits into a derived HitBrowser
+        browser.screen(...)       - apply telescope RFI screening rules
+        browser.extract_hit()     - extract a hit cutout from data_array
+        browser.view_hit()        - plot a hit (waterfall, dedoppler, ddsk, dual, or triple)
+        browser.view_hits()       - plot a contact-sheet grid of hits
+        browser.plot_summary()    - 2x2 diagnostic summary of the full hit table
         browser.to_db() / to_csv() / to_dat() / to_hits() - save/export hits
     """
 
-    def __init__(self, data_array: DataArray, hit_table: pd.DataFrame, config: dict = None):
+    def __init__(self, data_array: DataArray, hit_table: pd.DataFrame,
+                 config: dict = None, _owns_data: bool = True):
         """Initialize HitBrowser.
 
         Args:
             data_array (DataArray): Input DataArray.
             hit_table (pd.DataFrame): DataFrame of hits found by pipeline.
             config (dict): Optional pipeline config that produced hit_table.
+            _owns_data (bool): Internal flag tracking whether ``close()`` should close
+                ``data_array`` (False for derived browsers from ``filter``/``query``).
         """
         self.data_array = data_array
         self.hit_table = hit_table
         self.config = config
+        self._owns_data = bool(_owns_data)
 
-    def close(self):
-        """Close the underlying DataArray file handle if open."""
-        if self.data_array is not None:
+    def close(self, force: bool = False):
+        """Close the underlying DataArray file handle if owned (or when ``force=True``)."""
+        if self.data_array is not None and (self._owns_data or force):
             self.data_array.close()
 
     def __enter__(self):
@@ -127,38 +163,90 @@ class HitBrowser(object):
     def __len__(self) -> int:
         return len(self.hit_table)
 
+    def __getitem__(self, idx):
+        """Index a single hit row (``hb[0]``) or slice into a derived ``HitBrowser`` (``hb[:5]``)."""
+        if isinstance(idx, (int, np.integer)):
+            return self.hit_table.iloc[int(idx)]
+        sub = self.hit_table.iloc[idx].reset_index(drop=True)
+        return HitBrowser(self.data_array, sub, config=self.config, _owns_data=False)
+
     def __repr__(self) -> str:
         source = self.data_array.attrs.get('source', 'unknown')
         return f"< HitBrowser: {source} N_hits: {len(self.hit_table)} >"
 
     def _repr_html_(self) -> str:
         source = html.escape(str(self.data_array.attrs.get('source', 'unknown')))
+        df = self.hit_table
+        extras = []
+        if len(df) > 0:
+            extras.append(f"S/N [{df['snr'].min():.1f} .. {df['snr'].max():.1f}]")
+            extras.append(f"freq [{df['f_start'].min():.4f} .. {df['f_start'].max():.4f}] MHz")
+            if 'screen_pass' in df.columns:
+                n_pass = int(df['screen_pass'].to_numpy(dtype=bool).sum())
+                extras.append(f"screen_pass {n_pass}/{len(df)}")
+        extra_str = (" | " + " | ".join(extras)) if extras else ""
         header = (
             f"<div><strong>HitBrowser</strong>: <code>{source}</code> "
-            f"| <strong>{len(self.hit_table)}</strong> hits</div>"
+            f"| <strong>{len(df)}</strong> hits{extra_str}</div>"
         )
-        if len(self.hit_table) == 0:
+        if len(df) == 0:
             return header + "<div><em>No hits</em></div>"
-        return header + self.hit_table.head(10)._repr_html_()
+        return header + df.head(10)._repr_html_()
 
     def head(self, n: int = 5) -> pd.DataFrame:
         """Return the first n rows of hit_table."""
         return self.hit_table.head(n)
 
+    def tail(self, n: int = 5) -> pd.DataFrame:
+        """Return the last n rows of hit_table."""
+        return self.hit_table.tail(n)
+
+    def summary(self) -> pd.DataFrame:
+        """Return a one-row summary DataFrame of the observation and hit table."""
+        df = self.hit_table
+        source = self.data_array.attrs.get('source', 'unknown')
+        info = {'source': source, 'n_hits': int(len(df))}
+        if len(df) > 0:
+            info['max_snr'] = round(float(df['snr'].max()), 2)
+            info['median_snr'] = round(float(df['snr'].median()), 2)
+            info['f_min_mhz'] = round(float(df['f_start'].min()), 6)
+            info['f_max_mhz'] = round(float(df['f_start'].max()), 6)
+            info['drift_min_hz_s'] = round(float(df['drift_rate'].min()), 4)
+            info['drift_max_hz_s'] = round(float(df['drift_rate'].max()), 4)
+            if 'coarse_channel' in df.columns:
+                cc = df['coarse_channel'].to_numpy()
+                valid_cc = cc[cc >= 0]
+                info['n_coarse_channels'] = int(np.unique(valid_cc).size) if valid_cc.size else 0
+            if 'screen_pass' in df.columns:
+                n_pass = int(df['screen_pass'].to_numpy(dtype=bool).sum())
+                info['screen_pass'] = f"{n_pass}/{len(df)}"
+        return pd.DataFrame([info])
+
     def sort_values(self, by: str = 'snr', ascending: bool = False, **kwargs) -> HitBrowser:
         """Return a new HitBrowser with hit_table sorted."""
         df = self.hit_table.sort_values(by=by, ascending=ascending, **kwargs).reset_index(drop=True)
-        return HitBrowser(self.data_array, df, config=self.config)
+        return HitBrowser(self.data_array, df, config=self.config, _owns_data=False)
 
     def query(self, expr: str) -> HitBrowser:
         """Return a new HitBrowser filtered with a pandas query expression."""
         df = self.hit_table.query(expr).reset_index(drop=True)
-        return HitBrowser(self.data_array, df, config=self.config)
+        return HitBrowser(self.data_array, df, config=self.config, _owns_data=False)
+
+    def screen(self, rules='gbt_seticore2', telescope=None, drop: bool = False,
+               reject_nan: bool = True) -> HitBrowser:
+        """Apply screening rules to ``hit_table`` and return a derived ``HitBrowser``."""
+        if telescope is None:
+            telescope = self.data_array.attrs.get('telescope_id', None)
+        df = screen_hits(self.hit_table, rules, telescope=telescope, drop=drop, reject_nan=reject_nan)
+        return HitBrowser(self.data_array, df.reset_index(drop=True), config=self.config, _owns_data=False)
 
     def filter(self, mask_or_fn=None, *, min_snr: float = None, max_snr: float = None,
-               min_drift: float = None, max_drift: float = None, abs_min_drift: float = None,
+               min_drift: float = None, max_drift: float = None,
+               abs_min_drift: float = None, abs_max_drift: float = None,
                f_min: float = None, f_max: float = None, screen_pass: bool = None,
-               beam_idx: int = None) -> HitBrowser:
+               beam_idx: int = None, coarse_channel: int = None,
+               max_hit_sk: float = None, max_ddsk: float = None,
+               min_boxcar: int = None, max_boxcar: int = None) -> HitBrowser:
         """Return a new HitBrowser filtered by predicate/mask or common hit criteria."""
         df = self.hit_table
         mask = np.ones(len(df), dtype=bool)
@@ -175,21 +263,39 @@ class HitBrowser(object):
             mask &= df['drift_rate'].to_numpy() <= max_drift
         if abs_min_drift is not None:
             mask &= np.abs(df['drift_rate'].to_numpy()) >= abs_min_drift
+        if abs_max_drift is not None:
+            mask &= np.abs(df['drift_rate'].to_numpy()) <= abs_max_drift
         if f_min is not None:
             mask &= df['f_start'].to_numpy() >= f_min
         if f_max is not None:
             mask &= df['f_start'].to_numpy() <= f_max
-        if screen_pass is not None and 'screen_pass' in df.columns:
-            mask &= df['screen_pass'].to_numpy(dtype=bool) == bool(screen_pass)
+        if screen_pass is not None:
+            if 'screen_pass' in df.columns:
+                mask &= df['screen_pass'].to_numpy(dtype=bool) == bool(screen_pass)
+            else:
+                logger.warning("HitBrowser.filter(screen_pass=...) ignored: 'screen_pass' column absent (call .screen() first)")
         if beam_idx is not None and 'beam_idx' in df.columns:
             mask &= df['beam_idx'].to_numpy() == beam_idx
-        return HitBrowser(self.data_array, df.loc[mask].reset_index(drop=True), config=self.config)
+        if coarse_channel is not None and 'coarse_channel' in df.columns:
+            mask &= df['coarse_channel'].to_numpy() == coarse_channel
+        if max_hit_sk is not None and 'hit_sk' in df.columns:
+            mask &= df['hit_sk'].to_numpy() <= max_hit_sk
+        if max_ddsk is not None and 'ddsk' in df.columns:
+            mask &= df['ddsk'].to_numpy() <= max_ddsk
+        if min_boxcar is not None and 'boxcar_size' in df.columns:
+            mask &= df['boxcar_size'].to_numpy() >= min_boxcar
+        if max_boxcar is not None and 'boxcar_size' in df.columns:
+            mask &= df['boxcar_size'].to_numpy() <= max_boxcar
+        return HitBrowser(self.data_array, df.loc[mask].reset_index(drop=True),
+                          config=self.config, _owns_data=False)
 
-    def _resolve_hit(self, hit_idx) -> pd.Series:
-        """Accept either a positional integer index or a pd.Series hit row."""
+    def _resolve_hit(self, hit_idx) -> tuple[pd.Series, str]:
+        """Accept either a positional integer index or a pd.Series hit row, returning (row, label)."""
         if isinstance(hit_idx, pd.Series):
-            return hit_idx
-        return self.hit_table.iloc[int(hit_idx)]
+            lbl = str(hit_idx.name) if hit_idx.name is not None else "hit"
+            return hit_idx, lbl
+        pos = int(hit_idx)
+        return self.hit_table.iloc[pos], str(pos)
 
     def to_db(self, db, obs_id: str, mode: str = 'a', overwrite: bool = False):
         """Write hits to a HitDatabase (open object or file path).
@@ -239,21 +345,13 @@ class HitBrowser(object):
             stamp_margin=stamp_margin, include_data=include_data,
         )
 
-    def extract_hit(self, hit_idx, padding: int = 128, space: str = 'cpu',
-                    apply_preprocessing: bool = True) -> DataArray:
-        """Extract a cutout DataArray around a hit from data_array.
-
-        Args:
-            hit_idx (int or pd.Series): Hit positional index (iloc) or hit row.
-            padding (int): Number of channels to pad around hit.
-            space (str): 'cpu' or 'gpu'.
-            apply_preprocessing (bool): Apply normalization/poly fit stored in hit table.
+    def _hit_channel_window(self, hit: pd.Series, padding: int) -> tuple:
+        """Channel range covering a hit's drift path and extent, plus padding.
 
         Returns:
-            data_sel (DataArray): Extracted cutout DataArray.
+            (chan0, chanX, gulp_chan0, gulp_chanX): data_array channel range [chan0, chanX)
+            clamped to the band, and the same range in the hit's gulp coordinates.
         """
-        hit = self._resolve_hit(hit_idx)
-
         t_elapsed = float(self.data_array.time.elapsed.to('s').value)
         f_step = float(self.data_array.frequency.step.to('Hz').value)
 
@@ -267,7 +365,6 @@ class HitBrowser(object):
         else:
             gulp_chan_idx = chan_idx
 
-        beam_idx = int(hit['beam_idx']) if ('beam_idx' in hit.index and pd.notna(hit['beam_idx'])) else 0
         drift_rate = float(hit['drift_rate'])
         n_chan_drift = int(round(drift_rate * t_elapsed / f_step))
 
@@ -286,43 +383,80 @@ class HitBrowser(object):
             chanX = min(n_total, chan0 + 1)
 
         gulp_chan0 = gulp_chan_idx + lo_offset + (chan0 - raw_chan0)
-        gulp_chanX = gulp_chan_idx + hi_offset - (raw_chanX - chanX)
+        gulp_chanX = gulp_chan0 + (chanX - chan0)
+        return chan0, chanX, gulp_chan0, gulp_chanX
+
+    def extract_hit(self, hit_idx, padding: int = 128, space: str = 'cpu',
+                    apply_preprocessing: bool = True) -> DataArray:
+        """Extract a cutout DataArray around a hit from data_array.
+
+        Args:
+            hit_idx (int or pd.Series): Hit positional index (iloc) or hit row.
+            padding (int): Number of channels to pad around hit.
+            space (str): 'cpu' or 'gpu'.
+            apply_preprocessing (bool): Apply normalization/poly fit stored in hit table.
+
+        Returns:
+            data_sel (DataArray): Extracted cutout DataArray.
+        """
+        hit, _ = self._resolve_hit(hit_idx)
+        chan0, chanX, gulp_chan0, gulp_chanX = self._hit_channel_window(hit, padding)
 
         data_sel = self.data_array.sel({'frequency': slice(chan0, chanX)}, space=space)
 
         if apply_preprocessing:
-            mean_key = f'b{beam_idx}_gulp_mean'
-            std_key = f'b{beam_idx}_gulp_std'
-            if mean_key in hit.index and std_key in hit.index and pd.notna(hit[mean_key]) and pd.notna(hit[std_key]):
-                n_poly = int(hit['n_poly']) if ('n_poly' in hit.index and pd.notna(hit['n_poly'])) else 0
-                if n_poly >= 1:
-                    poly_coeffs = np.array(
-                        [float(hit[f'b{beam_idx}_gulp_poly_c{pc_idx}']) for pc_idx in range(n_poly + 1)],
-                        dtype='float64',
-                    )
-                    x = np.arange(gulp_chan0, gulp_chanX, dtype='float64')
-                    pfit = np.poly1d(poly_coeffs)(x).astype('float32')
-                    if space == 'gpu':
-                        pfit = as_gpu(pfit)
-                else:
-                    pfit = 0.0
-                g_mean = np.float32(hit[mean_key])
-                g_std = np.float32(hit[std_key])
-                if g_std == 0:
-                    g_std = np.float32(1.0)
-                data_sel.data = (data_sel.data.astype('float32', copy=False) - pfit - g_mean) / g_std
+            pp_conf = (self.config or {}).get('preprocess', {})
+            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else pp_conf.get('bandpass', None)
+            if bp_mode == 'moving_average':
+                from hyperseti.normalize import normalize
+                data_sel.data = data_sel.data.astype('float32', copy=True)
+                data_sel = normalize(
+                    data_sel,
+                    bandpass='moving_average',
+                    bandpass_n_points=pp_conf.get('bandpass_n_points', 10000),
+                    bandpass_window=pp_conf.get('bandpass_window', None),
+                    noise=pp_conf.get('noise', 'std'),
+                )
             else:
-                logger.warning("Could not read normalization info from hit table")
+                n_poly = int(hit['n_poly']) if ('n_poly' in hit.index and pd.notna(hit['n_poly'])) else 0
+                x = np.arange(gulp_chan0, gulp_chanX, dtype='float64')
+                if 'gulp_size' in hit.index and pd.notna(hit['gulp_size']) and int(hit['gulp_size']) > 0:
+                    x = np.clip(x, 0.0, float(int(hit['gulp_size']) - 1))
+                else:
+                    x = np.maximum(x, 0.0)
+
+                n_beam = data_sel.shape[1]
+                any_beam_norm = False
+                data_sel.data = data_sel.data.astype('float32', copy=True)
+                for b in range(n_beam):
+                    mean_key = f'b{b}_gulp_mean'
+                    std_key = f'b{b}_gulp_std'
+                    if (mean_key in hit.index and std_key in hit.index
+                            and pd.notna(hit[mean_key]) and pd.notna(hit[std_key])):
+                        any_beam_norm = True
+                        if n_poly >= 1 and all(f'b{b}_gulp_poly_c{pc}' in hit.index for pc in range(n_poly + 1)):
+                            poly_coeffs = np.array(
+                                [float(hit[f'b{b}_gulp_poly_c{pc_idx}']) for pc_idx in range(n_poly + 1)],
+                                dtype='float64',
+                            )
+                            pfit = np.poly1d(poly_coeffs)(x).astype('float32')
+                            if space == 'gpu':
+                                pfit = as_gpu(pfit)
+                        else:
+                            pfit = 0.0
+                        g_mean = np.float32(hit[mean_key])
+                        g_std = np.float32(hit[std_key])
+                        if g_std == 0:
+                            g_std = np.float32(1.0)
+                        data_sel.data[:, b] = (data_sel.data[:, b] - pfit - g_mean) / g_std
+                if not any_beam_norm:
+                    logger.warning("Could not read normalization info from hit table")
 
         return data_sel
 
-    def _overlay_hit(self, hit_idx, ax=None):
-        hit = self._resolve_hit(hit_idx)
-        overlay_hits(hit, ax=ax)
-
     def hit_summary(self, hit_idx) -> pd.DataFrame:
         """Return a one-row summary DataFrame for a hit."""
-        hit = self._resolve_hit(hit_idx)
+        hit, _ = self._resolve_hit(hit_idx)
         z = {
             'name': self.data_array.attrs.get('source', 'unknown'),
             'snr': f"{float(hit['snr']):.3f} σ",
@@ -346,103 +480,194 @@ class HitBrowser(object):
 
         return pd.DataFrame(list(z.values()), index=list(z.keys()), columns=("",)).T
 
-    def view_hit(self, hit_idx, padding: int = 128, show_summary: bool = True,
-                 plot: str = 'waterfall', overlay_hit: bool = False,
-                 plot_config: dict = None, ax=None, figsize=None, **kwargs):
-        """Plot a hit (postage stamp style).
+    def _dedoppler_stamp(self, hit: pd.Series, padding: int, kernel: str, boxcar_size='auto'):
+        """Dedoppler a postage stamp around a hit.
 
-        Args:
-            hit_idx (int or pd.Series): Hit index (iloc) or hit row.
-            padding (int): Number of channels to pad around hit.
-            show_summary (bool): If True, return hit_summary(hit_idx); else return (fig, ax).
-            plot (str): One of 'waterfall', 'dedoppler', 'ddsk', or 'dual'.
-            overlay_hit (bool): Overlay hit marker/trajectory on the plot(s).
-            plot_config (dict): Optional per-panel kwargs dict, e.g.
-                {'waterfall': {'xaxis': 'frequency'}, 'dedoppler': {'show_colorbar': False}}.
-            ax (Axes or tuple of 2 Axes): Optional target Matplotlib axes.
-            figsize (tuple): Optional figure size when creating a new figure.
-            **kwargs: Additional kwargs forwarded to imshow_waterfall / imshow_dedopp.
+        The dedoppler is computed on a stamp widened by the maximum drift, then cropped
+        back to the same channels as extract_hit(hit, padding), so it has no edge effects
+        and lines up with the waterfall stamp.
+
+        Returns:
+            (waterfall, dedopp, dedopp_sk): Cropped DataArrays (dedopp_sk is None unless kernel='ddsk').
         """
-        if plot not in ('waterfall', 'dedoppler', 'ddsk', 'dual'):
-            raise RuntimeError("plot arg not understood, choose waterfall, dedoppler, ddsk, or dual.")
-
-        plot_config = plot_config or {}
-        hit = self._resolve_hit(hit_idx)
-        beam_id = int(hit['beam_idx']) if ('beam_idx' in hit.index and pd.notna(hit['beam_idx'])) else 0
+        if boxcar_size == 'auto':
+            if 'boxcar_size' in hit.index and pd.notna(hit['boxcar_size']):
+                boxcar_val = max(1, int(hit['boxcar_size']))
+            else:
+                boxcar_val = 1
+        else:
+            boxcar_val = max(1, int(boxcar_size))
 
         obs_len = float(self.data_array.time.elapsed.to('s').value)
         delta_dd = float(self.data_array.frequency.step.to('Hz').value) / obs_len
 
-        if plot in ('dedoppler', 'dual', 'ddsk'):
-            N_DD_MIN = 32
-            DD_MIN = N_DD_MIN * abs(delta_dd)
-            max_dd = max(abs(float(hit['drift_rate'])) * 2.0, DD_MIN)
-            n_chan_dedopp = int(abs(max_dd / delta_dd))
-            hit_darr = self.extract_hit(hit, padding + n_chan_dedopp, space='cpu')
+        N_DD_MIN = 32
+        max_dd = max(abs(float(hit['drift_rate'])) * 2.0, N_DD_MIN * abs(delta_dd))
+        n_chan_dedopp = int(np.ceil(abs(max_dd / delta_dd)))
+        wide = self.extract_hit(hit, padding + n_chan_dedopp + boxcar_val, space='cpu')
 
-            if HAS_CUPY:
-                from hyperseti.dedoppler import dedoppler
-                hit_darr_gpu = DataArray(
-                    as_gpu(hit_darr.data), hit_darr.dims, hit_darr.scales, hit_darr.attrs,
-                    units=hit_darr.units, slice_info=hit_darr.slice_info, parent_shape=hit_darr.parent_shape,
+        dedopp_sk = None
+        if HAS_CUPY:
+            from hyperseti.dedoppler import dedoppler
+            wide_gpu = DataArray(
+                as_gpu(wide.data), wide.dims, wide.scales, wide.attrs,
+                units=wide.units, slice_info=wide.slice_info, parent_shape=wide.parent_shape,
+            )
+            if kernel == 'ddsk':
+                dedopp, dedopp_sk = dedoppler(
+                    wide_gpu, max_dd=max_dd, boxcar_size=boxcar_val, plan='optimal', kernel='ddsk',
                 )
-                if plot == 'ddsk':
-                    hit_dedopp, hit_dedopp_sk = dedoppler(hit_darr_gpu, max_dd=max_dd, plan='optimal', kernel='ddsk')
-                    hit_dedopp_sk.data = to_numpy(hit_dedopp_sk.data)
-                else:
-                    hit_dedopp = dedoppler(hit_darr_gpu, max_dd=max_dd, plan='optimal', kernel='dedoppler')
-                hit_dedopp.data = to_numpy(hit_dedopp.data)
+                dedopp_sk.data = to_numpy(dedopp_sk.data)
             else:
-                if plot == 'ddsk':
-                    hit_dedopp, hit_dedopp_sk = _dedoppler_stamp_cpu(hit_darr, max_dd=max_dd, kernel='ddsk')
-                else:
-                    hit_dedopp = _dedoppler_stamp_cpu(hit_darr, max_dd=max_dd, kernel='dedoppler')
+                dedopp = dedoppler(
+                    wide_gpu, max_dd=max_dd, boxcar_size=boxcar_val, plan='optimal', kernel='dedoppler',
+                )
+            dedopp.data = to_numpy(dedopp.data)
+        elif kernel == 'ddsk':
+            dedopp, dedopp_sk = _dedoppler_stamp_cpu(wide, max_dd=max_dd, kernel='ddsk', boxcar_size=boxcar_val)
         else:
-            hit_darr = self.extract_hit(hit, padding, space='cpu')
+            dedopp = _dedoppler_stamp_cpu(wide, max_dd=max_dd, kernel='dedoppler', boxcar_size=boxcar_val)
 
-        def _panel_kwargs(key):
+        # Crop everything back to the requested padding window (in global channels)
+        chan0, chanX, _, _ = self._hit_channel_window(hit, padding)
+        w0 = _channel_origin(wide)
+        crop = {'frequency': slice(chan0 - w0, chanX - w0)}
+        waterfall = wide.sel(crop)
+        dedopp = dedopp.sel(crop) if _channel_origin(dedopp) == w0 else dedopp
+        if dedopp_sk is not None and _channel_origin(dedopp_sk) == w0:
+            dedopp_sk = dedopp_sk.sel(crop)
+        return waterfall, dedopp, dedopp_sk
+
+    def _nearby_hits(self, hit_darr: DataArray, primary_hit: pd.Series) -> pd.DataFrame:
+        """Return hits from hit_table that fall inside ``hit_darr``'s frequency span (excluding primary)."""
+        if len(self.hit_table) <= 1:
+            return self.hit_table.iloc[0:0]
+        f_vals = np.asarray(hit_darr.frequency, dtype='float64')
+        f_lo, f_hi = float(np.min(f_vals)), float(np.max(f_vals))
+        f_col = self.hit_table['f_start'].to_numpy(dtype='float64')
+        in_win = (f_col >= f_lo) & (f_col <= f_hi)
+        if 'channel_idx' in primary_hit.index and 'channel_idx' in self.hit_table.columns:
+            not_self = ~(
+                (self.hit_table['channel_idx'] == primary_hit['channel_idx'])
+                & (np.isclose(self.hit_table['drift_rate'], primary_hit['drift_rate']))
+            )
+            in_win &= not_self
+        return self.hit_table.loc[in_win]
+
+    def view_hit(self, hit_idx, padding: int = 128, show_summary: bool = False,
+                 plot: str = 'waterfall', overlay_hit: bool = True,
+                 overlay_nearby: bool = False, boxcar_size='auto',
+                 plot_config: dict = None, ax=None, figsize=None, **kwargs):
+        """Plot a hit (postage stamp style).
+
+        Args:
+            hit_idx (int or pd.Series): Hit positional index (iloc) or hit row.
+            padding (int): Number of channels to pad around hit.
+            show_summary (bool): If True, return ``hit_summary(hit_idx)`` instead of ``(fig, ax)``.
+                Default ``False`` so ``fig, ax = hb.view_hit(0)`` works consistently.
+            plot (str): One of ``'waterfall'``, ``'dedoppler'``, ``'ddsk'``, ``'dual'``
+                (waterfall + dedoppler), or ``'triple'`` (waterfall + dedoppler + ddsk).
+            overlay_hit (bool): Overlay hit marker/trajectory on the plot(s). Default ``True``.
+            overlay_nearby (bool): Also overlay any other hits falling inside the stamp window.
+            boxcar_size (int or 'auto'): Boxcar width used for stamp dedoppler (``'auto'`` reads
+                the hit's ``boxcar_size`` column).
+            plot_config (dict): Optional per-panel kwargs dict, e.g.
+                ``{'waterfall': {'xaxis': 'channel'}, 'dedoppler': {'show_colorbar': False}}``.
+            ax (Axes or tuple of Axes): Optional target Matplotlib axes.
+            figsize (tuple): Optional figure size; a new figure is made when this is given.
+            **kwargs: Additional kwargs forwarded to imshow_waterfall / imshow_dedopp
+                (e.g. ``xaxis``, ``cmap``, ``percentile``, ``log``, ``show_spectrum``).
+
+        Returns:
+            (fig, ax) by default (tuple of 2 or 3 axes for ``'dual'`` / ``'triple'``),
+            or ``hit_summary`` DataFrame if ``show_summary=True``.
+        """
+        if plot not in ('waterfall', 'dedoppler', 'ddsk', 'dual', 'triple'):
+            raise ValueError("plot arg not understood, choose waterfall, dedoppler, ddsk, dual, or triple.")
+
+        plot_config = plot_config or {}
+        hit, hit_label = self._resolve_hit(hit_idx)
+        beam_id = int(hit['beam_idx']) if ('beam_idx' in hit.index and pd.notna(hit['beam_idx'])) else 0
+        default_title = (
+            f"#{hit_label} | SNR={float(hit['snr']):.1f} | "
+            f"dr={float(hit['drift_rate']):.3f} Hz/s | f={float(hit['f_start']):.6f} MHz"
+        )
+
+        if plot == 'waterfall':
+            hit_darr = self.extract_hit(hit, padding, space='cpu')
+            hit_dedopp = hit_dedopp_sk = None
+        else:
+            stamp_kernel = 'ddsk' if plot in ('ddsk', 'triple') else 'dedoppler'
+            hit_darr, hit_dedopp, hit_dedopp_sk = self._dedoppler_stamp(
+                hit, padding, kernel=stamp_kernel, boxcar_size=boxcar_size,
+            )
+
+        nearby = self._nearby_hits(hit_darr, hit) if overlay_nearby else None
+
+        def _panel_kwargs(key, default_yaxis=None):
             merged = dict(kwargs)
             merged.update(plot_config.get(key, {}))
             merged.setdefault('beam_id', beam_id)
+            merged.setdefault('xaxis', 'frequency')
+            if default_yaxis is not None:
+                merged.setdefault('yaxis', default_yaxis)
             return merged
 
-        if plot == 'waterfall':
-            if ax is None and figsize is not None:
-                _, ax = plt.subplots(figsize=figsize)
-            fig, panel_ax = imshow_waterfall(hit_darr, ax=ax, **_panel_kwargs('waterfall'))
+        def _draw_overlays(target_ax):
+            if nearby is not None and len(nearby):
+                overlay_hits(nearby, ax=target_ax, c='cyan', marker='o', linestyle=':', alpha=0.55)
             if overlay_hit:
-                overlay_hits(hit, ax=panel_ax)
-            result_axes = panel_ax
+                overlay_hits(hit, ax=target_ax, show_extent=True)
 
-        elif plot == 'dedoppler':
-            if ax is None and figsize is not None:
-                _, ax = plt.subplots(figsize=figsize)
-            fig, panel_ax = imshow_dedopp(hit_dedopp, ax=ax, **_panel_kwargs('dedoppler'))
-            if overlay_hit:
-                overlay_hits(hit, ax=panel_ax)
-            result_axes = panel_ax
-
-        elif plot == 'ddsk':
-            if ax is None and figsize is not None:
-                _, ax = plt.subplots(figsize=figsize)
-            fig, panel_ax = imshow_dedopp(hit_dedopp_sk, ax=ax, **_panel_kwargs('ddsk'))
-            if overlay_hit:
-                overlay_hits(hit, ax=panel_ax)
-            result_axes = panel_ax
-
-        elif plot == 'dual':
+        made_fig = False
+        if plot in ('dual', 'triple'):
+            n_panels = 3 if plot == 'triple' else 2
             if ax is None:
-                fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize or (11, 4))
+                fig, axes_tuple = plt.subplots(1, n_panels, figsize=figsize or (5.4 * n_panels, 4.0))
+                axes_tuple = tuple(axes_tuple)
+                made_fig = True
             else:
-                ax1, ax2 = ax
-                fig = ax1.figure
-            imshow_waterfall(hit_darr, ax=ax1, **_panel_kwargs('waterfall'))
-            imshow_dedopp(hit_dedopp, ax=ax2, **_panel_kwargs('dedoppler'))
-            if overlay_hit:
-                overlay_hits(hit, ax=ax1)
-                overlay_hits(hit, ax=ax2)
+                if not (isinstance(ax, (tuple, list, np.ndarray)) and len(ax) == n_panels):
+                    raise ValueError(f"view_hit(plot='{plot}') needs ax= of length {n_panels}")
+                axes_tuple = tuple(ax)
+                fig = axes_tuple[0].figure
+
+            wf_kw = _panel_kwargs('waterfall', default_yaxis='time_elapsed')
+            wf_kw.setdefault('title', default_title)
+            imshow_waterfall(hit_darr, ax=axes_tuple[0], **wf_kw)
+
+            dd_kw = _panel_kwargs('dedoppler')
+            dd_kw.setdefault('title', 'Dedoppler S/N')
+            imshow_dedopp(hit_dedopp, ax=axes_tuple[1], **dd_kw)
+
+            if plot == 'triple':
+                sk_kw = _panel_kwargs('ddsk')
+                sk_kw.setdefault('title', 'Dedoppler SK')
+                imshow_dedopp(hit_dedopp_sk, ax=axes_tuple[2], **sk_kw)
+
+            for panel_ax in axes_tuple:
+                _draw_overlays(panel_ax)
+            result_axes = axes_tuple
+        else:
+            if ax is None and figsize is not None:
+                _, ax = plt.subplots(figsize=figsize)
+                made_fig = True
+            if plot == 'waterfall':
+                kw = _panel_kwargs('waterfall', default_yaxis='time_elapsed')
+                kw.setdefault('title', default_title)
+                fig, result_axes = imshow_waterfall(hit_darr, ax=ax, **kw)
+            elif plot == 'dedoppler':
+                kw = _panel_kwargs('dedoppler')
+                kw.setdefault('title', default_title)
+                fig, result_axes = imshow_dedopp(hit_dedopp, ax=ax, **kw)
+            else:
+                kw = _panel_kwargs('ddsk')
+                kw.setdefault('title', default_title)
+                fig, result_axes = imshow_dedopp(hit_dedopp_sk, ax=ax, **kw)
+            _draw_overlays(result_axes)
+
+        if made_fig:
             fig.tight_layout()
-            result_axes = (ax1, ax2)
 
         if show_summary:
             return self.hit_summary(hit)
@@ -455,19 +680,18 @@ class HitBrowser(object):
 
         Args:
             indices (iterable of int): Specific hit indices to plot (default: first max_hits).
-            ncols (int): Number of columns in the grid.
+            ncols (int): Number of hits per row.
             max_hits (int): Maximum hits to plot when indices is None.
             padding (int): Frequency channel padding around each hit.
-            plot (str): 'waterfall', 'dedoppler', or 'ddsk'.
+            plot (str): 'waterfall', 'dedoppler', 'ddsk', 'dual', or 'triple'.
             overlay_hit (bool): Overlay hit marker/trajectory on each panel.
             figsize (tuple): Figure size.
             **kwargs: Forwarded to view_hit().
 
         Returns:
-            (fig, axes): Matplotlib figure and axes array.
+            (fig, axes): Matplotlib figure and axes array (nrows, ncols), or
+            (nrows, panels * ncols) for multi-panel plots.
         """
-        if plot == 'dual':
-            raise ValueError("view_hits supports single-panel modes ('waterfall', 'dedoppler', 'ddsk')")
         if len(self.hit_table) == 0:
             raise ValueError("view_hits: hit_table is empty")
 
@@ -478,31 +702,47 @@ class HitBrowser(object):
         if len(idx_list) == 0:
             raise ValueError("view_hits: indices is empty")
 
+        panels = 3 if plot == 'triple' else (2 if plot == 'dual' else 1)
         ncols = max(1, min(ncols, len(idx_list)))
         nrows = int(np.ceil(len(idx_list) / ncols))
         if figsize is None:
-            figsize = (4.2 * ncols, 3.2 * nrows)
-        fig, axes = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False)
-        flat_axes = axes.ravel()
+            figsize = (4.2 * ncols * panels, 3.2 * nrows)
+        fig, axes = plt.subplots(nrows, ncols * panels, figsize=figsize, squeeze=False)
+        hit_axes = axes.reshape(nrows, ncols, panels).reshape(nrows * ncols, panels)
 
         for panel_i, hit_idx in enumerate(idx_list):
-            ax = flat_axes[panel_i]
-            hit = self._resolve_hit(hit_idx)
+            hit, label = self._resolve_hit(hit_idx)
+            target = tuple(hit_axes[panel_i]) if panels > 1 else hit_axes[panel_i, 0]
             self.view_hit(
                 hit, padding=padding, show_summary=False,
-                plot=plot, overlay_hit=overlay_hit, ax=ax, **kwargs,
+                plot=plot, overlay_hit=overlay_hit, ax=target, **kwargs,
             )
-            ax.set_title(
-                f"#{hit_idx} | SNR={float(hit['snr']):.1f} | "
+            hit_axes[panel_i, 0].set_title(
+                f"#{label} | SNR={float(hit['snr']):.1f} | "
                 f"dr={float(hit['drift_rate']):.3f} Hz/s",
                 fontsize=9,
             )
 
-        for unused_ax in flat_axes[len(idx_list):]:
-            unused_ax.set_visible(False)
+        for unused in hit_axes[len(idx_list):].ravel():
+            unused.set_visible(False)
 
         fig.tight_layout()
         return fig, axes
+
+    def plot_hits(self, **kwargs):
+        """Scatter plot of all hits (frequency vs drift rate, coloured by S/N).
+
+        See hyperseti.plotting.plot_hits for arguments. Returns (fig, ax).
+        """
+        fig, ax = plot_hits(self.hit_table, **kwargs)
+        ax.set_title(str(self.data_array.attrs.get('source', '')), loc='left', fontsize=10)
+        return fig, ax
+
+    def plot_summary(self, **kwargs):
+        """Plot a 2x2 diagnostic summary dashboard for ``hit_table``."""
+        source = str(self.data_array.attrs.get('source', ''))
+        kwargs.setdefault('title', f"Hit Summary: {source}" if source else "Hit Summary")
+        return plot_hit_summary(self.hit_table, **kwargs)
 
     def interact(self, padding: int = 128, plot: str = 'dual', **kwargs):
         """Launch an interactive ipywidgets hit browser in Jupyter notebooks."""
@@ -516,22 +756,38 @@ class HitBrowser(object):
             raise ValueError("Cannot start interactive browser on an empty hit table")
 
         idx_slider = widgets.IntSlider(value=0, min=0, max=len(self.hit_table) - 1, description='Hit:')
-        pad_slider = widgets.IntSlider(value=padding, min=16, max=1024, step=16, description='Padding:')
-        mode_dd = widgets.Dropdown(options=['dual', 'waterfall', 'dedoppler', 'ddsk'], value=plot, description='Plot:')
+        pad_slider = widgets.IntSlider(value=padding, min=16, max=max(1024, padding), step=16,
+                                       description='Padding:')
+        mode_dd = widgets.Dropdown(
+            options=['dual', 'triple', 'waterfall', 'dedoppler', 'ddsk'],
+            value=plot, description='Plot:',
+        )
+        xaxis_dd = widgets.Dropdown(
+            options=['frequency', 'channel', 'frequency_mhz'],
+            value=kwargs.pop('xaxis', 'frequency'), description='X-axis:',
+        )
         overlay_cb = widgets.Checkbox(value=True, description='Overlay')
+        nearby_cb = widgets.Checkbox(value=False, description='Nearby hits')
+        log_cb = widgets.Checkbox(value=kwargs.pop('log', False), description='Log10')
         prev_btn = widgets.Button(description='Prev')
         next_btn = widgets.Button(description='Next')
         out = widgets.Output()
+        state = {'fig': None}
 
         def _render(*_):
+            if state['fig'] is not None:
+                plt.close(state['fig'])
+                state['fig'] = None
             with out:
                 out.clear_output(wait=True)
-                summary = self.view_hit(
+                fig, _ = self.view_hit(
                     idx_slider.value, padding=pad_slider.value,
                     plot=mode_dd.value, overlay_hit=overlay_cb.value,
-                    show_summary=True, **kwargs,
+                    overlay_nearby=nearby_cb.value, xaxis=xaxis_dd.value,
+                    log=log_cb.value, show_summary=False, **kwargs,
                 )
-                display(summary)
+                state['fig'] = fig
+                display(self.hit_summary(idx_slider.value))
                 plt.show()
 
         def _on_prev(_):
@@ -544,9 +800,10 @@ class HitBrowser(object):
 
         prev_btn.on_click(_on_prev)
         next_btn.on_click(_on_next)
-        for w in (idx_slider, pad_slider, mode_dd, overlay_cb):
+        for w in (idx_slider, pad_slider, mode_dd, xaxis_dd, overlay_cb, nearby_cb, log_cb):
             w.observe(_render, names='value')
 
-        controls = widgets.HBox([prev_btn, next_btn, idx_slider, pad_slider, mode_dd, overlay_cb])
+        row1 = widgets.HBox([prev_btn, next_btn, idx_slider, pad_slider])
+        row2 = widgets.HBox([mode_dd, xaxis_dd, overlay_cb, nearby_cb, log_cb])
         _render()
-        return widgets.VBox([controls, out])
+        return widgets.VBox([row1, row2, out])

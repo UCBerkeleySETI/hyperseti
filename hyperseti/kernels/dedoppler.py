@@ -35,11 +35,14 @@ MAX_GRID_YZ = 65535
 _DEDOPP_SRC = r'''
 extern "C" __global__
 void {name}(const float* __restrict__ data,
+            const float* __restrict__ sk_offset,
+            const unsigned char* __restrict__ blank_mask,
             float* __restrict__ out_a,
             float* __restrict__ out_b,
             const int* __restrict__ shift,
             const int F, const int T, const int B, const int D,
-            const float n_acc)
+            const float n_acc, const int min_valid,
+            const int has_sk_offset, const int has_blank_mask)
 {{
     const int f = blockIdx.x * blockDim.x + threadIdx.x;   // frequency channel
     const int b = blockIdx.z;                              // beam
@@ -47,14 +50,18 @@ void {name}(const float* __restrict__ data,
 
     const long long t_stride = (long long)B * F;
     const float* __restrict__ d_beam = data + (long long)b * F;
+    const float* __restrict__ sk_b = has_sk_offset ? (sk_offset + (long long)b * F) : 0;
+    const bool valid0 = (!has_blank_mask || blank_mask[(long long)b * F + f] == 0);
     // At t = 0 every trial samples channel f, so load once and reuse across trials
-    const float v0 = d_beam[f];
+    const float v0 = valid0 ? d_beam[f] : 0.0f;
+    {init_sk_v0}
     const int d_stride = gridDim.y * 4;
 
     for (int d0 = blockIdx.y * 4; d0 < D; d0 += d_stride) {{
         const int n_rem = min(4, D - d0);
         int sgn[4], q_step[4], r_step[4], q[4], r[4], n_valid[4];
-        float S1[4], S2[4];
+        float S1[4];
+        {decl_sk}
 
         #pragma unroll
         for (int k = 0; k < 4; k++) {{
@@ -76,17 +83,19 @@ void {name}(const float* __restrict__ data,
                 r[k] = 0;
             }}
             S1[k] = v0;
-            S2[k] = v0 * v0;
-            n_valid[k] = 1;
+            {init_sk_k}
+            n_valid[k] = valid0 ? 1 : 0;
         }}
 
         for (int t = 1; t < T; t++) {{
             const float* __restrict__ d_t = d_beam + (long long)t * t_stride;
+            const unsigned char* __restrict__ bm_t =
+                has_blank_mask ? (blank_mask + (long long)t * t_stride + (long long)b * F) : 0;
             #pragma unroll
             for (int k = 0; k < 4; k++) {{
                 if (k < n_rem) {{
                     const int chan = f + sgn[k] * q[k];
-                    if (chan >= 0 && chan < F) {{
+                    if (chan >= 0 && chan < F && (!has_blank_mask || bm_t[chan] == 0)) {{
                         const float v = d_t[chan];
                         S1[k] += v;
                         {accum_s2}
@@ -110,39 +119,57 @@ void {name}(const float* __restrict__ data,
 }}
 '''
 
-# Sum along path, normalised by sqrt(T) so S/N matches the input
-_STORE_DD = 'out_a[o] = S1[k] * rsqrtf((float)T);'
-# Spectral kurtosis along path using actual n_valid samples, guarding S1 == 0 and n_valid <= 1
+# Sum along path, normalised by sqrt(n_valid) when n_valid >= min_valid
+_STORE_DD = 'out_a[o] = (n_valid[k] >= min_valid) ? (S1[k] * rsqrtf((float)n_valid[k])) : 0.0f;'
+# Spectral kurtosis along path using actual n_valid samples, guarding S1_sk == 0 and n_valid <= 1
 _STORE_SK = (
-    'if (n_valid[k] > 1 && S1[k] != 0.0f) {\n'
+    'if (n_valid[k] > 1 && S1_sk[k] != 0.0f) {\n'
     '                    const float fn = (float)n_valid[k];\n'
     '                    const float sk_scale = (n_acc * fn + 1.0f) / (fn - 1.0f);\n'
-    '                    out_a[o] = sk_scale * (fn * (S2[k] / (S1[k] * S1[k])) - 1.0f);\n'
+    '                    out_a[o] = sk_scale * (fn * (S2[k] / (S1_sk[k] * S1_sk[k])) - 1.0f);\n'
     '                } else {\n'
     '                    out_a[o] = nanf("");\n'
     '                }'
 )
 _STORE_DDSK = (
-    'out_a[o] = S1[k] * rsqrtf((float)T);\n'
-    '                if (n_valid[k] > 1 && S1[k] != 0.0f) {\n'
+    'out_a[o] = (n_valid[k] >= min_valid) ? (S1[k] * rsqrtf((float)n_valid[k])) : 0.0f;\n'
+    '                if (n_valid[k] > 1 && S1_sk[k] != 0.0f) {\n'
     '                    const float fn = (float)n_valid[k];\n'
     '                    const float sk_scale = (n_acc * fn + 1.0f) / (fn - 1.0f);\n'
-    '                    out_b[o] = sk_scale * (fn * (S2[k] / (S1[k] * S1[k])) - 1.0f);\n'
+    '                    out_b[o] = sk_scale * (fn * (S2[k] / (S1_sk[k] * S1_sk[k])) - 1.0f);\n'
     '                } else {\n'
     '                    out_b[o] = nanf("");\n'
     '                }'
 )
 
+_INIT_SK_V0 = 'const float v0s = valid0 ? (has_sk_offset ? (v0 + sk_b[f]) : v0) : 0.0f;'
+_DECL_SK = 'float S1_sk[4], S2[4];'
+_INIT_SK_K = 'S1_sk[k] = v0s; S2[k] = v0s * v0s;'
+_ACCUM_SK = (
+    'const float vs = has_sk_offset ? (v + sk_b[chan]) : v;\n'
+    '                        S1_sk[k] += vs;\n'
+    '                        S2[k] += vs * vs;'
+)
+
 dedoppler_kernel = cp.RawKernel(
-    _DEDOPP_SRC.format(name='dedopplerKernel', accum_s2='', store=_STORE_DD),
+    _DEDOPP_SRC.format(
+        name='dedopplerKernel', init_sk_v0='', decl_sk='', init_sk_k='',
+        accum_s2='', store=_STORE_DD,
+    ),
     'dedopplerKernel')
 
 dedoppler_kurtosis_kernel = cp.RawKernel(
-    _DEDOPP_SRC.format(name='dedopplerKurtosisKernel', accum_s2='S2[k] += v * v;', store=_STORE_SK),
+    _DEDOPP_SRC.format(
+        name='dedopplerKurtosisKernel', init_sk_v0=_INIT_SK_V0, decl_sk=_DECL_SK,
+        init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_SK,
+    ),
     'dedopplerKurtosisKernel')
 
 dedoppler_with_kurtosis_kernel = cp.RawKernel(
-    _DEDOPP_SRC.format(name='dedopplerWithKurtosisKernel', accum_s2='S2[k] += v * v;', store=_STORE_DDSK),
+    _DEDOPP_SRC.format(
+        name='dedopplerWithKurtosisKernel', init_sk_v0=_INIT_SK_V0, decl_sk=_DECL_SK,
+        init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_DDSK,
+    ),
     'dedopplerWithKurtosisKernel')
 
 _KERNELS = {'dedoppler': dedoppler_kernel,
@@ -197,19 +224,24 @@ class DedopplerMan(KernelManager):
             self.workspace['dedopp'] = cp.empty((N_dopp, N_beam, N_chan), dtype=cp.float32)
             if self.kernel == 'ddsk':
                 self.workspace['dedopp_sk'] = cp.empty((N_dopp, N_beam, N_chan), dtype=cp.float32)
+            self.workspace['_dummy_f32'] = cp.zeros(1, dtype=cp.float32)
+            self.workspace['_dummy_u8'] = cp.zeros(1, dtype=cp.uint8)
 
             F_grid = (N_chan + DEDOPP_BLOCK - 1) // DEDOPP_BLOCK
             D_grid = min((N_dopp + D_TILE - 1) // D_TILE, MAX_GRID_YZ) if N_dopp > 0 else 1
             self._grid = (int(F_grid), int(D_grid), int(N_beam))
             self._block = (DEDOPP_BLOCK,)
 
-    def execute(self, data_array: DataArray, dd_shifts_gpu: cp.ndarray, boxcar_size: int = 1):
+    def execute(self, data_array: DataArray, dd_shifts_gpu: cp.ndarray, boxcar_size: int = 1,
+                blank_mask=None, min_valid: int = None):
         """Execute kernel to compute dedoppler array.
 
         Args:
             data_array (DataArray): Input data, shape (N_time, N_beam, N_chan)
             dd_shifts_gpu (cp.ndarray): Total channel shift at t=T for each trial, int32, length N_dopp
             boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none)
+            blank_mask (cp.ndarray): Optional boolean mask (N_time, N_beam, N_chan) of blanked pixels
+            min_valid (int): Minimum valid samples along path before normalizing S/N
 
         Returns:
             cp.ndarray or tuple[cp.ndarray, cp.ndarray]: Workspace dedoppler buffer(s).
@@ -231,13 +263,39 @@ class DedopplerMan(KernelManager):
             raise RuntimeError(f"DedopplerMan: got {shifts.size} shifts, expected {self.N_dopp}")
 
         T = self.N_time
+        min_valid_eff = max(1, (T + 1) // 2) if min_valid is None else max(1, int(min_valid))
+
+        pp = data_array.attrs.get('preprocess', None)
+        sk_off_gpu = ws['_dummy_f32']
+        has_sk_offset = 0
         if self.kernel in ('kurtosis', 'ddsk'):
             df_hz = abs(float(data_array.frequency.step.to('Hz').value))
             dt_s = float(data_array.time.step.to('s').value)
-            N_acc = max(1, int(round(2.0 * dt_s * df_hz)))
+            N_acc = max(1, int(round(2.0 * dt_s * df_hz))) * max(1, int(boxcar_size))
+            if pp is not None and 'level' in pp and 'scale' in pp:
+                lvl = cp.asarray(pp['level'], dtype=cp.float32)
+                scl = cp.asarray(pp['scale'], dtype=cp.float32)
+                sk_off = cp.where(scl != 0, lvl / scl, cp.float32(0.0))
+                sk_off = cp.nan_to_num(sk_off, nan=0.0, posinf=0.0, neginf=0.0)
+                if boxcar_size > 1:
+                    sk_off = apply_boxcar(sk_off, boxcar_size=boxcar_size, axis=1, mode='gaussian')
+                sk_off_gpu = cp.ascontiguousarray(sk_off, dtype=cp.float32)
+                has_sk_offset = 1
             logger.debug(f'dedoppler {self.kernel}: rescaling SK by N_acc={N_acc}')
         else:
             N_acc = 1
+
+        if blank_mask is not None:
+            bm_gpu = cp.ascontiguousarray(cp.asarray(blank_mask, dtype=cp.uint8))
+            if bm_gpu.shape != (self.N_time, self.N_beam, self.N_chan):
+                raise RuntimeError(
+                    f"DedopplerMan: blank_mask shape {bm_gpu.shape} does not match "
+                    f"({self.N_time}, {self.N_beam}, {self.N_chan})"
+                )
+            has_blank_mask = 1
+        else:
+            bm_gpu = ws['_dummy_u8']
+            has_blank_mask = 0
 
         out_a = ws['dedopp']
         out_b = ws['dedopp_sk'] if self.kernel == 'ddsk' else ws['dedopp']
@@ -246,6 +304,8 @@ class DedopplerMan(KernelManager):
             self._block,
             (
                 d_gpu,
+                sk_off_gpu,
+                bm_gpu,
                 out_a,
                 out_b,
                 shifts,
@@ -254,6 +314,9 @@ class DedopplerMan(KernelManager):
                 np.int32(self.N_beam),
                 np.int32(self.N_dopp),
                 np.float32(N_acc),
+                np.int32(min_valid_eff),
+                np.int32(has_sk_offset),
+                np.int32(has_blank_mask),
             ),
         )
 

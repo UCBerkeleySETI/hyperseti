@@ -4,6 +4,33 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [Unreleased]
 
+### Plotting & Visualisation Overhaul
+- **Fixes** (`hyperseti/plotting.py`, `hyperseti/hit_browser.py`):
+  - Image pixels are now centred on their channel / frequency / drift-rate value. Before, every extent was off by half a pixel, so overlaid hits sat on pixel edges. Channel extents now start at `c0 - 0.5`.
+  - `overlay_hits()` no longer zooms the plot out to fit hits that lie outside it (`keep_limits=True`).
+  - `overlay_hits()` on a `driftidx` axis now maps each hit's drift rate onto that plot's own drift grid. Before, it used the pipeline's `driftrate_idx`, which is wrong for postage-stamp dedoppler plots.
+  - Waterfall drift paths now use the plotted observation's length, not the hit's `f_end`.
+  - `overlay_hits()` draws all drift paths as one artist, so overlays with thousands of hits stay fast.
+  - `overlay_hits()` now raises a clear error when the axis mode needs plot metadata it doesn't have. Before, it silently drew MHz values on a Hz axis.
+  - `plot_event()`: every panel uses one frequency reference (the event frequency), so `sharex` is correct across scans with different `fch1`.
+  - `plot_event()`: a scan whose band misses the event window shows a note instead of unrelated channels.
+  - `plot_event()`: the highest-S/N matched hit is overlaid in each scan, and file-backed cutouts are copied before the file is closed.
+  - `view_hit()`: the dedoppler is computed on a stamp widened by the maximum drift, then cropped back to the waterfall's channels. Dual panels now line up and have no edge artefacts.
+  - `view_hit()` calls `tight_layout()` only on figures it creates, and checks the `ax` tuple in dual mode.
+  - Bad `plot=` values now raise `ValueError` (was `RuntimeError`).
+  - Wrong axis and data combinations (e.g. `time_elapsed` on a dedoppler array) and out-of-range `beam_id` now raise clear errors.
+  - `imshow_*` arguments after `yaxis` are keyword-only. Before, stray positional `*args` reached `pcolormesh`.
+  - `transform=` replaces the undocumented `apply_transform` kwarg; `apply_transform=` still works.
+- **New features**:
+  - `PlotAxes`: one coordinate model, stored on each axes, that converts channels, frequencies, drift rates and times to plot coordinates.
+  - `fbin=` (int or `'auto'`) and `fbin_func=` (`'max'` by default) bin channels for full-band images without losing narrowband signals.
+  - `f_ref=` sets the reference frequency for `xaxis='frequency'`. Also new: `show_spectrum=True` (a time-integrated spectrum panel aligned above the image), `colorbar_label=` and `title=`.
+  - `plot_spectrum()`: 1D spectra (mean, max, sum or std over time or drift). `overlay_hits()` draws hits on it as vertical lines.
+  - `plot_hits()` / `HitBrowser.plot_hits()`: a hit-table overview scatter (frequency vs drift rate, coloured by S/N).
+  - `overlay_hits()` options: `color_by=` (colour by a hit-table column), `annotate=` (label hit indexes) and `show_extent=` (draw `extent_lower`/`extent_upper`, on by default in `view_hit`).
+  - `plot_event()` options: `share_clim=True` (one colour scale and colorbar across scans) and an event title.
+  - `HitBrowser.view_hits(plot='dual')`: two-panel contact sheets.
+
 ### CPU-Only Installation & Non-GPU Support
 - Made `cupy` optional in `pyproject.toml`, adding optional extras (`gpu`, `cuda12`, `cuda13`, `cuda11`, `capnp`) so users can install and import `hyperseti` on CPU-only machines (e.g., laptops, macOS, login nodes).
 - Decoupled top-level `cupy` imports via `hyperseti.gpu` (`HAS_CUPY`, `require_cupy`, `is_cupy_array`, `to_numpy`, `as_gpu`) with actionable `ImportError` guidance when GPU-only entry points (`find_et`, `GulpPipeline`, `hitsearch`, `findET`) are invoked without CuPy.

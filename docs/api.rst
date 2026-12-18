@@ -13,7 +13,7 @@ Running a search
    :members: find_et, GulpPipeline
 
 .. automodule:: hyperseti.cadence
-   :members: find_et_cadence, find_events, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, prefilter_candidates, midpoint_frequency_diff, find_frequency_combs, register_event_search, get_event_search, parse_cadence, check_cadence
+   :members: find_et_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, prefilter_candidates, midpoint_frequency_diff, find_frequency_combs, register_event_search, get_event_search, parse_cadence, check_cadence
 
 Loading data
 ------------
@@ -29,6 +29,10 @@ Loading data
 .. autofunction:: hyperseti.io.from_metadata
 
 .. autofunction:: hyperseti.io.load_config
+
+.. autofunction:: hyperseti.io.default_config
+
+.. autofunction:: hyperseti.io.resolve_config
 
 .. automodule:: hyperseti.data_array
    :members: DataArray, split_metadata
@@ -79,7 +83,10 @@ Working with results
    :members: screen_hits, load_rules, describe_flags, SCREEN_FLAGS
 
 .. automodule:: hyperseti.plotting
-   :members: imshow_waterfall, imshow_dedopp, overlay_hits, plot_event
+   :members: imshow_waterfall, imshow_dedopp, plot_spectrum, overlay_hits, plot_hits, plot_hit_summary, plot_screening_summary, plot_cadence_diagnostics, plot_waterfall_and_dedopp, plot_event
+
+.. automodule:: hyperseti.convert
+   :members: load_hit_table, convert
 
 Utilities
 ---------

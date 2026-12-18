@@ -1,6 +1,7 @@
 import os
 import numpy as np
-from astropy.coordinates import SkyCoord
+from astropy import units as u
+from astropy.coordinates import Angle, SkyCoord
 # Filterbank reading
 from hyperseti.thirdparty import sigproc
 from hyperseti.dimension_scale import TimeScale, DimensionScale
@@ -47,8 +48,11 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
     data   = np.memmap(filename=filename, dtype=NBITS_TO_DTYPE[nbits], mode=mode, offset=hdrlen, shape=shape)
 
     attrs = {'name': os.path.basename(filename),
-             'source': hdr['source_name'],
-             'sky_coord':  SkyCoord(hdr['src_raj'], hdr['src_dej'])}
+             'source': hdr.get('source_name', 'UNKNOWN'),
+             'sky_coord': SkyCoord(
+                 hdr.get('src_raj', Angle(0, unit=u.hour)),
+                 hdr.get('src_dej', Angle(0, unit=u.deg)),
+             )}
     # Optional header values used for coarse channel / telescope-specific processing
     for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
         if key in hdr:

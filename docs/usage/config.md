@@ -1,8 +1,17 @@
 # Pipeline config
 
-The main search function, `find_et`, accepts a Python dict as its primary configuration.
+The main search function, `find_et`, accepts a Python dict, a YAML file path, a preset name
+(`'standard'`, `'cadence'`, `'gbt'`, `'wideband'`), or `None` (using `'standard'`).
 
-The pipeline config dict has four required keys and two optional ones, each of which holds its own config dict:
+To start from a built-in configuration and tweak individual settings, call `hyperseti.default_config()`:
+
+```python
+import hyperseti
+
+config = hyperseti.default_config('wideband', max_dd=5.0, threshold=15.0)
+```
+
+An explicit pipeline config dict has four main sections and two optional ones, each of which holds its own config dict:
 
 * `preprocess`: For pre-processing tasks (normalizing and blanking data).
 * `dedoppler`: For options controlling dedoppler search.
@@ -21,13 +30,15 @@ self.dedopp, self.dedopp_sk = dedoppler(self.data_array, **self.config['dedopple
 Which passes to the `dedoppler.dedoppler()` method:
 
 ```python
-def dedoppler(data_array: DataArray, 
-              max_dd: u.Quantity, 
-              min_dd: u.Quantity=None, 
-              boxcar_size: int=1, 
-              kernel: str='dedoppler', 
-              apply_smearing_corr: bool=False, 
-              plan: str='stepped') -> DataArray:
+def dedoppler(data_array: DataArray,
+              max_dd: u.Quantity,
+              min_dd: u.Quantity = None,
+              boxcar_size: int = 1,
+              kernel: str = 'dedoppler',
+              apply_smearing_corr: bool = False,
+              plan: str = 'stepped',
+              mm=None,
+              mm_sc=None) -> DataArray:
 ```
 
 A full configuration looks like:
@@ -54,7 +65,7 @@ config = {
         'min_fdistance': None                   # Automatic calculation of min. channel spacing between hits
     },
     'pipeline': {
-        'n_boxcar': 10,                         # Number of boxcar trials to apply (10 stages, 2^10 channels)
+        'n_boxcar': 10,                         # Number of boxcar trials to apply (10 stages: 2^0 .. 2^9 = 512 channels)
                                                 # Boxcar is a moving average to compensate for smearing / broadband. 
                                                 # NOTE: Use EITHER boxcars OR smearing correction, not both.
         'merge_boxcar_trials': True,            # Merge hits at same frequency that are found in multiple boxcars
@@ -116,7 +127,7 @@ To search a cadence of ON and OFF scans for events, pass the same config to `fin
 
 ## YAML config
 
-Pipeline configuration can also be loaded from a YAML file using the `io.load_config()` method.
+Pipeline configuration can also be loaded from a YAML file using `hyperseti.load_config()` (or `hyperseti.io.load_config()`).
 
 ```yaml
 # example.yaml

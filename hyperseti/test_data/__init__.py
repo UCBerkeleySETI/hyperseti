@@ -1,4 +1,4 @@
-""" Test data for hyperseti unit tests
+"""Test data for hyperseti unit tests and tutorials.
 
 The test observation is a single coarse channel of Voyager 1, observed with the Green
 Bank Telescope in July 2020 (scan 0011 of an ON-OFF cadence; Breakthrough Listen
@@ -8,7 +8,7 @@ Voyager carrier near 8419.5427 MHz (channel 659989) and telemetry sidebands
 
 The file is downloaded once from bldata.berkeley.edu and cached in ~/.hyperseti/cache.
 To use a local copy instead, set HYPERSETI_TEST_DATA to a directory containing it.
-A sigproc .fil copy and a frequency-flipped .h5 copy are generated in the cache.
+A sigproc .fil copy and a frequency-flipped .h5 copy are generated lazily on demand.
 
 (The original test file, Voyager1.single_coarse.fine_res.h5 from 2016, was hosted on
 blpd0.ssl.berkeley.edu, which is no longer reachable.)
@@ -30,7 +30,17 @@ conf.remote_timeout = 60
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 VOYAGER_FILENAME = 'single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5'
-VOYAGER_URL = 'https://bldata.berkeley.edu/seti_benchmarking/voyager/' + VOYAGER_FILENAME
+VOYAGER_BASE_URL = 'https://bldata.berkeley.edu/seti_benchmarking/voyager/'
+VOYAGER_URL = VOYAGER_BASE_URL + VOYAGER_FILENAME
+
+VOYAGER_CADENCE_FILENAMES = (
+    'single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5',
+    'single_coarse_guppi_59046_80354_DIAG_VOYAGER-1_OFF_0012.rawspec.0000.h5',
+    'single_coarse_guppi_59046_80672_DIAG_VOYAGER-1_0013.rawspec.0000.h5',
+    'single_coarse_guppi_59046_80989_DIAG_VOYAGER-1_OFF_0014.rawspec.0000.h5',
+    'single_coarse_guppi_59046_81310_DIAG_VOYAGER-1_0015.rawspec.0000.h5',
+    'single_coarse_guppi_59046_81628_DIAG_VOYAGER-1_OFF_0016.rawspec.0000.h5',
+)
 
 # Known signal positions in the test file (absolute channel index, MHz)
 VOYAGER_CARRIER_IDX = 659989
@@ -39,18 +49,40 @@ VOYAGER_SIDEBAND_OFFSET = 8109
 CACHE_DIR = get_cache_dir('hyperseti')
 
 
-def _find_voyager_h5() -> str:
-    """ Local copy (HYPERSETI_TEST_DATA) if present, else download (cached) """
-    local_dir = os.environ.get('HYPERSETI_TEST_DATA', None)
-    if local_dir:
-        local = os.path.join(local_dir, VOYAGER_FILENAME)
+def _find_voyager_file(filename: str, data_dir: str = None, download: bool = True) -> str:
+    """Resolve a Voyager benchmark file from local dirs or astropy cache/download."""
+    candidates = []
+    if data_dir:
+        candidates.append(data_dir)
+    for env_var in ('HYPERSETI_VOYAGER_DIR', 'HYPERSETI_TEST_DATA'):
+        val = os.environ.get(env_var)
+        if val:
+            candidates.append(val)
+    # Check workspace-local seti_benchmarking/voyager relative to package root
+    repo_root = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+    candidates.append(os.path.join(repo_root, 'seti_benchmarking', 'voyager'))
+
+    for folder in candidates:
+        local = os.path.join(folder, filename)
         if os.path.exists(local):
             return local
-    return download_file(VOYAGER_URL, pkgname='hyperseti', cache=True, show_progress=True)
+    if not download:
+        raise FileNotFoundError(f"Could not find {filename} locally in {candidates}")
+    return download_file(VOYAGER_BASE_URL + filename, pkgname='hyperseti', cache=True, show_progress=True)
 
 
-def make_fil(h5_path: str) -> str: #pragma: no cover
-    """ Write a sigproc filterbank (.fil) copy of the test .h5 file into the cache """
+def _find_voyager_h5() -> str:
+    """Local copy (HYPERSETI_TEST_DATA) if present, else download (cached)."""
+    return _find_voyager_file(VOYAGER_FILENAME, download=True)
+
+
+def find_voyager_cadence(data_dir: str = None, download: bool = True) -> list[str]:
+    """Return file paths for all 6 scans of the Voyager 1 ABACAD GBT cadence."""
+    return [_find_voyager_file(fn, data_dir=data_dir, download=download) for fn in VOYAGER_CADENCE_FILENAMES]
+
+
+def make_fil(h5_path: str) -> str:  # pragma: no cover
+    """Write a sigproc filterbank (.fil) copy of the test .h5 file into the cache."""
     fil_path = os.path.join(CACHE_DIR, 'Voyager1_59046_80036.fil')
     if not os.path.exists(fil_path):
         print("Generating filterbank (.fil) version of Voyager data...")
@@ -71,8 +103,8 @@ def make_fil(h5_path: str) -> str: #pragma: no cover
     return fil_path
 
 
-def flip_data(h5_path: str) -> str: #pragma: no cover
-    """ Write a frequency-flipped copy of the test .h5 file into the cache
+def flip_data(h5_path: str) -> str:  # pragma: no cover
+    """Write a frequency-flipped copy of the test .h5 file into the cache.
 
     The flipped file is used to check logic works when frequency is inverted.
     """
@@ -97,23 +129,35 @@ def flip_data(h5_path: str) -> str: #pragma: no cover
 
 
 voyager_h5 = _find_voyager_h5()
-voyager_fil = make_fil(voyager_h5)
-voyager_h5_flipped = flip_data(voyager_h5)
 
 # Reference hit table and the config that produced it (see test_with_voyager.py)
-voyager_csv  = os.path.join(HERE, 'Voyager1_59046_80036.csv')
+voyager_csv = os.path.join(HERE, 'Voyager1_59046_80036.csv')
 voyager_yaml = os.path.join(HERE, 'Voyager1_59046_80036.yaml')
 
 
+def __getattr__(name: str):
+    """Lazily materialize .fil and frequency-flipped .h5 copies only when requested."""
+    if name == 'voyager_fil':
+        val = make_fil(voyager_h5)
+        globals()['voyager_fil'] = val
+        return val
+    if name == 'voyager_h5_flipped':
+        val = flip_data(voyager_h5)
+        globals()['voyager_h5_flipped'] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def tmp_file(filename: str) -> str:
-    """ Create a temporary file in ~/.hyperseti"""
+    """Create a temporary file in ~/.hyperseti."""
     if not os.path.exists(os.path.join(CACHE_DIR, 'tmp')):
         os.makedirs(os.path.join(CACHE_DIR, 'tmp'))
     tmp_filename = os.path.join(CACHE_DIR, 'tmp', filename)
     return tmp_filename
 
+
 def tmp_dir(dirname: str) -> str:
-    """ Create a temporary directory in ~/.hyperseti"""
+    """Create a temporary directory in ~/.hyperseti."""
     if not os.path.exists(os.path.join(CACHE_DIR, 'tmp', dirname)):
         os.makedirs(os.path.join(CACHE_DIR, 'tmp', dirname))
     return os.path.join(CACHE_DIR, 'tmp', dirname)

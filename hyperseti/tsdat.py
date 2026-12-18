@@ -103,7 +103,7 @@ def write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr):
     info_str += f"\t{snr:10.6f}"          # SNR
     info_str += f"\t{uncorr_freq:14.6f}"  # Uncorrected Frequency
     info_str += f"\t{corr_freq:14.6f}"    # Corrected Frequency
-    info_str += f"\t{channel_idx:n}"    # Channel Index
+    info_str += f"\t{channel_idx:d}"    # Channel Index
     info_str += f"\t{freq_start:14.6f}"   # turbo_seti find_doppler freq_start
     info_str += f"\t{freq_end:14.6f}"     # turbo_seti find_doppler freq_end
     info_str += "\t0.0\t0.000000\t0\t0\n"    # turbo_seti SEFD, SEFD_mid_freq,

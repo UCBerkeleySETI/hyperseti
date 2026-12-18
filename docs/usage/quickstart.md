@@ -12,7 +12,7 @@ Installing `hyperseti` on its own does not require or install `cupy`:
 pip install git+https://github.com/UCBerkeleySETI/hyperseti
 ```
 
-Add optional notebook widgets or Cap'n Proto `.hits` support if desired:
+Add optional Cap'n Proto `.hits` support if desired (and `jupyterlab` + `ipywidgets` for interactive notebook browsing):
 
 ```bash
 pip install "hyperseti[capnp] @ git+https://github.com/UCBerkeleySETI/hyperseti"
@@ -40,11 +40,11 @@ JupyterLab and `ipywidgets` are optional, but useful for interactive browsing (`
 
 All non-kernel workflows work on CPU-only systems:
 
-* **Data I/O & slicing**: `load_data`, `from_h5`, `from_fil`, `from_setigen`, `from_metadata`, `DataArray.sel()`
-* **Hit databases & browsing**: `HitDatabase` (`summary`, `query`, `to_dataframe`, `browse_obs`) and `HitBrowser` (`filter`, `query`, `extract_hit`, `view_hit` including `'dedoppler'`, `'ddsk'`, and `'dual'` views, `view_hits`, `interact`, `to_csv`, `to_dat`, `to_hits`)
-* **Plotting**: `imshow_waterfall`, `imshow_dedopp`, `overlay_hits`, `plot_event`
-* **RFI screening & cadence search**: `screen_hits`, `describe_flags`, `find_events`, `SeticoreEventSearch`, `HDBSCANEventSearch`
-* **Preprocessing & CLI conversion**: `normalize`, `moving_average_bandpass`, `apply_boxcar`, `blank_hit`, `blank_hits`, `hsconvert`
+* **Data I/O & slicing**: `load_data`, `from_h5`, `from_fil`, `from_setigen`, `from_metadata`, `DataArray.sel()`, `DataArray.sel_freq()`
+* **Hit databases & browsing**: `HitDatabase` (`summary`, `query`, `to_dataframe`, `browse_obs`) and `HitBrowser` (`summary`, `filter`, `query`, `screen`, `extract_hit`, `view_hit` including `'dedoppler'`, `'ddsk'`, `'dual'`, and `'triple'`, `view_hits`, `plot_hits`, `plot_summary`, `interact`, `to_csv`, `to_dat`, `to_hits`)
+* **Plotting**: `imshow_waterfall`, `imshow_dedopp`, `plot_spectrum`, `overlay_hits`, `plot_hits`, `plot_hit_summary`, `plot_screening_summary`, `plot_cadence_diagnostics`, `plot_waterfall_and_dedopp`, `plot_event`
+* **RFI screening & cadence search**: `screen_hits`, `describe_flags`, `find_events`, `SeticoreEventSearch`, `HDBSCANEventSearch`, `CadenceResult`
+* **Preprocessing & CLI conversion**: `normalize`, `apply_boxcar`, `blank_hit`, `blank_hits`, `default_config`, `resolve_config`, `hsconvert`
 
 ```python
 import hyperseti
@@ -52,15 +52,13 @@ import hyperseti
 # Inspect a hit database produced on a GPU node, filter hits, and plot stamps on a laptop
 with hyperseti.HitDatabase('survey.hitdb') as db:
     print(db.summary())
-    browser = db.browse_obs('voyager_0011', data_dir='./data')
-
-    filtered = browser.filter(min_snr=20, abs_min_drift=0.05)
-    filtered.view_hit(0, padding=128, plot='dual', overlay_hit=True)
-    filtered.close()
+    with db.browse_obs('voyager_0011', data_dir='./data') as browser:
+        filtered = browser.filter(min_snr=20, abs_min_drift=0.05)
+        fig, axes = filtered.view_hit(0, padding=128, plot='dual', overlay_hit=True)
 
 # Re-screen or run ON-OFF cadence search on saved hit tables
 screened = hyperseti.screen_hits(hit_table, 'gbt_seticore2', telescope='GBT')
-events = hyperseti.find_events(scans, method='hdbscan')
+events = hyperseti.find_events(scans, method='hdbscan', drift_tol=0.05, accel_tol=1e-4)
 hyperseti.plot_event(events, scans, event_id=0)
 ```
 
@@ -74,18 +72,34 @@ which is also the file the unit tests use
 Importing `hyperseti.test_data` downloads and caches it for you, and `hyperseti.test_data.voyager_h5`
 then holds its path.
 
+The simplest way to run a search is with a built-in preset (or one-line parameter overrides):
+
 ```python
-from hyperseti.pipeline import find_et
+import hyperseti
+from hyperseti.test_data import voyager_h5
 
-voyager_h5 = 'single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5'
+# Use the built-in 'wideband' preset (boxcar trials up to 512 channels, moving-average bandpass)
+with hyperseti.find_et(voyager_h5, 'wideband', max_dd=5.0, threshold=15.0) as hb:
+    print(hb.summary())
+    print(hb.hit_table[['f_start', 'drift_rate', 'snr', 'boxcar_size', 'ddsk']])
+    fig, axes = hb.view_hit(0, padding=128, plot='dual', overlay_hit=True)
+```
 
+You can inspect or customize any preset with `hyperseti.default_config(...)` or supply a full explicit config dictionary:
+
+```python
+config = hyperseti.default_config('standard', max_dd=10.0, threshold=20.0)
+print(config)
+```
+
+```python
 config = {
     'preprocess': {
+        'dc_spike': True,                       # Replace coarse-channel DC spike
         'sk_flag': True,                        # Apply spectral kurtosis flagging
         'normalize': True,                      # Normalize data
+        'bandpass': 'moving_average',           # Flatten PFB roll-off before normalizing
         'blank_edges': {'n_chan': 32},          # Blank edge channels
-        'blank_extrema': {'threshold': 10000},  # Blank ridiculously bright signals before search
-        'poly_fit': 5                           # Subtract a 5th-order polynomial bandpass
     },
     'dedoppler': {
         'kernel': 'ddsk',                       # Doppler + kurtosis doppler (ddsk)
@@ -106,17 +120,15 @@ config = {
     }
 }
 
-hit_browser = find_et(voyager_h5, config,
-                gulp_size=2**18,  # Channels per gulp: a divisor of the 2^20-channel coarse channel
-                filename_out='./test_voyager_hits.csv',
-                log_output=True,
-                log_config=True
-                )
-
-# find_et returns a hit browser object that makes it easy to plot hits
-print(hit_browser.hit_table)
-
-hit_browser.view_hit(0, padding=128, plot='dual')
+with hyperseti.find_et(
+    voyager_h5, config,
+    gulp_size=2**18,  # Channels per gulp: a divisor of the 2^20-channel coarse channel
+    filename_out='./test_voyager_hits.csv',
+    log_output=True,
+    log_config=True,
+) as hit_browser:
+    print(hit_browser.hit_table)
+    hit_browser.view_hit(0, padding=128, plot='dual')
 ```
 
 ## Loading files
@@ -135,36 +147,36 @@ d = from_h5('path/to/data.h5')
 ## Simulated data from setigen
 
 To test a search on simulated data, create a `Frame` with [setigen](https://github.com/bbrzycki/setigen), convert it
-with `from_setigen`, and run the stages yourself. This example runs the dedoppler step on GPU and plots the waterfall
-next to the dedoppler output:
+with `from_setigen`, normalize it, and run the dedoppler step on GPU:
 
 ```python
 import cupy as cp
 import matplotlib.pyplot as plt
+from astropy import units as u
 
 import setigen as stg
-from hyperseti.io import from_setigen
+import hyperseti
 from hyperseti.dedoppler import dedoppler
-from hyperseti.plotting import imshow_waterfall, imshow_dedopp
 
-# Create data using setigen
-frame = stg.Frame(...)
+# Create synthetic data with a drifting tone using setigen
+frame = stg.Frame(fchans=512 * u.pixel, tchans=16 * u.pixel, df=2.8 * u.Hz, dt=18.25 * u.s, fch1=1420 * u.MHz)
+frame.add_noise(x_mean=10, noise_type='chi2')
+frame.add_signal(
+    stg.constant_path(f_start=frame.get_frequency(256), drift_rate=0.5 * u.Hz / u.s),
+    stg.constant_t_profile(level=frame.get_intensity(snr=30)),
+    stg.gaussian_f_profile(width=5 * u.Hz),
+    stg.constant_bp_profile(level=1),
+)
 
-# Convert data into hyperseti DataArray
-d = from_setigen(frame)
-d.data = cp.asarray(d.data)     # Copy to GPU
+# Convert to DataArray, move to GPU, normalize, and dedoppler
+d = hyperseti.from_setigen(frame)
+d.data = cp.asarray(d.data)
+d = hyperseti.normalize(d)
+dedopp_array = dedoppler(d, boxcar_size=1, max_dd=2.0, plan='optimal')
 
-# Run dedoppler
-dedopp_array = dedoppler(d, boxcar_size=1, max_dd=8.0, plan='optimal')
-
-# Plot waterfall / dedoppler
-fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(8, 3))
-imshow_waterfall(d, ax=ax0)
-imshow_dedopp(dedopp_array, ax=ax1)
-fig.tight_layout()
+# Plot waterfall / dedoppler side-by-side
+fig, axes = hyperseti.plot_waterfall_and_dedopp(d, dedopp_array)
 ```
-
-![image](https://user-images.githubusercontent.com/713251/164058073-88ccf3b1-b4a1-4160-b650-fca37770f96d.png)
 
 ## Loading 'duck' arrays
 

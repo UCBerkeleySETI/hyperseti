@@ -11,6 +11,9 @@ pipeline:
   merge_boxcar_trials: true
   n_boxcar: 10
 preprocess:
+  # Flatten the bandpass before normalising. Without it the PFB roll-off in the outer
+  # gulps of the coarse channel is picked up by wide boxcars as hundreds of false hits.
+  bandpass: moving_average
   blank_edges:
     n_chan: 32
   normalize: true

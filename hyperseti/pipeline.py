@@ -7,13 +7,13 @@ import logbook
 import numpy as np
 import pandas as pd
 
-from .blanking import blank_edges, blank_extrema, blank_hits_gpu, remove_dc_spike
+from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
-from .dedoppler import calc_ndrift, dedoppler
+from .dedoppler import calc_delta_dd, calc_ndrift, dedoppler
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
-from .io import load_data
+from .io import load_data, resolve_config
 from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
 from .kurtosis import sk_flag
@@ -82,8 +82,8 @@ class GulpPipeline(object):
         n_boxcar = 1 if n_boxcar is None else n_boxcar
         if dd_conf.get('apply_smearing_corr', False) and n_boxcar > 1:
             logger.warning(
-                "GulpPipeline: combining dedoppler/apply_smearing_corr and pipeline/n_boxcar > 1 "
-                "may produce strange results. Or it may not. Not sure yet."
+                "GulpPipeline: combining apply_smearing_corr=True with n_boxcar > 1 applies "
+                "boxcar smoothing twice; set one or the other for calibrated S/N."
             )
 
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
@@ -99,7 +99,7 @@ class GulpPipeline(object):
         return self.data_array.data
 
     def preprocess(self):
-        """Apply preprocessing steps (DC spike, SK flag, normalize, block SK, blanking)."""
+        """Apply preprocessing steps (DC spike, SK/edge mask, normalize, blanking, block SK)."""
         pp_conf = self.config.get('preprocess', {})
 
         dc_conf = pp_conf.get('dc_spike', False)
@@ -108,18 +108,30 @@ class GulpPipeline(object):
             logger.info("GulpPipeline.preprocess: Removing DC spikes")
             self.data_array = remove_dc_spike(self.data_array, **dc_opts)
 
+        be_conf = pp_conf.get('blank_edges', 0)
+        be_kwargs = None
+        if be_conf:
+            be_kwargs = be_conf if isinstance(be_conf, dict) else {'n_chan': int(be_conf)}
+        bx_conf = pp_conf.get('blank_extrema', False)
+
         if pp_conf.get('normalize', False):
             poly_fit = pp_conf.get('poly_fit', 0)
-            if pp_conf.get('sk_flag', False):
+            sk_conf = pp_conf.get('sk_flag', False)
+            if sk_conf:
                 if self.data_array.data.shape[0] < 2:
                     mask = None
                     logger.warning("GulpPipeline.preprocess: Not enough timesteps in file to SK flag!")
                 else:
                     logger.info("GulpPipeline.preprocess: Applying sk_flag before normalization")
-                    sk_flag_opts = self.config.get('sk_flag', {})
+                    sk_flag_opts = sk_conf if isinstance(sk_conf, dict) else self.config.get('sk_flag', {})
                     mask = sk_flag(self.data_array, **sk_flag_opts)
             else:
                 mask = None
+
+            if be_kwargs is not None:
+                edge_mask = edge_channel_mask(self.data_array, **be_kwargs)
+                if bool(edge_mask.any()):
+                    mask = edge_mask if mask is None else (mask | edge_mask)
 
             logger.info("GulpPipeline.preprocess: Normalizing data")
             self.data_array = normalize(
@@ -130,6 +142,17 @@ class GulpPipeline(object):
                 noise=pp_conf.get('noise', 'std'),
             )
             self.mask = mask
+
+            if be_kwargs is not None:
+                logger.info("GulpPipeline.preprocess: Applying edge blanking")
+                self.data_array = blank_edges(self.data_array, **be_kwargs)
+
+            if bx_conf:
+                logger.info("GulpPipeline.preprocess: Blanking extremely bright signals")
+                if isinstance(bx_conf, dict):
+                    self.data_array = blank_extrema(self.data_array, **bx_conf)
+                else:
+                    self.data_array = blank_extrema(self.data_array, float(bx_conf))
 
             blk_conf = pp_conf.get('blk_sk', False)
             if blk_conf:
@@ -145,24 +168,18 @@ class GulpPipeline(object):
             proglog.info(f"\tPreprocess mean:       {pp_dict['mean']}")
             proglog.info(f"\tPreprocess STD:        {pp_dict['std']}")
             proglog.info(f"\tPreprocess flagged:    {pp_dict.get('flagged_fraction', 0) * 100:.2f}%")
-        elif pp_conf.get('blk_sk', False):
-            logger.warning("GulpPipeline.preprocess: blk_sk requires normalize=True; skipping")
-
-        be_conf = pp_conf.get('blank_edges', 0)
-        if be_conf:
-            logger.info("GulpPipeline.preprocess: Applying edge blanking")
-            if isinstance(be_conf, dict):
-                self.data_array = blank_edges(self.data_array, **be_conf)
-            else:
-                self.data_array = blank_edges(self.data_array, int(be_conf))
-
-        bx_conf = pp_conf.get('blank_extrema', False)
-        if bx_conf:
-            logger.info("GulpPipeline.preprocess: Blanking extremely bright signals")
-            if isinstance(bx_conf, dict):
-                self.data_array = blank_extrema(self.data_array, **bx_conf)
-            else:
-                self.data_array = blank_extrema(self.data_array, float(bx_conf))
+        else:
+            if pp_conf.get('blk_sk', False):
+                logger.warning("GulpPipeline.preprocess: blk_sk requires normalize=True; skipping")
+            if be_kwargs is not None:
+                logger.info("GulpPipeline.preprocess: Applying edge blanking")
+                self.data_array = blank_edges(self.data_array, **be_kwargs)
+            if bx_conf:
+                logger.info("GulpPipeline.preprocess: Blanking extremely bright signals")
+                if isinstance(bx_conf, dict):
+                    self.data_array = blank_extrema(self.data_array, **bx_conf)
+                else:
+                    self.data_array = blank_extrema(self.data_array, float(bx_conf))
 
     def dedoppler(self):
         """Apply dedoppler transform to gulp."""
@@ -175,6 +192,7 @@ class GulpPipeline(object):
                 self.data_array, **dd_conf,
                 mm=self.kernel_managers['dedoppler'],
                 mm_sc=self.kernel_managers['smear_corr'],
+                blank_mask=self._blank_mask,
             )
         else:
             logger.info("GulpPipeline.dedoppler: Running standard dedoppler kernel")
@@ -182,6 +200,7 @@ class GulpPipeline(object):
                 self.data_array, **dd_conf,
                 mm=self.kernel_managers['dedoppler'],
                 mm_sc=self.kernel_managers['smear_corr'],
+                blank_mask=self._blank_mask,
             )
             self.dedopp_sk = None
 
@@ -257,7 +276,8 @@ class GulpPipeline(object):
             )
             if merge:
                 logger.info("GulpPipeline.run: merging hits")
-                self.peaks = merge_hits(self.peaks)
+                _, delta_dd = calc_delta_dd(self.data_array)
+                self.peaks = merge_hits(self.peaks, use_physical_drift=True, delta_dd=delta_dd)
 
             if n_blank > 1:
                 if n_hits_blanking_iter > 0:
@@ -307,22 +327,58 @@ def create_kernel_managers() -> dict:
 
 @timeme
 def find_et(filename: str,
-            pipeline_config: dict,
+            pipeline_config: dict | str = None,
             filename_out: str = None,
             filetype_out: str = None,
-            gulp_size: int = 2**20,
+            gulp_size: int | str = 'auto',
             n_overlap: int = 0,
             sort_hits: bool = True,
             log_config: bool = False,
             log_output: bool = False,
             gpu_id: int = 0,
+            max_dd: float = None,
+            threshold: float = None,
+            plan: str = None,
+            n_boxcar: int = None,
+            screening=None,
+            verbose: bool = True,
             *args, **kwargs) -> HitBrowser:
     """Find ET across all frequency gulps in an input observation.
+
+    Args:
+        filename (str or DataArray): Input HDF5/filterbank file, DataArray, or setigen Frame.
+        pipeline_config (dict, str, or None): Config dictionary, YAML file path, preset name
+            (``'standard'``, ``'cadence'``, ``'gbt'``, ``'wideband'``), or ``None`` for
+            ``default_config('standard')``.
+        filename_out (str, optional): Output path (``.csv``, ``.dat``, ``.hits``, or ``.hitdb``).
+        filetype_out (str, optional): Override output format.
+        gulp_size (int or 'auto'): Fine channels per gulp. ``'auto'`` picks
+            ``min(nfpc // 4, 2**18)`` when coarse-channel info is known, else ``2**18``.
+        n_overlap (int): Channel overlap between consecutive gulps.
+        sort_hits (bool): Sort returned hits by descending S/N.
+        log_config (bool): Save resolved YAML config alongside ``filename_out``.
+        log_output (bool or str): Log output to file alongside ``filename_out`` or path.
+        gpu_id (int): CUDA device ID.
+        max_dd, threshold, plan, n_boxcar, screening: Optional convenience overrides
+            applied on top of ``pipeline_config``.
+        verbose (bool): Emit per-gulp progress logs (set ``False`` for quiet runs).
 
     Returns:
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
     """
     require_cupy("find_et")
+    pipeline_config = resolve_config(
+        pipeline_config,
+        max_dd=max_dd,
+        threshold=threshold,
+        plan=plan,
+        n_boxcar=n_boxcar,
+        screening=screening,
+    )
+    prev_prog_level = proglog.level
+    if not verbose:
+        proglog.level = logbook.WARNING
+
     logger_setup = None
     log_to_file = None
     logfile_out = None
@@ -353,6 +409,12 @@ def find_et(filename: str,
         logger.info(pipeline_config)
 
         ds = load_data(filename)
+        nfpc = get_nfpc(ds)
+        if gulp_size == 'auto' or gulp_size is None:
+            gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
+            logger.info(f"find_et: auto-selected gulp_size={gulp_size}")
+        else:
+            gulp_size = int(gulp_size)
 
         if gulp_size > ds.data.shape[2]:
             logger.warning(
@@ -362,7 +424,7 @@ def find_et(filename: str,
             gulp_size = ds.data.shape[2]
 
         out = []
-        check_gulp_size(get_nfpc(ds), gulp_size, ds.data.shape[2])
+        check_gulp_size(nfpc, gulp_size, ds.data.shape[2], n_overlap=n_overlap)
 
         attach_gpu_device(gpu_id)
         kernel_managers = create_kernel_managers()
@@ -371,7 +433,9 @@ def find_et(filename: str,
             n_gulps = 1
         else:
             stride = gulp_size - n_overlap
-            n_gulps = int(np.ceil(ds.data.shape[-1] / stride))
+            if stride <= 0:
+                raise ValueError(f"find_et: n_overlap ({n_overlap}) must be < gulp_size ({gulp_size})")
+            n_gulps = 1 + int(np.ceil((ds.data.shape[-1] - gulp_size) / stride))
 
         for d_arr in ds.iterate_through_data(
             dims={'frequency': gulp_size},
@@ -390,6 +454,7 @@ def find_et(filename: str,
 
                 if 'preprocess' in d_arr.attrs:
                     pp_attrs = d_arr.attrs['preprocess']
+                    hits['bandpass'] = pp_attrs.get('bandpass', 'poly')
                     ff_beams = pp_attrs.get('flagged_fraction_per_beam')
                     for beam_idx in range(d_arr.shape[1]):
                         hits[f'b{beam_idx}_gulp_mean'] = cp.asnumpy(pp_attrs['mean'][beam_idx])
@@ -414,7 +479,8 @@ def find_et(filename: str,
         else:
             dframe = pd.concat(out, ignore_index=True)
             if n_overlap > 0 and len(dframe) > 1:
-                dframe = merge_hits(dframe)
+                _, delta_dd = calc_delta_dd(ds)
+                dframe = merge_hits(dframe, use_physical_drift=True, delta_dd=delta_dd)
 
         if sort_hits:
             dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
@@ -440,7 +506,10 @@ def find_et(filename: str,
                         input_filename=filename, config=pipeline_config,
                     )
             elif filetype_out.lower() == 'dat':
-                write_dat(dframe, filename_out, ds, max_drift_rate=pipeline_config['dedoppler']['max_dd'])
+                write_dat(
+                    dframe, filename_out, ds,
+                    max_drift_rate=pipeline_config.get('dedoppler', {}).get('max_dd', None),
+                )
             elif filetype_out.lower() == 'hits':
                 write_hits_capnp(dframe, filename_out, ds)
             else:
@@ -454,6 +523,7 @@ def find_et(filename: str,
 
         return HitBrowser(ds, dframe, config=pipeline_config)
     finally:
+        proglog.level = prev_prog_level
         if logger_setup is not None:
             logger_setup.pop_application()
         if log_to_file is not None:

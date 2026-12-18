@@ -1,19 +1,16 @@
 # Investigating hits with HitBrowser
 
 `find_et` returns a `HitBrowser`, which pairs the hit table with the data the hits were found in, so you
-can filter, export, and plot any hit straight after a search—or later on a CPU-only machine. It holds two primary attributes:
+can summarize, filter, screen, export, and plot any hit straight after a search—or later on a CPU-only machine. It holds two primary attributes:
 
 * `hit_table`: a Pandas DataFrame of all hits, sorted by decreasing S/N (see [hit table columns](../pipeline/hitsearch.md#hit-table-columns)).
 * `data_array`: the `DataArray` of the input file (and optional `config`, if provided or loaded from a `HitDatabase`).
 
 ```python
-hit_browser = find_et(voyager_h5, config, gulp_size=2**18)
-display(hit_browser.hit_table)
-
-hit_browser.view_hit(0, padding=128, plot='dual', overlay_hit=True)
+with hyperseti.find_et(voyager_h5, 'wideband', max_dd=5.0, threshold=15.0) as hit_browser:
+    print(hit_browser.summary())
+    fig, axes = hit_browser.view_hit(0, padding=128, plot='dual', overlay_hit=True)
 ```
-
-![image](https://user-images.githubusercontent.com/713251/227728999-1bec6e2f-bfca-4ab7-ae59-d08010ad8a8d.png)
 
 To browse hits that you saved earlier to a [hit database](hit_db.md), call `HitDatabase.browse_obs(obs_id)`,
 which returns a `HitBrowser` for that observation. It reloads the data from the file path stored in the
@@ -21,57 +18,65 @@ database; if the file has moved to another directory or machine, pass `data_dir=
 yourself and pass `browse_obs(obs_id, data_array=...)`.
 
 `HitBrowser` supports context management (`with db.browse_obs(...) as hb:`) and `hb.close()` to release
-the underlying HDF5 file handle when you are finished.
+the underlying HDF5 file handle when you are finished. Derived browsers returned by `filter()`, `query()`,
+`sort_values()`, `screen()`, or slicing `hb[:5]` do not own the shared `data_array`, so calling `.close()`
+on a filtered view will not prematurely close the parent browser's file handle.
 
-## Filtering and sorting hits
+## Filtering, screening, and indexing hits
 
-`HitBrowser` exposes immutable helpers that return a new `HitBrowser` sharing the same `data_array`:
+`HitBrowser` exposes immutable helpers that return a new derived `HitBrowser` sharing the same `data_array`:
 
-* `filter(mask_or_fn=None, *, min_snr=None, max_snr=None, min_drift=None, max_drift=None, abs_min_drift=None, f_min=None, f_max=None, screen_pass=None, beam_idx=None)`: filter by common criteria or a custom mask/callable.
+* `filter(mask_or_fn=None, *, min_snr=None, max_snr=None, min_drift=None, max_drift=None, abs_min_drift=None, abs_max_drift=None, f_min=None, f_max=None, screen_pass=None, beam_idx=None, coarse_channel=None, max_hit_sk=None, max_ddsk=None, min_boxcar=None, max_boxcar=None)`: filter by common criteria or a custom mask/callable.
+* `screen(rules='gbt_seticore2', telescope=None, drop=False, reject_nan=True)`: apply telescope RFI rules in-chain.
 * `query(expr)`: filter with a Pandas query string (e.g. `hb.query("snr > 25 and abs(drift_rate) > 0.05")`).
 * `sort_values(by='snr', ascending=False)`: sort the hit table.
-* `head(n=5)` and `len(hb)`: quick inspection in notebooks.
+* `hb[0]` / `hb[:5]`: index a single hit row (`pd.Series`) or slice into a derived `HitBrowser`.
+* `summary()`, `head(n=5)`, `tail(n=5)`, and `len(hb)`: quick inspection in scripts and notebooks.
 
 ```python
 candidates = (
     hit_browser
+    .screen('gbt_seticore2')
     .filter(min_snr=20, abs_min_drift=0.05, screen_pass=True)
     .sort_values('snr', ascending=False)
 )
 ```
 
-## Plotting a hit
+## Plotting hits and summaries
 
-`view_hit(hit_idx, padding=128, show_summary=True, plot='waterfall', overlay_hit=False, plot_config={}, ax=None)`
+`view_hit(hit_idx, padding=128, show_summary=False, plot='waterfall', overlay_hit=True, overlay_nearby=False, boxcar_size='auto', plot_config=None, ax=None, figsize=None, **kwargs)`
 plots the hit in row `hit_idx` of the hit table (counting from 0, as `iloc` does; you can also pass a `pd.Series` row directly).
 The plot covers the hit's drift path and signal extent, plus `padding` channels either side, clamped safely at band edges.
-The `plot` argument chooses one of four views:
+The `plot` argument chooses one of five views:
 
-* `'waterfall'`: the frequency-time data.
+* `'waterfall'`: the frequency-time data (defaults to `xaxis='frequency'`, `yaxis='time_elapsed'`).
 * `'dedoppler'`: the dedoppler S/N around the hit.
 * `'ddsk'`: the dedoppler spectral kurtosis around the hit.
 * `'dual'`: the waterfall and dedoppler plots side by side.
+* `'triple'`: waterfall, dedoppler S/N, and dedoppler SK side by side.
 
-All four modes work both **with and without a GPU** (without CuPy, `'dedoppler'` and `'ddsk'` use a pure-NumPy stamp dedopplerer).
-Set `overlay_hit=True` to plot the hit's drift trajectory across the waterfall and a marker on the dedoppler peak.
-With `show_summary=True` (the default), `view_hit` displays/returns a one-row summary DataFrame (which you can get on its
-own from `hit_summary(hit_idx)`); with `show_summary=False`, it returns `(fig, ax)` (or `(fig, (ax0, ax1))` for `'dual'`).
+All five modes work both **with and without a GPU** (without CuPy, `'dedoppler'` and `'ddsk'` use a pure-NumPy stamp dedopplerer).
+With `boxcar_size='auto'` (the default), stamp dedoppler matches the hit's detected `boxcar_size` so wide modulated signals show their full peak.
+Set `overlay_nearby=True` to overlay other hits from the table falling inside the same stamp window.
+By default (`show_summary=False`), `view_hit` returns `(fig, ax)` (or `(fig, axes)` for `'dual'`/`'triple'`). Pass `show_summary=True` to return the one-row `hit_summary(hit_idx)` DataFrame instead.
 
-To pass options to the underlying `hyperseti.plotting` functions (such as `xaxis='frequency'`, `yaxis='time_elapsed'`,
-`percentile=(1, 99)`, `log=True`), pass a dict for each panel:
+To pass options to the underlying `hyperseti.plotting` functions (such as `xaxis='channel'`, `yaxis='timestep'`,
+`percentile=(1, 99)`, `log=True`), pass kwargs directly or a per-panel `plot_config` dict:
 
 ```python
 plot_config = {
     'waterfall': {'xaxis': 'frequency_mhz', 'yaxis': 'time_elapsed', 'percentile': (1, 99)},
     'dedoppler': {'xaxis': 'frequency_mhz', 'show_colorbar': False},
 }
-hit_browser.view_hit(0, plot='dual', overlay_hit=True, plot_config=plot_config)
+fig, (ax_wf, ax_dd) = hit_browser.view_hit(0, plot='dual', plot_config=plot_config)
 ```
 
-### Contact sheets and interactive browsing
+### Observation overview, contact sheets, and interactive browsing
 
-* `view_hits(indices=None, ncols=3, max_hits=9, padding=128, plot='waterfall', overlay_hit=True, **kwargs)`: plot a multi-panel grid of hits (`'waterfall'`, `'dedoppler'`, or `'ddsk'`).
-* `interact(padding=128, plot='dual', **kwargs)`: launch an `ipywidgets` slider/dropdown hit inspector inside Jupyter notebooks (requires `ipywidgets`).
+* `plot_hits(**kwargs)`: scatter plot of all hits (`f_start` vs `drift_rate`, colored by `snr`).
+* `plot_summary(**kwargs)`: 2x2 diagnostic dashboard (scatter, S/N histogram, drift-rate histogram, SK vs S/N).
+* `view_hits(indices=None, ncols=3, max_hits=9, padding=128, plot='waterfall', overlay_hit=True, figsize=None, **kwargs)`: plot a multi-panel grid of hits (`'waterfall'`, `'dedoppler'`, `'ddsk'`, `'dual'`, or `'triple'`).
+* `interact(padding=128, plot='dual', **kwargs)`: launch an `ipywidgets` hit inspector inside Jupyter notebooks (requires `ipywidgets`).
 
 ## Extracting hit data
 

@@ -31,6 +31,23 @@ def _robust_stats(x, noise: str) -> tuple:
     raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
 
 
+def _edge_linear_fit(y_seg, w_seg, xp):
+    """Weighted degree-1 local linear fit evaluated across `y_seg`."""
+    m = y_seg.shape[0]
+    u = xp.arange(m, dtype=xp.float64) - 0.5 * (m - 1)
+    sw = w_seg.sum()
+    if float(sw) < 2.0:
+        return None
+    u_mean = (w_seg * u).sum() / sw
+    y_mean = (w_seg * y_seg).sum() / sw
+    du = u - u_mean
+    denom = (w_seg * du * du).sum()
+    if float(denom) <= 1e-12:
+        return None
+    slope = (w_seg * du * (y_seg - y_mean)).sum() / denom
+    return y_mean + slope * (u - u_mean)
+
+
 def moving_average_bandpass(spec, window: int, mask=None,
                             n_iter: int = 3, clip_sigma: float = 5.0):
     """Robust moving-average bandpass estimate of a 1D spectrum."""
@@ -41,19 +58,38 @@ def moving_average_bandpass(spec, window: int, mask=None,
     else:
         w = (~xp.asarray(mask, dtype=bool)).astype(xp.float64)
     n = spec.shape[0]
-    smooth = lambda v, size: uf1d(v, size=int(min(size, n)), mode='nearest')
+    w_eff = int(min(max(window, 1), n)) if n > 0 else 0
+    if n == 0:
+        return spec
+    smooth = lambda v, size: uf1d(v, size=int(min(max(size, 1), n)), mode='constant', cval=0.0)
+    half_left = w_eff // 2
+    half_right = w_eff - 1 - half_left
 
     def masked_mean(w_cur):
         spec_w = spec * w_cur
-        num, den = smooth(spec_w, window), smooth(w_cur, window)
+        num, den = smooth(spec_w, w_eff), smooth(w_cur, w_eff)
         need_wide = den <= 0.1
         if not bool(need_wide.any()):
-            return num / den
-        # Where < 10% of a window is unmasked, fall back to an 8x wider window, then global mean
-        num_w, den_w = smooth(spec_w, 8 * window), smooth(w_cur, 8 * window)
-        glob = spec_w.sum() / xp.maximum(w_cur.sum(), 1)
-        wide = xp.where(den_w > 1e-3, num_w / xp.maximum(den_w, 1e-3), glob)
-        return xp.where(need_wide, wide, num / xp.maximum(den, 0.1))
+            out = num / den
+        else:
+            # Where < 10% of a window is unmasked, fall back to an 8x wider window, then global mean
+            num_w, den_w = smooth(spec_w, 8 * w_eff), smooth(w_cur, 8 * w_eff)
+            glob = spec_w.sum() / xp.maximum(w_cur.sum(), 1)
+            wide = xp.where(den_w > 1e-3, num_w / xp.maximum(den_w, 1e-3), glob)
+            out = xp.where(need_wide, wide, num / xp.maximum(den, 0.1))
+
+        # Track sloped PFB roll-off edges without boundary-clamping bias
+        if half_left > 0 and n >= 2:
+            m_left = int(min(max(w_eff, 4), n))
+            fit_l = _edge_linear_fit(spec[:m_left], w_cur[:m_left], xp)
+            if fit_l is not None:
+                out[:half_left] = fit_l[:half_left]
+        if half_right > 0 and n >= 2:
+            m_right = int(min(max(w_eff, 4), n))
+            fit_r = _edge_linear_fit(spec[n - m_right:], w_cur[n - m_right:], xp)
+            if fit_r is not None:
+                out[n - half_right:] = fit_r[m_right - half_right:]
+        return out
 
     for ii in range(n_iter + 1):
         bp = masked_mean(w)
@@ -84,7 +120,10 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
     t0 = time.time()
 
     xp, _ = _array_backend(data_array.data)
-    xp.nan_to_num(data_array.data, copy=False)
+    finite_mask = xp.isfinite(data_array.data)
+    nonfinite_2d = ~xp.all(finite_mask, axis=0)
+    if bool(xp.any(nonfinite_2d)):
+        data_array.data[~finite_mask] = 0.0
 
     n_int, n_ifs, n_chan = data_array.data.shape
 
@@ -102,6 +141,9 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
             mask_2d = mask_arr
         else:
             raise ValueError(f"normalize: mask must be 1D or 2D, got ndim={mask_arr.ndim}")
+
+    if bool(xp.any(nonfinite_2d)):
+        mask_2d = mask_2d | nonfinite_2d
 
     flag_fraction = float(mask_2d.mean())
     logger.debug(f"Flagged fraction: {flag_fraction:2.4f}")
@@ -134,22 +176,31 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
             window = bandpass_window or int(np.ceil(bandpass_n_points / n_int))
             window = int(min(max(window, 3), n_chan))
             bp = moving_average_bandpass(spec, window, mask=mask_b)
-            bp = xp.where(bp > 0, bp, xp.nan)
-            if bool(xp.isnan(bp).all()):
+            good_bp = xp.isfinite(bp) & (bp > 0)
+            if not bool(good_bp.any()):
                 logger.critical("normalize: bandpass estimate is non-positive everywhere; using unity")
                 bp = xp.ones_like(bp)
-            bp = xp.nan_to_num(bp, nan=float(xp.nanmedian(bp)))
+                good_bp = xp.ones_like(bp, dtype=bool)
+            safe_bp = xp.where(good_bp, bp, 1.0).astype(xp.float32)
+            mask_eff = mask_b | (~good_bp)
+            if bool(xp.all(mask_eff)):
+                mask_eff = mask_b
 
-            rel = d / bp.astype(xp.float32) - 1.0
-            centre, spread = _robust_stats(xp.compress(~mask_b, rel, axis=1), noise)
-            if float(spread) == 0:
+            rel = xp.where(good_bp[None, :], d / safe_bp[None, :] - 1.0, xp.float32(0.0))
+            centre, spread = _robust_stats(xp.compress(~mask_eff, rel, axis=1), noise)
+            if float(spread) == 0 or not np.isfinite(float(spread)):
                 logger.critical("normalize: zero noise estimate, leaving data unscaled")
                 spread = xp.asarray(1.0)
-            level[ii] = bp * (1.0 + centre)
-            scale[ii] = bp * spread
-            d_mean_ifs[ii] = xp.mean(bp)
-            d_std_ifs[ii] = xp.mean(bp) * spread
-            data_array.data[:, ii] = (rel - centre) / spread
+            med_bp = xp.median(bp[good_bp])
+            bp_out = xp.where(good_bp, bp, med_bp)
+            level[ii] = bp_out * (1.0 + centre)
+            scale[ii] = bp_out * spread
+            d_mean_ifs[ii] = xp.mean(bp_out)
+            d_std_ifs[ii] = xp.mean(bp_out) * spread
+            norm_b = (rel - centre) / spread
+            if not bool(good_bp.all()):
+                norm_b = xp.where(good_bp[None, :], norm_b, xp.float32(0.0))
+            data_array.data[:, ii] = norm_b
         else:
             fit = 0.0
             if use_poly:

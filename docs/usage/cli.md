@@ -6,11 +6,17 @@ For anything beyond a single file, such as a cadence or a survey, use the Python
 
 ## findET
 
-`findET` runs [`find_et`](quickstart.md) on one input file, with a pipeline config read from a
-[YAML file](config.md#yaml-config):
+`findET` runs [`find_et`](quickstart.md) on one input file, using a built-in preset (`standard`, `cadence`, `gbt`, `wideband`) or a [YAML config file](config.md#yaml-config):
 
 ```bash
-findET single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 -c config.yaml -z 18 -o voyager_hits.csv
+# Run with built-in defaults (no YAML file needed)
+findET single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5
+
+# Override preset, drift rate, S/N threshold, and output format
+findET obs.h5 --preset wideband --max-dd 5.0 --threshold 15 -o voyager_hits.hitdb
+
+# Or pass a custom YAML file
+findET obs.h5 -c config.yaml -z 18 -o voyager_hits.csv
 ```
 
 The options are:
@@ -18,16 +24,23 @@ The options are:
 | Option | Default | Description |
 |---|---|---|
 | `input_path` | - | Input file (HDF5 or sigproc filterbank). |
-| `--config`, `-c` | - | YAML pipeline config file. Required: `findET` has no built-in config. |
-| `--gulp_exponent`, `-z` | `18` | Gulp size as a power of two: `-z 18` processes 2^18 = 262 144 channels at a time. |
-| `--output_csv_path`, `-o` | `./hits.csv` | Output file. Despite the name, the extension sets the [format](outputs.md): `.csv`, `.dat`, `.hits`, or `.hitdb`/`.h5`. |
+| `--config`, `-c` | `None` | Optional YAML pipeline config file (or preset name). |
+| `--preset` | `standard` | Built-in preset (`standard`, `cadence`, `gbt`, `wideband`) used when `-c` is omitted. |
+| `--max-dd` | preset value | Override maximum drift rate (Hz/s). |
+| `--threshold`, `--snr` | preset value | Override S/N detection threshold. |
+| `--plan` | preset value | Override dedoppler plan (`stepped` or `optimal`). |
+| `--n-boxcar` | preset value | Override number of boxcar width trials (`2^0 .. 2^(n-1)`). |
+| `--screening` | `None` | Apply a screening rule set (e.g. `gbt_seticore2` or YAML path). |
+| `--gulp_exponent`, `-z` | `auto` | Gulp size as a power of two (e.g. `-z 18` -> 2^18 = 262 144 channels). |
+| `--output`, `-o`, `--output_csv_path` | `./hits.csv` | Output file. The extension sets the [format](outputs.md): `.csv`, `.dat`, `.hits`, or `.hitdb`/`.h5`. |
 | `--gpu_id`, `-g` | `0` | GPU device to use. |
 | `--group_level`, `-l` | `info` | Log level for all loggers: `debug`, `info` or `warning`. |
 | `--debug_list`, `-d` | - | Names of loggers to set to `debug`, e.g. `hyperseti.hits hyperseti.normalize`. Put this option last, because it takes a list. |
-| `--logfile`, `-L` | `hits.log` | Turns on logging to the specified log file path. |
+| `--logfile`, `-L` | `None` | Optional log file path to write to. |
+| `--quiet`, `-q` | off | Suppress progress output and final hit table printout. |
 | `--version`, `-v` | - | Print the hyperseti version and exit. |
 
-`findET` prints the hit table when it finishes.
+Unless `--quiet` is passed, `findET` prints the hit table when it finishes.
 
 ## hsconvert
 
