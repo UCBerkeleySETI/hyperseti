@@ -11,6 +11,8 @@ arrays that normalize() stores in data_array.attrs['preprocess'], so that
 Spectral kurtosis is scale invariant, so raw / scale = normalized + level / scale
 is used in place of the raw data.
 """
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 
@@ -27,6 +29,14 @@ def n_accumulations(data_array: DataArray) -> int:
 
     Same convention as kurtosis.sk_flag and the DDSK kernel (and seticore2's
     n_dof = 2 * n_sti). For Gaussian noise, SK computed with this N_acc is ~1.
+
+    Args:
+        data_array (DataArray): data with a frequency dimension. tsamp is the time step
+            (s) if there is a ``time`` dimension, else ``attrs['integration_time'] /
+            attrs['n_integration']``; foff is the frequency step (Hz).
+
+    Returns:
+        int: N_acc, at least 1.
     """
     if 'time' in data_array.dims:
         tsamp = float(data_array.time.step.to('s').value)
@@ -36,7 +46,7 @@ def n_accumulations(data_array: DataArray) -> int:
     return max(1, int(round(2.0 * tsamp * df)))
 
 
-def _clipped_mean_std(x, n_pass: int = 3, n_sigma: float = 3.0):
+def _clipped_mean_std(x: cp.ndarray, n_pass: int = 3, n_sigma: float = 3.0) -> tuple[cp.ndarray, cp.ndarray]:
     """Mean / std along last axis with one-sided (upper) sigma clipping, as seticore2."""
     keep = cp.ones(x.shape, dtype=bool)
     for _ in range(n_pass):
@@ -52,7 +62,28 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
              z_det: float = 5.0) -> dict:
     """Block spectral kurtosis and broadband RFI detection per subband (seticore2 style).
 
-    Must be called after normalize().
+    Must be called after normalize(). For each beam, the time-averaged spectrum is
+    converted back to raw / level units and split into subbands of ``n_chan_subband``
+    channels (the last subband overlaps the previous one if n_chan is not a multiple).
+    A subband is flagged as broadband when its clipped std / mean exceeds
+    ``1.02 * std_nominal * (1 + z_det / sqrt(nf))``, where nf is the subband width and
+    std_nominal is ``1 / sqrt(N_acc * n_time)``.
+
+    Args:
+        data_array (DataArray): normalized data (time, beam, frequency), with
+            ``attrs['preprocess']['level']`` and ``['scale']`` from normalize().
+        n_chan_subband (int): Channels per subband (capped at the number of channels).
+        n_dilate (int): Subbands either side of each detection also flagged (0 for none).
+        z_det (float): Detection threshold, in sigma of the std / mean estimate.
+
+    Returns:
+        dict: ``'blk_sk'`` (np.ndarray, (n_beam, n_subband), block SK with upper sigma
+        clipping), ``'blk_sk_noclip'`` (same, without clipping), ``'bb_flag'``
+        (np.ndarray of bool, (n_beam, n_subband), broadband detections) and
+        ``'n_chan_subband'`` (int, subband width actually used).
+
+    Raises:
+        RuntimeError: If there is no complete subband.
     """
     cupy = require_cupy("block_sk")
     pp = data_array.attrs['preprocess']
@@ -99,8 +130,9 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
     return {'blk_sk': blk_sk, 'blk_sk_noclip': blk_sk_nc, 'bb_flag': bb_flag, 'n_chan_subband': nf}
 
 
-def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
-                 blk: dict = None, blank_mask=None, batch_size: int = 16384) -> pd.DataFrame:
+def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | np.ndarray | None = None,
+                 blk: dict | None = None, blank_mask: cp.ndarray | None = None,
+                 batch_size: int = 16384) -> pd.DataFrame:
     """Compute per-hit RFI features along each hit's drift path.
 
     Args:
@@ -111,6 +143,13 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
         blank_mask (cp.ndarray): Optional boolean mask (time, beam, freq) of previously
                                  blanked samples to exclude from hit_sk calculation.
         batch_size (int): Maximum number of hits evaluated per GPU batch.
+
+    Returns:
+        pd.DataFrame: ``hits``, modified in place, with columns ``hit_sk`` (SK along the
+        drift path), ``flag_frac`` (fraction of on-band path samples flagged in mask; 0
+        without a mask), ``power`` (raw power estimate, only if normalize() stored
+        ``scale``) and, if blk is given, ``blk_sk`` and ``in_bb_segment``. An empty or
+        None ``hits`` is returned unchanged.
     """
     if hits is None or len(hits) == 0:
         return hits

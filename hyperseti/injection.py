@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import itertools
 from copy import deepcopy
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 import pandas as pd
@@ -51,6 +51,10 @@ from .gpu import cp, is_cupy_array
 from .log import get_logger
 
 logger = get_logger('hyperseti.injection')
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 # Gaussian FWHM / sigma
 _FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
@@ -74,8 +78,9 @@ def make_background(n_chan: int = 2**16, n_time: int = GBT_HSR_DEFAULTS['n_time'
                     fch1: u.Quantity = GBT_HSR_DEFAULTS['fch1'],
                     foff: u.Quantity = GBT_HSR_DEFAULTS['foff'],
                     tsamp: u.Quantity = GBT_HSR_DEFAULTS['tsamp'],
-                    noise: str = 'chi2', mean: float = 1.0, std: float = 0.1, dof: int = None,
-                    n_pol: int = 2, t_start_mjd: float = 60000.0, seed=None,
+                    noise: str = 'chi2', mean: float = 1.0, std: float = 0.1, dof: int | None = None,
+                    n_pol: int = 2, t_start_mjd: float = 60000.0,
+                    seed: int | np.random.Generator | None = None,
                     space: str = 'cpu') -> DataArray:
     """Build a pure-noise (time, beam_id, frequency) DataArray.
 
@@ -89,7 +94,7 @@ def make_background(n_chan: int = 2**16, n_time: int = GBT_HSR_DEFAULTS['n_time'
         fch1 (Quantity): Frequency of channel 0.
         foff (Quantity): Channel width (negative for descending frequency, as at GBT).
         tsamp (Quantity): Integration time per timestep.
-        noise (str): 'chi2' or 'gaussian'.
+        noise (str): 'chi2' or 'gaussian' (or its alias 'normal').
             'chi2': ``mean * X / dof`` with X ~ chi-squared(dof). The pixel standard
             deviation is ``mean * sqrt(2 / dof)``. If dof is None it is the number of
             real degrees of freedom of a power spectrum summed over n_pol
@@ -100,11 +105,15 @@ def make_background(n_chan: int = 2**16, n_time: int = GBT_HSR_DEFAULTS['n_time'
         dof (int): Chi-squared degrees of freedom ('chi2' only).
         n_pol (int): Polarisations summed, used for the default dof.
         t_start_mjd (float): Start time (MJD).
-        seed: Seed or numpy Generator.
+        seed (int or np.random.Generator): Seed or numpy Generator. None: unseeded.
         space (str): 'cpu' (NumPy) or 'gpu' (CuPy).
 
     Returns:
-        DataArray with float32 data and units 'counts'.
+        DataArray: float32 data with units 'counts'.
+
+    Raises:
+        ValueError: If ``noise`` is not a known noise model.
+        ImportError: If ``space='gpu'`` and CuPy is not available.
     """
     rng = np.random.default_rng(seed)
     foff_hz = float(u.Quantity(foff, u.Hz).value)
@@ -236,7 +245,7 @@ def _profile_weights(x: np.ndarray, k: np.ndarray, width_chans: float, profile: 
     raise ValueError(f"Unknown profile '{profile}': use 'box' or 'gaussian'")
 
 
-def _normalise_signals(signals, data_array: DataArray) -> pd.DataFrame:
+def _normalise_signals(signals: dict | list[dict] | pd.DataFrame, data_array: DataArray) -> pd.DataFrame:
     """Turn the user's signal specification into a DataFrame with channel units filled in."""
     if isinstance(signals, dict):
         signals = [signals]
@@ -249,6 +258,7 @@ def _normalise_signals(signals, data_array: DataArray) -> pd.DataFrame:
     foff_hz = float(data_array.frequency.step.to('Hz').value)
 
     def _as_float(col, unit):
+        """Column values as float64 in unit (Quantities converted, plain numbers taken as is)."""
         return np.array([float(u.Quantity(v, unit).value) if isinstance(v, u.Quantity) else float(v)
                          for v in col], dtype='float64')
 
@@ -280,8 +290,10 @@ def _normalise_signals(signals, data_array: DataArray) -> pd.DataFrame:
     return sig
 
 
-def inject_signals(data_array: DataArray, signals, noise_std=None, smear: bool = True,
-                   inplace: bool = False, return_table: bool = False):
+def inject_signals(data_array: DataArray, signals: dict | list[dict] | pd.DataFrame,
+                   noise_std: float | np.ndarray | None = None, smear: bool = True,
+                   inplace: bool = False,
+                   return_table: bool = False) -> DataArray | tuple[DataArray, pd.DataFrame]:
     """Add linearly drifting narrowband signals to a (time, beam_id, frequency) DataArray.
 
     Each signal is a dict (or a DataFrame row) with:
@@ -317,11 +329,16 @@ def inject_signals(data_array: DataArray, signals, noise_std=None, smear: bool =
         return_table (bool): Also return a DataFrame describing what was injected.
 
     Returns:
-        DataArray, or (DataArray, DataFrame) if return_table. The table has one row per
-        signal: f_start (MHz), channel, drift_rate (Hz/s), snr, width (Hz), width_chans,
+        DataArray or (DataArray, pd.DataFrame): the data, plus the table if return_table.
+        The table has one row per signal: f_start (MHz), channel, drift_rate (Hz/s), snr, width (Hz), width_chans,
         profile, beam, shift (channels between first and last timestep), f_end (MHz at
         the last timestep), noise_std, amp_per_step (total power added per timestep) and
         peak_amp (largest per-pixel amplitude), in data units.
+
+    Raises:
+        ValueError: If data_array does not have dims (time, beam_id, frequency), a
+            signal's beam is out of range, a signal lacks 'snr' or both 'f_start' and
+            'channel', or a profile is unknown.
     """
     if data_array.dims != ('time', 'beam_id', 'frequency'):
         raise ValueError(f"inject_signals: expected dims (time, beam_id, frequency), got {data_array.dims}")
@@ -394,7 +411,7 @@ _DEFAULT_MATCH_TOL = {'freq_chans': 2.0, 'drift_steps': 2.0, 'drift_frac': 0.1}
 
 
 def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_len_s: float,
-               delta_dd: float, match_tol: dict = None) -> tuple[pd.DataFrame, np.ndarray]:
+               delta_dd: float, match_tol: dict | None = None) -> tuple[pd.DataFrame, np.ndarray]:
     """Match hits to injected signals.
 
     An injection and a hit in the same beam match when
@@ -451,6 +468,7 @@ def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_
     take = rec_idx[rec]
 
     def _col(name, dtype='float64', fill=np.nan):
+        """Hit column name for each recovered injection; fill for the others."""
         arr = np.full(n_inj, fill, dtype=dtype)
         if name in hits and rec.any():
             arr[rec] = hits[name].to_numpy()[take]
@@ -468,7 +486,7 @@ def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_
     return inj, hit_used
 
 
-def _full_config(config: dict) -> dict:
+def _full_config(config: dict | None) -> dict:
     """Config with pipeline defaults filled in, if this hyperseti has merge_config()."""
     try:
         from .config import merge_config
@@ -485,7 +503,7 @@ def _blank_edge_chans(config: dict) -> int:
     return int(be or 0)
 
 
-def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int = None) -> np.ndarray:
+def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int | None = None) -> np.ndarray:
     """Centres of signal slots, each ``spacing`` channels wide.
 
     Slots are packed from ``edge`` channels inside each gulp (gulp stride = gulp size,
@@ -514,12 +532,15 @@ def _grid(values) -> list:
 
 
 def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_rate: Sequence = (0.0,),
-                       width: Sequence = (0.0,), n_per_cell: int = 10, background=None, seed=None,
-                       gulp_size: int = None, match_tol: dict = None, profile: str = 'box',
+                       width: Sequence = (0.0,), n_per_cell: int = 10,
+                       background: DataArray | list[DataArray] | None = None,
+                       seed: int | np.random.Generator | None = None,
+                       gulp_size: int | None = None, match_tol: dict | None = None, profile: str = 'box',
                        beam: int = 0, subchannel_offset: bool = True, smear: bool = True,
-                       max_noise_bias: float = 0.01,
-                       n_chan: int = None, max_chan: int = 2**20, gpu_id: int = 0,
-                       return_hits: bool = False, **find_et_kwargs):
+                       max_noise_bias: float | None = 0.01,
+                       n_chan: int | None = None, max_chan: int = 2**20, gpu_id: int = 0,
+                       return_hits: bool = False,
+                       **find_et_kwargs) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Run an injection-recovery test of the hyperseti pipeline.
 
     Builds the grid ``snr x drift_rate x width`` with ``n_per_cell`` signals per cell,
@@ -547,13 +568,16 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     Args:
         config (dict): Pipeline config for find_et. Pass a complete config: the test
             measures what that config recovers.
-        snr, drift_rate (Hz/s), width (Hz): Grid values (scalar or sequence).
+        snr (float or sequence): Grid of injected S/N values.
+        drift_rate (float, sequence or Quantity): Grid of drift rates (Hz/s).
+        width (float, sequence or Quantity): Grid of signal widths (Hz).
         n_per_cell (int): Injections per grid cell.
         background (DataArray or list of DataArray, optional): Data to inject into. If
             more signals are requested than fit, the backgrounds are reused (cycled) for
             further batches. Default: fresh GBT-like chi-squared noise per batch from
             :func:`make_background`.
-        seed: Seed for the noise, the shuffle and sub-channel offsets.
+        seed (int or np.random.Generator): Seed for the noise, the shuffle and
+            sub-channel offsets. None: unseeded.
         gulp_size (int): find_et gulp size. Default: the whole band in one gulp.
         match_tol (dict): See :func:`match_hits`.
         profile (str): 'box' or 'gaussian' signal profile for width > 0.
@@ -573,12 +597,16 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         **find_et_kwargs: Passed to find_et (e.g. n_overlap).
 
     Returns:
-        DataFrame with one row per injection: injected f_start (MHz), channel, snr,
-        drift_rate, width, profile, beam, batch; recovered flag; rec_f_start,
+        pd.DataFrame or (pd.DataFrame, pd.DataFrame): one row per injection: injected
+        f_start (MHz), channel, snr, drift_rate, width, profile, beam, batch; recovered flag; rec_f_start,
         rec_drift_rate, rec_snr, rec_channel_idx, rec_boxcar_size; errors f_err_hz,
         f_mid_err_hz, drift_err and snr_ratio (NaN when not recovered).
         ``df.attrs`` holds n_batches, n_hits, n_unmatched_hits, delta_dd, foff_hz,
         path_len_s, spacing_chans, per_batch and band_chans. With return_hits=True, (df, hits).
+
+    Raises:
+        ValueError: If the grid is empty, no signal slot fits in the band, or the
+            backgrounds differ in n_time or channel width.
     """
     from .pipeline import find_et  # local import: pipeline needs CuPy
 
@@ -720,7 +748,7 @@ def recovery_summary(df: pd.DataFrame, by: Sequence[str] = ('snr',), z: float = 
         z (float): Width of the Wilson interval in standard deviations (1 -> ~68 %).
 
     Returns:
-        DataFrame indexed by ``by`` with n_injected, n_recovered, completeness,
+        pd.DataFrame: indexed by ``by``, with n_injected, n_recovered, completeness,
         completeness_lo/hi (Wilson interval), median_snr_ratio, median_abs_drift_err
         and median_abs_f_mid_err_hz (medians over recovered signals).
     """
@@ -742,21 +770,21 @@ def recovery_summary(df: pd.DataFrame, by: Sequence[str] = ('snr',), z: float = 
     return out
 
 
-def plot_recovery(df: pd.DataFrame, x: str = 'snr', by: str = None, ax=None, logx: bool = None,
-                  z: float = 1.0, **plot_kwargs):
+def plot_recovery(df: pd.DataFrame, x: str = 'snr', by: str | None = None, ax: Axes | None = None,
+                  logx: bool | None = None, z: float = 1.0, **plot_kwargs) -> tuple[Figure, Axes]:
     """Plot completeness against one grid parameter.
 
     Args:
         df (DataFrame): Output of :func:`injection_recovery`.
         x (str): Column for the x axis ('snr', 'drift_rate' or 'width').
         by (str): Optional column; one line per value.
-        ax: Matplotlib axes to draw on (default: new figure).
+        ax (Axes): Matplotlib axes to draw on (default: new figure).
         logx (bool): Log x axis. Default: True for x='snr' with all values > 0.
         z (float): Error bar half-width in standard deviations (Wilson interval).
         **plot_kwargs: Passed to ax.errorbar.
 
     Returns:
-        (fig, ax)
+        (Figure, Axes): the figure and the axes drawn on.
     """
     import matplotlib.pyplot as plt
 
@@ -815,7 +843,7 @@ def min_flux_density(snr_min: float, sefd: u.Quantity, chan_bw: u.Quantity, t_ob
         signal_bw (Quantity): Transmitted signal bandwidth delta-nu_t (Hz).
 
     Returns:
-        Quantity in Jy.
+        u.Quantity: minimum flux density in Jy.
     """
     sefd = u.Quantity(sefd, u.Jy)
     chan_bw = abs(u.Quantity(chan_bw, u.Hz))
@@ -837,14 +865,14 @@ def min_eirp(distance: u.Quantity, s_min: u.Quantity, signal_bw: u.Quantity = 1 
         signal_bw (Quantity): Transmitted signal bandwidth (Hz).
 
     Returns:
-        Quantity in W.
+        u.Quantity: minimum EIRP in W.
     """
     d = u.Quantity(distance).to(u.m)
     return (4 * np.pi * d**2 * u.Quantity(signal_bw, u.Hz) * u.Quantity(s_min, u.Jy)).to(u.W)
 
 
 def sensitivity(data_array: DataArray, snr_min: float, sefd: u.Quantity, n_pol: int = 2,
-                distance: u.Quantity = None, signal_bw: u.Quantity = 1 * u.Hz) -> dict:
+                distance: u.Quantity | None = None, signal_bw: u.Quantity = 1 * u.Hz) -> dict:
     """Sensitivity of an observation, taking delta-nu and t_obs from a DataArray.
 
     ``chan_bw = |frequency step|`` and ``t_obs = N_time * tsamp``.
@@ -858,7 +886,7 @@ def sensitivity(data_array: DataArray, snr_min: float, sefd: u.Quantity, n_pol: 
         signal_bw (Quantity): Transmitted bandwidth, see :func:`min_flux_density`.
 
     Returns:
-        dict with chan_bw (Hz), t_obs (s), s_min (Jy), flux_min (W/m^2, = s_min * signal_bw),
+        dict: chan_bw (Hz), t_obs (s), s_min (Jy), flux_min (W/m^2, = s_min * signal_bw),
         and eirp_min (W) if distance is given.
     """
     chan_bw = abs(data_array.frequency.step.to(u.Hz))

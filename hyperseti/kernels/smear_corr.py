@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import cupy as cp
 import numpy as np
 
@@ -79,21 +81,32 @@ void smearCorrKernel(const float* __restrict__ idata, float* __restrict__ odata,
 
 
 class SmearCorrMan(KernelManager):
-    """Kernel manager for smearing correction."""
+    """Kernel manager for smearing correction.
 
-    def __init__(self):
+    Applies a combined signal-width and per-drift smearing matched filter along the
+    frequency axis of a dedoppler plane (see ``smearCorrKernel``).
+    """
+
+    def __init__(self) -> None:
+        """Create the manager; dimensions are set by the first ``init()`` call."""
         super().__init__('SmearCorrMan')
         self.N_chan = None
         self.N_beam = None
         self.N_dedopp = None
 
-    def init(self, N_dedopp: int, N_beam: int, N_chan: int):
+    def init(self, N_dedopp: int, N_beam: int, N_chan: int) -> None:
         """Initialize (or reinitialize) kernel workspace and launch dimensions.
 
+        Allocates a float32 output buffer ``workspace['odata']`` of shape
+        (N_dedopp, N_beam, N_chan). Calling again with the same shape is a no-op.
+
         Args:
-            N_dedopp (int): Number of dedoppler trials in input data
-            N_beam (int): Number of beams in input data
-            N_chan (int): Number of frequency channels
+            N_dedopp (int): Number of dedoppler trials in input data.
+            N_beam (int): Number of beams in input data.
+            N_chan (int): Number of frequency channels.
+
+        Raises:
+            RuntimeError: If ``N_beam`` exceeds the CUDA grid limit (``MAX_GRID_YZ``).
         """
         if N_beam > MAX_GRID_YZ:
             raise RuntimeError(f"SmearCorrMan: N_beam={N_beam} exceeds CUDA grid limit ({MAX_GRID_YZ})")
@@ -118,17 +131,27 @@ class SmearCorrMan(KernelManager):
             self._block = (SMEAR_BLOCK,)
 
     def execute(self, dedopp_array: DataArray, boxcar_size: int = 1, smear: bool = True,
-                idata=None) -> DataArray:
+                idata: cp.ndarray | None = None) -> DataArray:
         """Apply the combined (boxcar_size, smearing) matched filter to a dedoppler array.
 
+        The output is normalised by sqrt(sum of squared filter weights), so unit-variance
+        noise stays at unit variance.
+
         Args:
-            dedopp_array (DataArray): dedoppler output (drift, beam, frequency), unit-noise rows
-            boxcar_size (int): signal-width boxcar (channels)
-            smear (bool): also apply the per-drift smearing boxcar
-            idata (cp.ndarray): optional input array to filter instead of dedopp_array.data
+            dedopp_array (DataArray): Dedoppler output (drift, beam, frequency), shape
+                (N_dedopp, N_beam, N_chan), unit-noise rows. Its ``.data`` is replaced.
+            boxcar_size (int): Signal-width boxcar in channels (values below 1 are treated as 1).
+            smear (bool): Also apply the per-drift smearing boxcar (width from
+                ``smearing_nchan``).
+            idata (cp.ndarray): Optional input array to filter instead of
+                ``dedopp_array.data``, same shape; cast to contiguous float32.
 
         Returns:
-            DataArray: dedopp_array with .data set to the filtered workspace buffer.
+            DataArray: dedopp_array with .data set to the filtered workspace buffer
+            (float32, reused by the next ``execute()``).
+
+        Raises:
+            RuntimeError: If the input shape does not match ``init()``.
         """
         n_smear = smearing_nchan(dedopp_array) if smear else np.ones(self.N_dedopp, dtype='int32')
         smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
@@ -161,14 +184,25 @@ class SmearCorrMan(KernelManager):
 
 
 def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
-    """Channels a signal drifts during one time sample, per drift trial (int, >= 1)."""
+    """Channels a signal drifts during one time sample, per drift trial (int, >= 1).
+
+    The time sample is ``attrs['integration_time'] / attrs['n_integration']``, as set
+    by ``hyperseti.dedoppler.dedoppler``.
+
+    Args:
+        dedopp_array (DataArray): Dedoppler array with a ``drift_rate`` scale in Hz/s.
+
+    Returns:
+        np.ndarray: int32 smearing width in channels, shape (N_dedopp,), truncated
+        towards zero and clipped to at least 1.
+    """
     drates = np.asarray(dedopp_array.drift_rate, dtype='float64')
     df = float(dedopp_array.frequency.step.to('Hz').value)
     dt = float(dedopp_array.attrs['integration_time'].to('s').value) / dedopp_array.attrs['n_integration']
     return np.maximum(np.abs(dt * drates / df).astype('int32'), 1)
 
 
-def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan = None) -> DataArray:
+def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan | None = None) -> DataArray:
     """Apply smearing correction.
 
     An optimal boxcar is applied per row of drift rate. This retrieves
@@ -176,8 +210,9 @@ def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan = None) -> DataAr
     (Still down a sqrt(boxcar_size) compared to no smearing case).
 
     Args:
-        dedopp_array (DataArray): Array to apply boxcar filters to
-        mm (SmearCorrMan): Pre-initialized kernel manager (optional)
+        dedopp_array (DataArray): Array to apply boxcar filters to.
+        mm (SmearCorrMan): Pre-initialized kernel manager (optional; a new one is
+            created if ``None``).
 
     Returns:
         DataArray: Array with boxcar filters applied.

@@ -3,6 +3,7 @@ from __future__ import annotations  # Treat type hints as strings to avoid circu
 import html
 import os
 from copy import deepcopy
+from typing import TYPE_CHECKING, Callable
 
 from hyperseti._lazy import pyplot as plt   # imported on first use
 import numpy as np
@@ -28,10 +29,21 @@ from hyperseti.screening import describe_flags, screen_hits
 
 logger = get_logger('hyperseti.hit_browser')
 
+if TYPE_CHECKING:
+    import ipywidgets
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    from hyperseti.io.hit_db import HitDatabase
+
 
 def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedoppler',
-                         boxcar_size: int = 1):
-    """Lightweight NumPy dedoppler for postage-stamp cutouts on CPU-only machines."""
+                         boxcar_size: int = 1) -> DataArray | tuple[DataArray, DataArray]:
+    """Lightweight NumPy dedoppler for postage-stamp cutouts on CPU-only machines.
+
+    Checks every integer drift trial (the 'optimal' plan) out to +-max_dd (Hz/s), and
+    returns ``(dedoppler, SK)`` for ``kernel='ddsk'``, else the dedoppler array.
+    """
     _, delta_dd = calc_delta_dd(hit_darr)
     n_time, n_beam, n_chan = hit_darr.shape
 
@@ -134,7 +146,7 @@ class HitBrowser(object):
     """
 
     def __init__(self, data_array: DataArray, hit_table: pd.DataFrame,
-                 config: dict = None, _owns_data: bool = True):
+                 config: dict | None = None, _owns_data: bool = True):
         """Initialize HitBrowser.
 
         Args:
@@ -149,21 +161,26 @@ class HitBrowser(object):
         self.config = config
         self._owns_data = bool(_owns_data)
 
-    def close(self, force: bool = False):
-        """Close the underlying DataArray file handle if owned (or when ``force=True``)."""
+    def close(self, force: bool = False) -> None:
+        """Close the underlying DataArray file handle if owned (or when ``force=True``).
+
+        Args:
+            force (bool): Close the DataArray even if this browser was derived from
+                another (``filter``, ``query``, slicing) and does not own it.
+        """
         if self.data_array is not None and (self._owns_data or force):
             self.data_array.close()
 
-    def __enter__(self):
+    def __enter__(self) -> HitBrowser:
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
 
     def __len__(self) -> int:
         return len(self.hit_table)
 
-    def __getitem__(self, idx):
+    def __getitem__(self, idx: int | slice) -> pd.Series | HitBrowser:
         """Index a single hit row (``hb[0]``) or slice into a derived ``HitBrowser`` (``hb[:5]``)."""
         if isinstance(idx, (int, np.integer)):
             return self.hit_table.iloc[int(idx)]
@@ -194,11 +211,25 @@ class HitBrowser(object):
         return header + df.head(10)._repr_html_()
 
     def head(self, n: int = 5) -> pd.DataFrame:
-        """Return the first n rows of hit_table."""
+        """Return the first n rows of hit_table.
+
+        Args:
+            n (int): Number of rows.
+
+        Returns:
+            pd.DataFrame: The first n hits.
+        """
         return self.hit_table.head(n)
 
     def tail(self, n: int = 5) -> pd.DataFrame:
-        """Return the last n rows of hit_table."""
+        """Return the last n rows of hit_table.
+
+        Args:
+            n (int): Number of rows.
+
+        Returns:
+            pd.DataFrame: The last n hits.
+        """
         return self.hit_table.tail(n)
 
     def summary(self) -> pd.DataFrame:
@@ -223,31 +254,89 @@ class HitBrowser(object):
         return pd.DataFrame([info])
 
     def sort_values(self, by: str = 'snr', ascending: bool = False, **kwargs) -> HitBrowser:
-        """Return a new HitBrowser with hit_table sorted."""
+        """Return a new HitBrowser with hit_table sorted.
+
+        Args:
+            by (str): Column (or list of columns) to sort by.
+            ascending (bool): Sort ascending (default: descending, strongest first).
+            ``**kwargs``: Passed to ``pd.DataFrame.sort_values``.
+
+        Returns:
+            HitBrowser: Derived browser (sharing data_array) with a re-indexed hit table.
+        """
         df = self.hit_table.sort_values(by=by, ascending=ascending, **kwargs).reset_index(drop=True)
         return HitBrowser(self.data_array, df, config=self.config, _owns_data=False)
 
     def query(self, expr: str) -> HitBrowser:
-        """Return a new HitBrowser filtered with a pandas query expression."""
+        """Return a new HitBrowser filtered with a pandas query expression.
+
+        Args:
+            expr (str): Expression for ``pd.DataFrame.query``, e.g. ``'snr > 20'``.
+
+        Returns:
+            HitBrowser: Derived browser (sharing data_array) with the matching hits.
+        """
         df = self.hit_table.query(expr).reset_index(drop=True)
         return HitBrowser(self.data_array, df, config=self.config, _owns_data=False)
 
-    def screen(self, rules='gbt_seticore2', telescope=None, drop: bool = False,
+    def screen(self, rules: dict | str | os.PathLike | list = 'gbt_seticore2',
+               telescope: str | int | None = None, drop: bool = False,
                reject_nan: bool = True) -> HitBrowser:
-        """Apply screening rules to ``hit_table`` and return a derived ``HitBrowser``."""
+        """Apply screening rules to ``hit_table`` and return a derived ``HitBrowser``.
+
+        Args:
+            rules (dict, str, PathLike or list): Rule set, YAML path, bundled rule-set
+                name, or a list of these (see ``hyperseti.screening.screen_hits``).
+            telescope (str or int): Telescope for telescope-specific rules. ``None``
+                means ``data_array.attrs['telescope_id']``, if present.
+            drop (bool): Keep only hits that pass.
+            reject_nan (bool): Fail checks whose input value is NaN.
+
+        Returns:
+            HitBrowser: Derived browser whose hit table has ``screen_pass`` and
+            ``screen_flags`` columns.
+        """
         if telescope is None:
             telescope = self.data_array.attrs.get('telescope_id', None)
         df = screen_hits(self.hit_table, rules, telescope=telescope, drop=drop, reject_nan=reject_nan)
         return HitBrowser(self.data_array, df.reset_index(drop=True), config=self.config, _owns_data=False)
 
-    def filter(self, mask_or_fn=None, *, min_snr: float = None, max_snr: float = None,
-               min_drift: float = None, max_drift: float = None,
-               abs_min_drift: float = None, abs_max_drift: float = None,
-               f_min: float = None, f_max: float = None, screen_pass: bool = None,
-               beam_idx: int = None, coarse_channel: int = None,
-               max_hit_sk: float = None, max_ddsk: float = None,
-               min_boxcar: int = None, max_boxcar: int = None) -> HitBrowser:
-        """Return a new HitBrowser filtered by predicate/mask or common hit criteria."""
+    def filter(self, mask_or_fn: np.ndarray | pd.Series | Callable[[pd.DataFrame], np.ndarray] | None = None,
+               *, min_snr: float | None = None, max_snr: float | None = None,
+               min_drift: float | None = None, max_drift: float | None = None,
+               abs_min_drift: float | None = None, abs_max_drift: float | None = None,
+               f_min: float | None = None, f_max: float | None = None, screen_pass: bool | None = None,
+               beam_idx: int | None = None, coarse_channel: int | None = None,
+               max_hit_sk: float | None = None, max_ddsk: float | None = None,
+               min_boxcar: int | None = None, max_boxcar: int | None = None) -> HitBrowser:
+        """Return a new HitBrowser filtered by predicate/mask or common hit criteria.
+
+        All criteria are combined with AND, and bounds are inclusive. ``None`` means no
+        cut. Cuts on a column the hit table lacks are skipped (with a warning for
+        ``screen_pass``).
+
+        Args:
+            mask_or_fn (array or callable): Boolean mask over hits, or a function
+                taking the hit table and returning one.
+            min_snr (float): Minimum S/N.
+            max_snr (float): Maximum S/N.
+            min_drift (float): Minimum drift rate (Hz/s, signed).
+            max_drift (float): Maximum drift rate (Hz/s, signed).
+            abs_min_drift (float): Minimum ``|drift rate|`` (Hz/s).
+            abs_max_drift (float): Maximum ``|drift rate|`` (Hz/s).
+            f_min (float): Minimum ``f_start`` (MHz).
+            f_max (float): Maximum ``f_start`` (MHz).
+            screen_pass (bool): Keep hits whose ``screen_pass`` equals this.
+            beam_idx (int): Keep hits in this beam.
+            coarse_channel (int): Keep hits in this coarse channel.
+            max_hit_sk (float): Maximum ``hit_sk``.
+            max_ddsk (float): Maximum ``ddsk``.
+            min_boxcar (int): Minimum ``boxcar_size`` (channels).
+            max_boxcar (int): Maximum ``boxcar_size`` (channels).
+
+        Returns:
+            HitBrowser: Derived browser (sharing data_array) with the selected hits.
+        """
         df = self.hit_table
         mask = np.ones(len(df), dtype=bool)
         if mask_or_fn is not None:
@@ -289,7 +378,7 @@ class HitBrowser(object):
         return HitBrowser(self.data_array, df.loc[mask].reset_index(drop=True),
                           config=self.config, _owns_data=False)
 
-    def _resolve_hit(self, hit_idx) -> tuple[pd.Series, str]:
+    def _resolve_hit(self, hit_idx: int | pd.Series) -> tuple[pd.Series, str]:
         """Accept either a positional integer index or a pd.Series hit row, returning (row, label)."""
         if isinstance(hit_idx, pd.Series):
             lbl = str(hit_idx.name) if hit_idx.name is not None else "hit"
@@ -297,7 +386,8 @@ class HitBrowser(object):
         pos = int(hit_idx)
         return self.hit_table.iloc[pos], str(pos)
 
-    def to_db(self, db, obs_id: str, mode: str = 'a', overwrite: bool = False):
+    def to_db(self, db: HitDatabase | str | os.PathLike, obs_id: str, mode: str = 'a',
+              overwrite: bool = False) -> None:
         """Write hits to a HitDatabase (open object or file path).
 
         Args:
@@ -323,12 +413,27 @@ class HitBrowser(object):
                 overwrite=overwrite,
             )
 
-    def to_csv(self, filename, index: bool = False, **kwargs):
-        """Write hit_table to a CSV file."""
+    def to_csv(self, filename: str | os.PathLike, index: bool = False, **kwargs) -> None:
+        """Write hit_table to a CSV file.
+
+        Args:
+            filename (str or PathLike): Output file.
+            index (bool): Write the DataFrame index.
+            ``**kwargs``: Passed to ``pd.DataFrame.to_csv``.
+        """
         self.hit_table.to_csv(os.fspath(filename), index=index, **kwargs)
 
-    def to_dat(self, filename, max_drift_rate: float = None, extra_columns: bool = False):
-        """Write hit_table as a turboSETI-format .dat file."""
+    def to_dat(self, filename: str | os.PathLike, max_drift_rate: float | None = None,
+               extra_columns: bool = False) -> None:
+        """Write hit_table as a turboSETI-format .dat file.
+
+        Args:
+            filename (str or PathLike): Output file.
+            max_drift_rate (float): Maximum drift rate (Hz/s) for the header. ``None``
+                means ``config['dedoppler']['max_dd']``, if a config is attached.
+            extra_columns (bool): Append hyperseti-specific columns (see
+                ``hyperseti.io.hit_writers.write_dat``).
+        """
         from hyperseti.io.hit_writers import write_dat
         if max_drift_rate is None and self.config is not None:
             max_drift_rate = self.config.get('dedoppler', {}).get('max_dd', None)
@@ -337,21 +442,36 @@ class HitBrowser(object):
             max_drift_rate=max_drift_rate, extra_columns=extra_columns,
         )
 
-    def to_stamps(self, filename, padding: int = 40, normalized: bool = False, all_beams: bool = True):
-        """Write a per-hit cutout ('stamps') HDF5 file; see hyperseti.io.stamps."""
+    def to_stamps(self, filename: str | os.PathLike, padding: int = 40, normalized: bool = False,
+                  all_beams: bool = True) -> None:
+        """Write a per-hit cutout ('stamps') HDF5 file; see hyperseti.io.stamps.
+
+        Args:
+            filename (str or PathLike): Output file.
+            padding (int): Channels to pad around each hit's drift path.
+            normalized (bool): Store normalised cutouts (see ``write_stamps``).
+            all_beams (bool): Store every beam, not only the hit's beam.
+        """
         from hyperseti.io.stamps import write_stamps
         write_stamps(self.hit_table, self.data_array, os.fspath(filename), padding=padding,
                      normalized=normalized, all_beams=all_beams)
 
-    def to_hits(self, filename, stamp_margin: int = 40, include_data: bool = True):
-        """Write hit_table and filterbank stamps as a seticore Cap'n Proto .hits file."""
+    def to_hits(self, filename: str | os.PathLike, stamp_margin: int = 40,
+                include_data: bool = True) -> None:
+        """Write hit_table and filterbank stamps as a seticore Cap'n Proto .hits file.
+
+        Args:
+            filename (str or PathLike): Output file.
+            stamp_margin (int): Channels of margin around each hit in its stamp.
+            include_data (bool): Include the filterbank stamp data.
+        """
         from hyperseti.io.hit_writers import write_hits_capnp
         write_hits_capnp(
             self.hit_table, os.fspath(filename), self.data_array,
             stamp_margin=stamp_margin, include_data=include_data,
         )
 
-    def _hit_channel_window(self, hit: pd.Series, padding: int) -> tuple:
+    def _hit_channel_window(self, hit: pd.Series, padding: int) -> tuple[int, int, int, int]:
         """Channel range covering a hit's drift path and extent, plus padding.
 
         Returns:
@@ -392,7 +512,7 @@ class HitBrowser(object):
         gulp_chanX = gulp_chan0 + (chanX - chan0)
         return chan0, chanX, gulp_chan0, gulp_chanX
 
-    def extract_hit(self, hit_idx, padding: int = 128, space: str = 'cpu',
+    def extract_hit(self, hit_idx: int | pd.Series, padding: int = 128, space: str = 'cpu',
                     apply_preprocessing: bool = True) -> DataArray:
         """Extract a cutout DataArray around a hit from data_array.
 
@@ -468,7 +588,8 @@ class HitBrowser(object):
 
         return data_sel
 
-    def _moving_average_cutout(self, hit, beam_idx: int, chan0: int, chanX: int, gulp_start: int, space: str):
+    def _moving_average_cutout(self, hit: pd.Series, beam_idx: int, chan0: int, chanX: int,
+                               gulp_start: int, space: str):
         """Normalise channels [chan0, chanX) as the pipeline's moving-average bandpass did.
 
         The bandpass is re-estimated with the same window over the cutout widened by one
@@ -499,8 +620,16 @@ class HitBrowser(object):
         out = out[..., chan0 - w0:chanX - w0]
         return as_gpu(out) if space == 'gpu' else out
 
-    def hit_summary(self, hit_idx) -> pd.DataFrame:
-        """Return a one-row summary DataFrame for a hit."""
+    def hit_summary(self, hit_idx: int | pd.Series) -> pd.DataFrame:
+        """Return a one-row summary DataFrame for a hit.
+
+        Args:
+            hit_idx (int or pd.Series): Hit positional index (iloc) or hit row.
+
+        Returns:
+            pd.DataFrame: One row of formatted values (S/N, frequency, drift rate, and
+            beam, boxcar, SK and screening columns when present).
+        """
         hit, _ = self._resolve_hit(hit_idx)
         z = {
             'name': self.data_array.attrs.get('source', 'unknown'),
@@ -525,7 +654,7 @@ class HitBrowser(object):
 
         return pd.DataFrame(list(z.values()), index=list(z.keys()), columns=("",)).T
 
-    def _dedoppler_stamp(self, hit: pd.Series, padding: int, kernel: str, boxcar_size='auto'):
+    def _dedoppler_stamp(self, hit: pd.Series, padding: int, kernel: str, boxcar_size: int | str = 'auto'):
         """Dedoppler a postage stamp around a hit.
 
         The dedoppler is computed on a stamp widened by the maximum drift, then cropped
@@ -598,10 +727,12 @@ class HitBrowser(object):
             in_win &= not_self
         return self.hit_table.loc[in_win]
 
-    def view_hit(self, hit_idx, padding: int = 128, show_summary: bool = False,
+    def view_hit(self, hit_idx: int | pd.Series, padding: int = 128, show_summary: bool = False,
                  plot: str = 'waterfall', overlay_hit: bool = True,
-                 overlay_nearby: bool = False, boxcar_size='auto',
-                 plot_config: dict = None, ax=None, figsize=None, **kwargs):
+                 overlay_nearby: bool = False, boxcar_size: int | str = 'auto',
+                 plot_config: dict | None = None, ax: Axes | tuple[Axes, ...] | None = None,
+                 figsize: tuple[float, float] | None = None,
+                 **kwargs) -> tuple[Figure, Axes | tuple[Axes, ...]] | pd.DataFrame:
         """Plot a hit (postage stamp style).
 
         Args:
@@ -619,12 +750,16 @@ class HitBrowser(object):
                 ``{'waterfall': {'xaxis': 'channel'}, 'dedoppler': {'show_colorbar': False}}``.
             ax (Axes or tuple of Axes): Optional target Matplotlib axes.
             figsize (tuple): Optional figure size; a new figure is made when this is given.
-            **kwargs: Additional kwargs forwarded to imshow_waterfall / imshow_dedopp
+            ``**kwargs``: Additional kwargs forwarded to imshow_waterfall / imshow_dedopp
                 (e.g. ``xaxis``, ``cmap``, ``percentile``, ``log``, ``show_spectrum``).
 
         Returns:
             (fig, ax) by default (tuple of 2 or 3 axes for ``'dual'`` / ``'triple'``),
             or ``hit_summary`` DataFrame if ``show_summary=True``.
+
+        Raises:
+            ValueError: If ``plot`` is unknown, or ``ax`` is not a sequence of the right
+                length for ``'dual'`` / ``'triple'``.
         """
         if plot not in ('waterfall', 'dedoppler', 'ddsk', 'dual', 'triple'):
             raise ValueError("plot arg not understood, choose waterfall, dedoppler, ddsk, dual, or triple.")
@@ -717,9 +852,10 @@ class HitBrowser(object):
             return self.hit_summary(hit)
         return fig, result_axes
 
-    def view_hits(self, indices=None, ncols: int = 3, max_hits: int = 9,
+    def view_hits(self, indices: list[int] | None = None, ncols: int = 3, max_hits: int = 9,
                   padding: int = 128, plot: str = 'waterfall',
-                  overlay_hit: bool = True, figsize=None, **kwargs):
+                  overlay_hit: bool = True, figsize: tuple[float, float] | None = None,
+                  **kwargs) -> tuple[Figure, np.ndarray]:
         """Plot a contact-sheet grid of hit postage stamps.
 
         Args:
@@ -730,11 +866,14 @@ class HitBrowser(object):
             plot (str): 'waterfall', 'dedoppler', 'ddsk', 'dual', or 'triple'.
             overlay_hit (bool): Overlay hit marker/trajectory on each panel.
             figsize (tuple): Figure size.
-            **kwargs: Forwarded to view_hit().
+            ``**kwargs``: Forwarded to view_hit().
 
         Returns:
             (fig, axes): Matplotlib figure and axes array (nrows, ncols), or
             (nrows, panels * ncols) for multi-panel plots.
+
+        Raises:
+            ValueError: If the hit table or ``indices`` is empty.
         """
         if len(self.hit_table) == 0:
             raise ValueError("view_hits: hit_table is empty")
@@ -773,23 +912,55 @@ class HitBrowser(object):
         fig.tight_layout()
         return fig, axes
 
-    def plot_hits(self, **kwargs):
+    def plot_hits(self, **kwargs) -> tuple[Figure, Axes]:
         """Scatter plot of all hits (frequency vs drift rate, coloured by S/N).
 
         See hyperseti.plotting.plot_hits for arguments. Returns (fig, ax).
+
+        Args:
+            ``**kwargs``: Passed to ``hyperseti.plotting.plot_hits``.
+
+        Returns:
+            (fig, ax): Matplotlib figure and axes, titled with the source name.
         """
         fig, ax = plot_hits(self.hit_table, **kwargs)
         ax.set_title(str(self.data_array.attrs.get('source', '')), loc='left', fontsize=10)
         return fig, ax
 
-    def plot_summary(self, **kwargs):
-        """Plot a 2x2 diagnostic summary dashboard for ``hit_table``."""
+    def plot_summary(self, **kwargs) -> tuple[Figure, np.ndarray]:
+        """Plot a 2x2 diagnostic summary dashboard for ``hit_table``.
+
+        Args:
+            ``**kwargs``: Passed to ``hyperseti.plotting.plot_hit_summary``; ``title``
+                defaults to the source name.
+
+        Returns:
+            (fig, axes): Matplotlib figure and 2x2 axes array.
+        """
         source = str(self.data_array.attrs.get('source', ''))
         kwargs.setdefault('title', f"Hit Summary: {source}" if source else "Hit Summary")
         return plot_hit_summary(self.hit_table, **kwargs)
 
-    def interact(self, padding: int = 128, plot: str = 'dual', **kwargs):
-        """Launch an interactive ipywidgets hit browser in Jupyter notebooks."""
+    def interact(self, padding: int = 128, plot: str = 'dual', **kwargs) -> ipywidgets.VBox:
+        """Launch an interactive ipywidgets hit browser in Jupyter notebooks.
+
+        Shows one hit at a time with controls for hit index, padding, plot type, x-axis,
+        overlays and log scaling.
+
+        Args:
+            padding (int): Initial channel padding around the hit.
+            plot (str): Initial plot type ('dual', 'triple', 'waterfall', 'dedoppler'
+                or 'ddsk').
+            ``**kwargs``: Forwarded to view_hit(); ``xaxis`` and ``log`` set the initial
+                widget values.
+
+        Returns:
+            ipywidgets.VBox: The widget, for display in a notebook.
+
+        Raises:
+            ImportError: If ipywidgets or IPython is not installed.
+            ValueError: If the hit table is empty.
+        """
         try:
             import ipywidgets as widgets
             from IPython.display import display

@@ -18,7 +18,11 @@ freq_start / freq_end (.dat) span the channels the signal occupies (see
 signal_channel_range()): the drift path from its first to its last time step, widened
 by the signal's extent (extent_lower / extent_upper) where the hit table has it.
 """
+from __future__ import annotations
+
 import os
+from types import ModuleType
+from typing import IO
 import numpy as np
 import pandas as pd
 
@@ -34,7 +38,7 @@ logger = get_logger('hyperseti.io.hit_writers')
 CAPNP_SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hit.capnp')
 
 
-def _as_data_array(data) -> tuple[DataArray, bool]:
+def _as_data_array(data: DataArray | str | os.PathLike) -> tuple[DataArray, bool]:
     """ Accept a DataArray or a filename, returning (DataArray, owned) """
     if isinstance(data, DataArray):
         return data, False
@@ -68,12 +72,21 @@ def drift_steps(drift_rate: np.ndarray, n_time: int, tsamp: float, foff_mhz: flo
     seticore counts drift over (N_pow2 - 1) timesteps, where N_pow2 is N_time rounded up
     to a power of two. Channel index increases along the frequency axis, so the sign
     follows foff.
+
+    Args:
+        drift_rate (np.ndarray): drift rates, in Hz/s.
+        n_time (int): number of time steps in the data.
+        tsamp (float): time step, in s.
+        foff_mhz (float): channel width, in MHz (signed).
+
+    Returns:
+        np.ndarray: drift in channels (int32), rounded to the nearest channel.
     """
     n_pow2 = 1 << int(np.ceil(np.log2(max(n_time, 1))))
     return np.round(np.asarray(drift_rate) * (n_pow2 - 1) * tsamp / (foff_mhz * 1e6)).astype('int32')
 
 
-def _coarse_index(hits: pd.DataFrame, nfpc: int) -> (np.ndarray, np.ndarray):
+def _coarse_index(hits: pd.DataFrame, nfpc: int | None) -> tuple[np.ndarray, np.ndarray]:
     """ (coarse channel, index within coarse channel) for each hit """
     if 'coarse_channel' in hits.columns and (hits['coarse_channel'] >= 0).all():
         return hits['coarse_channel'].to_numpy(), hits['coarse_channel_idx'].to_numpy()
@@ -83,7 +96,7 @@ def _coarse_index(hits: pd.DataFrame, nfpc: int) -> (np.ndarray, np.ndarray):
     return ch // nfpc, ch % nfpc
 
 
-def _col_or(hits: pd.DataFrame, name: str, default, dtype='float64') -> np.ndarray:
+def _col_or(hits: pd.DataFrame, name: str, default: float, dtype: str = 'float64') -> np.ndarray:
     """ Column as a numpy array, or a constant if the column is missing; NaN -> default """
     if name in hits.columns:
         v = pd.to_numeric(hits[name], errors='coerce').to_numpy(dtype='float64')
@@ -97,6 +110,15 @@ def path_shift(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -
     Taken from f_end - f_start when the table has f_end (the frequency on the path at the
     last time step), else from drift_rate with dedoppler.drift_to_shift(). Positive shifts
     move to higher channel index (in the direction of foff).
+
+    Args:
+        hits (pd.DataFrame): hit table (f_start, drift_rate; f_end if present).
+        n_time (int): number of time steps in the data.
+        tsamp (float): time step, in s.
+        foff_mhz (float): channel width, in MHz (signed).
+
+    Returns:
+        np.ndarray: channel shift per hit (int64).
     """
     if len(hits) == 0:
         return np.zeros(0, dtype='int64')
@@ -114,12 +136,20 @@ def path_shift(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -
 
 
 def signal_channel_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float,
-                         padding: int = 0) -> (np.ndarray, np.ndarray):
+                         padding: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """ Channel offsets, relative to channel_idx, of the lowest and highest channel a signal occupies
 
     The range covers the drift path from the first to the last time step (offsets 0 and
     path_shift()), widened by the signal's extent in the dedoppler plane (extent_lower <= 0
     <= extent_upper, taken as 0 if absent) and by padding channels either side.
+
+    Args:
+        hits (pd.DataFrame): hit table (f_start, drift_rate; f_end, extent_lower and
+            extent_upper if present).
+        n_time (int): number of time steps in the data.
+        tsamp (float): time step, in s.
+        foff_mhz (float): channel width, in MHz (signed).
+        padding (int): extra channels either side.
 
     Returns:
         lo, hi (np.ndarray of int64): inclusive offsets, lo <= 0 <= hi
@@ -132,12 +162,23 @@ def signal_channel_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz
     return lo, hi
 
 
-def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -> (np.ndarray, np.ndarray):
+def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float,
+                           foff_mhz: float) -> tuple[np.ndarray, np.ndarray]:
     """ Lowest and highest frequency (MHz, channel centres) a signal occupies
 
     The frequencies of the outermost channels from signal_channel_range(), relative to
     f_start (the frequency of channel_idx), so the result is the same for either sign of
     foff.
+
+    Args:
+        hits (pd.DataFrame): hit table (f_start, drift_rate; f_end, extent_lower and
+            extent_upper if present).
+        n_time (int): number of time steps in the data.
+        tsamp (float): time step, in s.
+        foff_mhz (float): channel width, in MHz (signed).
+
+    Returns:
+        (f_lo, f_hi): np.ndarray (float64) of the lowest and highest frequency per hit, in MHz.
     """
     lo, hi = signal_channel_range(hits, n_time, tsamp, foff_mhz)
     f0 = hits['f_start'].to_numpy(dtype='float64')
@@ -146,8 +187,16 @@ def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_m
 
 
 def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool = True,
-                            telescope=None) -> (np.ndarray, bool):
+                            telescope: str | int | None = None) -> tuple[np.ndarray, bool]:
     """ Corrected_Frequency for .dat files: barycentric frequency if it can be computed
+
+    Args:
+        f_topo (np.ndarray): topocentric frequencies, in MHz.
+        ds (DataArray): input data, for the source position, telescope and observation
+            midpoint (see hyperseti.barycentric.barycentric_velocity).
+        barycentric (bool): apply the correction; if False, return f_topo unchanged.
+        telescope (str, int or None): telescope name or sigproc ID, overriding the file's
+            telescope_id (None: use the file's).
 
     Returns:
         (f_corr, corrected): f_corr equals f_topo, with one warning, when the source
@@ -171,10 +220,24 @@ DAT_COLUMNS = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corre
                "Full_number_of_hits"]
 
 
-def write_dat_header(fh, file_id: str, source_name: str, tstart: float, ra_str: str, dec_str: str,
+def write_dat_header(fh: IO[str], file_id: str, source_name: str, tstart: float, ra_str: str, dec_str: str,
                      tsamp: float, foff_mhz: float, max_drift_rate: float, obs_length: float,
-                     extra_columns: bool = False):
-    """ Write the turboSETI .dat header (shared with hyperseti.tsdat) """
+                     extra_columns: bool = False) -> None:
+    """ Write the turboSETI .dat header (shared with hyperseti.tsdat)
+
+    Args:
+        fh (IO[str]): open text file to write to.
+        file_id (str): file name for the 'File ID' line.
+        source_name (str): source name.
+        tstart (float): observation start, MJD.
+        ra_str (str): right ascension, formatted (e.g. 'hms').
+        dec_str (str): declination, formatted (e.g. 'dms').
+        tsamp (float): time step, in s.
+        foff_mhz (float): channel width, in MHz (written in Hz).
+        max_drift_rate (float): max drift rate searched, in Hz/s.
+        obs_length (float): observation length, in s.
+        extra_columns (bool): add the BlkSK and SK column names.
+    """
     fh.write("# -------------------------- o --------------------------\n")
     fh.write(f"# File ID: {file_id} \n")
     fh.write("# -------------------------- o --------------------------\n")
@@ -186,17 +249,18 @@ def write_dat_header(fh, file_id: str, source_name: str, tstart: float, ra_str: 
     fh.write("# --------------------------\n# " + " \t".join(cols) + " \t\n# --------------------------\n")
 
 
-def write_dat(hits: pd.DataFrame, filename: str, data, max_drift_rate: float=None,
-              extra_columns: bool=False, barycentric: bool=True, obs_length: float=None,
-              telescope=None):
+def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
+              max_drift_rate: float | u.Quantity | None=None,
+              extra_columns: bool=False, barycentric: bool=True, obs_length: float | None=None,
+              telescope: str | int | None=None) -> None:
     """ Write hits as a turboSETI-format .dat file
 
     Args:
         hits (pd.DataFrame): hyperseti hit table
         filename (str): output filename (.dat)
         data (DataArray or str): input data (or filename) the hits were found in
-        max_drift_rate (float): max drift rate searched (Hz/s), for the header.
-                                Defaults to the largest |drift_rate| in the table.
+        max_drift_rate (float or Quantity): max drift rate searched (Hz/s), for the header.
+                                Defaults to the largest ``abs(drift_rate)`` in the table.
         extra_columns (bool): append seticore2-style BlkSK and SK columns
                               (from blk_sk and hit_sk). Off by default, as turboSETI
                               tools expect exactly 12 columns.
@@ -261,7 +325,8 @@ def _read_channels(ds: DataArray, c_lo: int, c_hi: int) -> np.ndarray:
     return to_numpy(ds.data[:, :, c_lo:c_hi]).astype('float64')
 
 
-def incoherent_power(hits: pd.DataFrame, data, baseline_margin: int = 40) -> np.ndarray:
+def incoherent_power(hits: pd.DataFrame, data: DataArray | str | os.PathLike,
+                     baseline_margin: int = 40) -> np.ndarray:
     """ Incoherent sum over beams of the power along each hit's drift path
 
     For each hit and each beam b of the input data:
@@ -287,7 +352,7 @@ def incoherent_power(hits: pd.DataFrame, data, baseline_margin: int = 40) -> np.
         baseline_margin (int): channels either side of the path used for the baseline
 
     Returns:
-        incoherent_power (np.ndarray, float64)
+        np.ndarray: incoherent power per hit (float64); 0 for hits wholly off the band.
     """
     ds, owned = _as_data_array(data)
     try:
@@ -338,7 +403,8 @@ def incoherent_power(hits: pd.DataFrame, data, baseline_margin: int = 40) -> np.
             ds.close()
 
 
-def _load_capnp_schema():
+def _load_capnp_schema() -> ModuleType:
+    """Load the Cap'n Proto hit schema (hit.capnp), raising ImportError without pycapnp."""
     try:
         import capnp
     except ImportError as e:
@@ -347,8 +413,8 @@ def _load_capnp_schema():
     return capnp.load(CAPNP_SCHEMA)
 
 
-def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=40,
-                     include_data: bool=True):
+def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
+                     stamp_margin: int=40, include_data: bool=True) -> None:
     """ Write hits as a seticore-compatible Cap'n Proto .hits file
 
     Each hit is a Hit message (Signal + Filterbank), written back-to-back as seticore
@@ -367,6 +433,12 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=
         Signal.incoherentPower: for multi-beam data, the sum over beams of the power along
         the hit's drift path (incoherent_power(), or the table's incoherent_power column if
         present), normalised as Signal.power. For single-beam data it equals power.
+
+        Signal.driftSteps follows seticore (drift_steps()), and each stamp covers that
+        drift +/- stamp_margin channels, clipped to the hit's coarse channel.
+
+    Raises:
+        ImportError: if pycapnp is not installed.
     """
     hit_capnp = _load_capnp_schema()
     ds, owned = _as_data_array(data)
@@ -430,8 +502,18 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=
     logger.info(f"write_hits_capnp: wrote {len(hits)} hits to {filename}")
 
 
-def read_hits_capnp(filename: str) -> list:
-    """ Read a .hits file into a list of dicts (signal and filterbank fields) """
+def read_hits_capnp(filename: str | os.PathLike) -> list[dict]:
+    """ Read a .hits file into a list of dicts (signal and filterbank fields)
+
+    Args:
+        filename (str or PathLike): .hits file, as written by write_hits_capnp or seticore.
+
+    Returns:
+        list[dict]: one dict per hit, with 'signal' and 'filterbank' sub-dicts.
+
+    Raises:
+        ImportError: if pycapnp is not installed.
+    """
     hit_capnp = _load_capnp_schema()
     out = []
     with open(filename, 'rb') as fh:

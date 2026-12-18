@@ -33,21 +33,27 @@ LOG_LEVELS = {
     'debug': logbook.DEBUG
 }
 
-def set_log_level(level: str, debug: list=None):
+def set_log_level(level: str | int, debug: list[str] | None = None) -> None:
     """ Set global logging level for hyperseti calls
-    
+
+    Applies to every logger created so far with get_logger().
+
     Args:
-        level (str): one of (critical, error, warning, notice, info, debug)
-        debug (list of strs): List of modules to set to DEBUG mode.
+        level (str or int): one of (critical, error, warning, notice, info, debug),
+            or a logbook level constant.
+        debug (list of str): Logger names (e.g. ``'hyperseti.dedoppler'``) to set to
+            DEBUG instead of ``level``. None means no exceptions.
     """
     update_levels(level, debug)
 
-def update_levels(arg_group_level: str, arg_debug_name_list: list=None):
+def update_levels(arg_group_level: str | int, arg_debug_name_list: list[str] | None = None) -> None:
     """ Update logging levels 
     
     Args:
-        arg_group_level (str or logbook LEVEL): Level to set loggers to
-        arg_debug_name_list (list): List of logger names to set to debug status
+        arg_group_level (str or int): Level to set loggers to: a name from LOG_LEVELS
+            or a logbook level constant.
+        arg_debug_name_list (list of str): Logger names to set to DEBUG instead. None
+            means no exceptions.
     
     Notes:
         This is called after all the get_logger calls 
@@ -68,7 +74,7 @@ def update_levels(arg_group_level: str, arg_debug_name_list: list=None):
             logger_list[ix].level = arg_group_level
 
 
-def get_logger(arg_name: str, level: str=None) -> Logger:
+def get_logger(arg_name: str, level: str | int | None = None) -> Logger:
     """ Called when the signal processing functions are being 
     loaded by Python. Each call returns a logger object whose level will be 
     updated later. Successive calls build up 2 singleton lists: logger_list 
@@ -76,7 +82,11 @@ def get_logger(arg_name: str, level: str=None) -> Logger:
 
     Args:
         arg_name (str): Logger name, e.g. hyperseti.utils
-        level (str or None): Sets logger level to one of (critical, error, warning, notice, info, debug)
+        level (str or None): Sets logger level to one of (critical, error, warning, notice, info, debug).
+            None leaves the level unchanged (WARNING for a new logger).
+
+    Returns:
+        Logger: The logbook logger registered under ``arg_name`` (an existing one is reused).
     """
     if arg_name in logger_name_list:
         logger = logger_list[logger_name_list.index(arg_name)]

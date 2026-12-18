@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from .gpu import cp, require_cupy
 import logbook
@@ -32,6 +34,11 @@ logger = get_logger('hyperseti.pipeline')
 proglog = get_logger('find_et')
 proglog.level = logbook.INFO
 
+if TYPE_CHECKING:
+    import setigen as stg
+
+    from .kernels.kernel_manager import KernelManager
+
 
 class GulpPipeline(object):
     """Pipeline class for a single channel or 'gulp'.
@@ -43,8 +50,24 @@ class GulpPipeline(object):
         pipeline.run()        - Run all pipeline stages (boxcar + blanking loop)
     """
 
-    def __init__(self, data_array: DataArray, config: dict, gpu_id: int = None, kernel_managers=None):
-        """Initialize GulpPipeline for a DataArray gulp."""
+    def __init__(self, data_array: DataArray, config: dict, gpu_id: int | None = None,
+                 kernel_managers: dict[str, KernelManager] | None = None):
+        """Initialize GulpPipeline for a DataArray gulp.
+
+        Data not already on the GPU are copied there and converted to float32. If
+        ``hitsearch.min_fdistance`` is unset, it is set to the number of channels a
+        signal at ``dedoppler.max_dd`` drifts across the gulp (``calc_ndrift``).
+
+        Args:
+            data_array (DataArray): Gulp data, shape (time, beam_id, frequency).
+            config (dict): Pipeline config; missing keys are filled from
+                DEFAULT_CONFIG (``merge_config``).
+            gpu_id (int): GPU to attach to. ``None`` means the current device.
+            kernel_managers (dict): Kernel managers keyed ``'dedoppler'``,
+                ``'blank_hits'``, ``'peak_find'`` and ``'smear_corr'``, to reuse GPU
+                workspace across gulps. ``None`` means a new set
+                (``create_kernel_managers``).
+        """
         require_cupy("GulpPipeline")
         self.data_array = data_array
         self.config = merge_config(config)
@@ -90,11 +113,19 @@ class GulpPipeline(object):
         self._peaks_last_iter = None
 
     @property
-    def data(self):
+    def data(self) -> cp.ndarray:
+        """The gulp's data array (``self.data_array.data``)."""
         return self.data_array.data
 
-    def preprocess(self):
-        """Apply preprocessing steps (DC spike, SK/edge mask, normalize, blanking, block SK)."""
+    def preprocess(self) -> None:
+        """Apply preprocessing steps (DC spike, SK/edge mask, normalize, blanking, block SK).
+
+        Steps are switched on by the ``preprocess`` section of the config, in this
+        order: DC spike removal; then, if ``normalize`` is set, SK flagging and edge
+        masking (used as the normalisation mask), normalisation, edge blanking,
+        extrema blanking and block SK. Without ``normalize``, only edge and extrema
+        blanking run. Updates ``self.data_array``, ``self.mask`` and ``self.blk``.
+        """
         pp_conf = self.config.get('preprocess', {})
 
         dc_conf = pp_conf.get('dc_spike', False)
@@ -183,8 +214,13 @@ class GulpPipeline(object):
                 else:
                     self.data_array = blank_extrema(self.data_array, float(bx_conf))
 
-    def dedoppler(self):
-        """Apply the dedoppler transform to the gulp (unfiltered; see filter_dedoppler)."""
+    def dedoppler(self) -> None:
+        """Apply the dedoppler transform to the gulp (unfiltered; see filter_dedoppler).
+
+        Sets ``self.dedopp_raw`` and ``self.dedopp`` (and ``self.dedopp_sk`` for the
+        ``'ddsk'`` kernel, else ``None``). Samples blanked by earlier blanking
+        iterations are skipped.
+        """
         dd_conf = dict(self.config.get('dedoppler', {}))
         kernel = dd_conf.get('kernel', 'dedoppler')
         dd_conf['boxcar_size'] = 1
@@ -205,20 +241,30 @@ class GulpPipeline(object):
             self.dedopp_sk = None
         self.dedopp = self.dedopp_raw
 
-    def filter_dedoppler(self, boxcar_size: int = 1):
+    def filter_dedoppler(self, boxcar_size: int = 1) -> None:
         """Apply the signal-width boxcar and smearing correction to the dedoppler plane.
 
         Both are one normalised filter applied to the dedoppler output (apply_matched_filter),
         so each boxcar trial costs a filter pass rather than a full dedoppler, and S/N stays
         calibrated when boxcar trials and the smearing correction are combined.
+
+        Args:
+            boxcar_size (int): Signal-width boxcar in channels (1 = none). The smearing
+                correction is applied if ``dedoppler.apply_smearing_corr`` is set.
+                Reads ``self.dedopp_raw`` and sets ``self.dedopp``.
         """
         smear = bool(self.config.get('dedoppler', {}).get('apply_smearing_corr', False))
         self.dedopp = apply_matched_filter(
             self.dedopp_raw, boxcar_size=boxcar_size, smear=smear, mm_sc=self.kernel_managers['smear_corr'],
         )
 
-    def hitsearch(self):
-        """Run search for hits above threshold in dedoppler space."""
+    def hitsearch(self) -> None:
+        """Run search for hits above threshold in dedoppler space.
+
+        New hits get a ``blank_count`` column and the hit features from
+        ``hit_features``, and are appended to ``self.peaks``; they are also kept in
+        ``self._peaks_last_iter`` (``None`` if there were none).
+        """
         conf = deepcopy(self.config)
         blank_count = self._blank_count
 
@@ -242,7 +288,16 @@ class GulpPipeline(object):
                 self.peaks = pd.concat((self.peaks, _peaks), ignore_index=True)
 
     def run(self) -> pd.DataFrame:
-        """Main pipeline runner."""
+        """Main pipeline runner.
+
+        Preprocesses the gulp, then for each blanking iteration runs the dedoppler
+        once and filters and searches it for each boxcar width (1, 2, 4, ..., up to
+        ``2**(n_boxcar - 1)``), merges hits across boxcar trials, and blanks the new hits
+        before the next iteration. Stops early when an iteration finds no new hits.
+
+        Returns:
+            pd.DataFrame: All hits found in the gulp, with an ``n_blank`` column.
+        """
         self._called_count += 1
         t0 = time.time()
         self._blank_mask = None
@@ -327,8 +382,13 @@ class GulpPipeline(object):
         return self.peaks
 
 
-def create_kernel_managers() -> dict:
-    """Create the set of GPU kernel managers used by GulpPipeline."""
+def create_kernel_managers() -> dict[str, KernelManager]:
+    """Create the set of GPU kernel managers used by GulpPipeline.
+
+    Returns:
+        dict[str, KernelManager]: New managers keyed ``'dedoppler'``, ``'blank_hits'``,
+        ``'peak_find'`` and ``'smear_corr'``.
+    """
     require_cupy("create_kernel_managers")
     from .kernels import BlankHitsMan, DedopplerMan, PeakFinderMan, SmearCorrMan
     return {
@@ -355,6 +415,15 @@ def auto_overlap(data_array: DataArray, config: dict) -> int:
     least half a drift span (plus the widest filter and some margin) from the gulp edge, so
     the overlap is twice that: 2 * (ndrift / 2 + max_boxcar + n_smear + 16), rounded up to a
     multiple of 64.
+
+    Args:
+        data_array (DataArray): Data (or one gulp of it), used for the channel width,
+            time step and number of time samples.
+        config (dict): Pipeline config; reads ``dedoppler.max_dd``, ``dedoppler.min_dd``,
+            ``dedoppler.apply_smearing_corr`` and the boxcar settings.
+
+    Returns:
+        int: Overlap in channels.
     """
     dd_conf = config.get('dedoppler', {})
     max_dd = abs(float(dd_conf.get('max_dd', 0.0) or 0.0))
@@ -368,7 +437,7 @@ def auto_overlap(data_array: DataArray, config: dict) -> int:
     return int(-(-2 * half // 64) * 64)
 
 
-def plan_gulps(n_chan: int, gulp_size: int, n_overlap: int = 0, nfpc: int = None) -> list:
+def plan_gulps(n_chan: int, gulp_size: int, n_overlap: int = 0, nfpc: int | None = None) -> list[Gulp]:
     """Split n_chan channels into gulps of gulp_size channels.
 
     Gulps never straddle a coarse-channel edge (bandpass removal needs the coarse-channel
@@ -378,6 +447,21 @@ def plan_gulps(n_chan: int, gulp_size: int, n_overlap: int = 0, nfpc: int = None
     is full size (the last one is shifted back), so kernels are never re-initialised. The
     ownership boundary between two gulps is the middle of their overlap; the first and last
     gulps of each coarse channel own everything beyond their outer edges.
+
+    Args:
+        n_chan (int): Total number of channels.
+        gulp_size (int): Channels per gulp.
+        n_overlap (int): Minimum overlap in channels between consecutive gulps inside a
+            coarse channel (negative values are treated as 0).
+        nfpc (int): Fine channels per coarse channel. ``None`` (or invalid) means the
+            whole band is treated as one coarse channel.
+
+    Returns:
+        list[Gulp]: Gulps in channel order.
+
+    Raises:
+        ValueError: If ``n_overlap >= gulp_size`` when gulps are smaller than a coarse
+            channel.
     """
     gulp_size = int(gulp_size)
     if nfpc is None or nfpc <= 0 or nfpc > n_chan:
@@ -456,12 +540,28 @@ def _read_gulp(ds: DataArray, gulp: Gulp) -> DataArray:
     return d_arr
 
 
-def search_gulps(ds: DataArray, gulps: list, config: dict, gpu_id: int = 0, prefetch: bool = True,
-                 gulp_offset: int = 0, n_gulps_total: int = None) -> list:
+def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0, prefetch: bool = True,
+                 gulp_offset: int = 0, n_gulps_total: int | None = None) -> list[pd.DataFrame]:
     """Run GulpPipeline over a list of gulps on one GPU, returning a list of hit DataFrames.
 
     With prefetch=True (and file- or host-memory-backed data), the next gulp is read from
-    disk in a background thread while the GPU searches the current one.
+    disk in a background thread while the GPU searches the current one. Hits owned by a
+    neighbouring gulp (see ``plan_gulps``) are dropped, and the rest get per-gulp
+    normalisation columns.
+
+    Args:
+        ds (DataArray): Full observation, shape (time, beam_id, frequency).
+        gulps (list[Gulp]): Gulps to search, from ``plan_gulps``.
+        config (dict): Pipeline config.
+        gpu_id (int): GPU to run on.
+        prefetch (bool): Read the next gulp in a background thread.
+        gulp_offset (int): Index of the first gulp in the full plan, used for the
+            ``gulp_idx`` column and progress logs.
+        n_gulps_total (int): Number of gulps in the full plan, for progress logs.
+            ``None`` means ``len(gulps)``.
+
+    Returns:
+        list[pd.DataFrame]: One hit table per gulp that has hits.
     """
     require_cupy("search_gulps")
     attach_gpu_device(gpu_id)
@@ -474,7 +574,8 @@ def search_gulps(ds: DataArray, gulps: list, config: dict, gpu_id: int = 0, pref
     on_gpu = isinstance(ds.data, cp.ndarray)
     pool = ThreadPoolExecutor(max_workers=1) if (prefetch and not on_gpu and len(gulps) > 1) else None
 
-    def _load(g):
+    def _load(g: Gulp) -> DataArray:
+        """Select one gulp (on the GPU if ``ds`` is there, else read to host memory)."""
         if on_gpu:
             return ds.sel({'frequency': slice(g.start, g.stop)}, space='gpu')
         return _read_gulp(ds, g)
@@ -519,8 +620,16 @@ def _gulp_worker(filename: str, config: dict, gulps: list, gpu_id: int, prefetch
     return pd.concat(out, ignore_index=True) if out else create_empty_hits_table()
 
 
-def as_gpu_list(gpu_id) -> list:
-    """Normalise a GPU spec (int, list, or '0,1' string) to a list of ints."""
+def as_gpu_list(gpu_id: int | str | list[int] | tuple[int, ...] | None) -> list[int]:
+    """Normalise a GPU spec (int, list, or '0,1' string) to a list of ints.
+
+    Args:
+        gpu_id (int, list, tuple, str or None): GPU index, sequence of indexes, or a
+            comma-separated string. ``None`` means GPU 0.
+
+    Returns:
+        list[int]: GPU indexes.
+    """
     if gpu_id is None:
         return [0]
     if isinstance(gpu_id, (list, tuple)):
@@ -530,9 +639,9 @@ def as_gpu_list(gpu_id) -> list:
     return [int(gpu_id)]
 
 
-def write_hit_output(dframe: pd.DataFrame, filename_out: str, ds: DataArray, config: dict,
-                     filetype_out: str = None, obs_id: str = None, input_filename: str = None,
-                     overwrite_obs: bool = True) -> str:
+def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: DataArray, config: dict,
+                     filetype_out: str | None = None, obs_id: str | None = None,
+                     input_filename: str | None = None, overwrite_obs: bool = True) -> str:
     """Write a hit table as csv, dat, hits (capnp) or a hit database.
 
     Hit databases are opened in append mode: the hits are stored under obs_id (default:
@@ -540,8 +649,27 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str, ds: DataArray, con
     entry for the same obs_id is replaced (with a warning) when overwrite_obs is True,
     and raises FileExistsError otherwise.
 
+    Args:
+        dframe (pd.DataFrame): Hit table.
+        filename_out (str or PathLike): Output file.
+        ds (DataArray): The searched observation (for header metadata and stamps).
+        config (dict): Pipeline config; the ``output`` section sets dat and stamp
+            options, and ``dedoppler.max_dd`` is written to dat headers.
+        filetype_out (str): 'csv', 'dat', 'hits', 'stamps', or 'h5' / 'db' / 'hitdb' /
+            'hdf5' for a hit database. ``None`` means inferred from the extension of
+            ``filename_out`` (anything unrecognised is a hit database).
+        obs_id (str): Observation name in a hit database. ``None`` means the basename
+            of ``input_filename`` (or of the data's file name).
+        input_filename (str): Input file name stored in a hit database.
+        overwrite_obs (bool): Replace an existing ``obs_id`` in a hit database.
+
     Returns:
         str: the output type written.
+
+    Raises:
+        FileExistsError: If ``obs_id`` is already in the hit database and
+            ``overwrite_obs`` is False.
+        ValueError: If ``filetype_out`` is unknown.
     """
     out_conf = config.get('output', {}) or {}
     if filetype_out is None:
@@ -579,24 +707,24 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str, ds: DataArray, con
 
 
 @timeme
-def find_et(filename: str,
-            pipeline_config: dict | str = None,
-            filename_out: str = None,
-            filetype_out: str = None,
+def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
+            pipeline_config: dict | str | None = None,
+            filename_out: str | None = None,
+            filetype_out: str | None = None,
             gulp_size: int | str = 'auto',
-            n_overlap='auto',
+            n_overlap: int | str = 'auto',
             sort_hits: bool = True,
             log_config: bool = False,
-            log_output: bool = False,
-            gpu_id=0,
+            log_output: bool | str | os.PathLike = False,
+            gpu_id: int | str | list[int] = 0,
             prefetch: bool = True,
-            obs_id: str = None,
+            obs_id: str | None = None,
             overwrite_obs: bool = True,
-            max_dd: float = None,
-            threshold: float = None,
-            plan: str = None,
-            n_boxcar: int = None,
-            screening=None,
+            max_dd: float | None = None,
+            threshold: float | None = None,
+            plan: str | None = None,
+            n_boxcar: int | None = None,
+            screening: str | dict | None = None,
             verbose: bool = True,
             *args, **kwargs) -> HitBrowser:
     """Find ET across all frequency gulps in an input observation.
@@ -622,12 +750,22 @@ def find_et(filename: str,
         prefetch (bool): read the next gulp in a background thread while searching.
         obs_id (str): observation name when writing a hit database (default: file basename).
         overwrite_obs (bool): replace an existing obs_id in a hit database.
-        max_dd, threshold, plan, n_boxcar, screening: optional overrides applied on top of
-            pipeline_config.
+        max_dd (float): Override for the maximum drift rate (Hz/s).
+        threshold (float): Override for the S/N threshold.
+        plan (str): Override for the dedoppler plan ('stepped' or 'optimal').
+        n_boxcar (int): Override for the number of boxcar trials.
+        screening (str or dict): Screening rules to apply (a rule-set name, or a dict
+            with ``rules`` and optional ``drop``). ``None`` for these overrides means
+            the value in pipeline_config is kept.
         verbose (bool): emit per-gulp progress logs (False for quiet runs).
+        ``*args``, ``**kwargs``: Accepted and ignored.
 
     Returns:
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
+
+    Raises:
+        ValueError: If ``log_output=True`` or ``log_config=True`` without
+            ``filename_out``, or if the gulp overlap is half the gulp size or more.
     """
     require_cupy("find_et")
     pipeline_config = resolve_config(

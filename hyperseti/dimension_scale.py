@@ -7,18 +7,41 @@ from typing import Any, Callable
 
 HANDLED_FUNCTIONS = {}
 
-def implements(numpy_function: Callable[[], Any]): #pragma: no cover
-    """Register an __array_function__ implementation for MyArray objects.
+def implements(numpy_function: Callable[..., Any]) -> Callable[[Callable], Callable]: #pragma: no cover
+    """Register an ``__array_function__`` implementation for DimensionScale objects.
     
     See https://numpy.org/neps/nep-0018-array-function-protocol.html
+
+    Args:
+        numpy_function (Callable): the NumPy function (e.g. ``np.mean``) to override.
+
+    Returns:
+        Callable: decorator that stores the decorated function in HANDLED_FUNCTIONS and
+        returns it unchanged.
     """
-    def decorator(func):
+    def decorator(func: Callable) -> Callable:
+        """Store func as the implementation of numpy_function.
+
+        Args:
+            func (Callable): implementation taking the same arguments as numpy_function.
+
+        Returns:
+            Callable: func, unchanged.
+        """
         HANDLED_FUNCTIONS[numpy_function] = func
         return func
     return decorator
 
-def isscalar(x: Quantity) -> bool:
-    """ Check if x is scalar """
+def isscalar(x: Any) -> bool:
+    """ Check if x is scalar
+
+    Args:
+        x (Any): value to test. Quantity, Time and TimeDelta use their own ``isscalar``
+            attribute; anything else uses ``np.isscalar``.
+
+    Returns:
+        bool: True if x is a scalar.
+    """
     # Quantity does not return True with np.isscalar, even if q.isscalar=True
     if isinstance(x, (Quantity, Time, TimeDelta)):
         return x.isscalar
@@ -26,21 +49,46 @@ def isscalar(x: Quantity) -> bool:
         return np.isscalar(x)
 
 def issamelength(a: np.ndarray, b: np.ndarray) -> bool:
-    """ Check two arrays are same lengths """
+    """ Check two arrays are same lengths
+
+    Args:
+        a (np.ndarray): first array (or anything with ``len()``, e.g. a DimensionScale).
+        b (np.ndarray): second array.
+
+    Returns:
+        bool: True if len(a) == len(b).
+    """
     if len(a) == len(b):
         return True
     else:
         return False 
 
-def to_quantity(x: np.ndarray, unit: str) -> Quantity:
-    """ Force x to be astropy.Quantity """
+def to_quantity(x: np.ndarray, unit: str | Unit) -> Quantity:
+    """ Force x to be astropy.Quantity
+
+    Args:
+        x (np.ndarray, float or Quantity): value(s). A Quantity is converted to unit; any
+            other value is assumed to be in unit already.
+        unit (str or Unit): target unit.
+
+    Returns:
+        Quantity: x in the given unit.
+    """
     if isinstance(x, Quantity):
         return x.to(unit)
     else:
         return Quantity(x, unit=unit)
 
-def check_lengths(a: np.ndarray, b: np.ndarray):
-    """ Check len(a) == len(b) and raise ValueError if not """
+def check_lengths(a: np.ndarray, b: np.ndarray) -> None:
+    """ Check len(a) == len(b) and raise ValueError if not
+
+    Args:
+        a (np.ndarray): first array (or DimensionScale).
+        b (np.ndarray): second array (or DimensionScale).
+
+    Raises:
+        ValueError: if the lengths differ.
+    """
     # Quantity does not return True with np.isscalar, even if q.isscalar=True
     if not issamelength(a, b):
         raise ValueError(f"Lengths of DimensionScales do not match: {len(a)} vs {len(b)}")
@@ -52,7 +100,14 @@ class ArrayBasedDimensionScale(object):
         Primary use case is for stepped dedoppler plan, where dimension has non-linear
         step sizes. 
     """
-    def __init__(self, name: str, np_array: np.ndarray, units: str=None):
+    def __init__(self, name: str, np_array: np.ndarray, units: str | Unit | None=None):
+        """ Create an ArrayBasedDimensionScale.
+
+        Args:
+            name (str): dimension name, e.g. 'drift_rate'.
+            np_array (np.ndarray): scale value at each index (converted with np.asarray).
+            units (str, Unit or None): units of the values. None means unitless.
+        """
         self.name = name
         self.data = np.asarray(np_array)
         self.units = Unit(units) if isinstance(units, str) else units
@@ -68,10 +123,15 @@ class ArrayBasedDimensionScale(object):
 
     @property
     def start(self) -> Quantity:
+        """ First value of the scale, as a Quantity """
         return Quantity(self.data[0], unit=self.units)
 
-    def __getitem__(self, i):
-        """ Allow indexing with scale[i] """
+    def __getitem__(self, i: int | slice | np.ndarray) -> Any:
+        """ Allow indexing with scale[i]
+
+        An integer index returns the raw value (no units); anything else returns a new
+        ArrayBasedDimensionScale.
+        """
         if isinstance(i, (int, np.integer)):
             return self.data[i]
         return ArrayBasedDimensionScale(self.name, self.data[i], self.units)
@@ -83,19 +143,48 @@ class ArrayBasedDimensionScale(object):
             arr = arr.copy()
         return arr
 
-    def generate(self, start_idx: int=None, stop_idx: int=None) -> Quantity:
-        """ Generate an astropy.Quantity array from this ArrayBasedDimensionScale object """
+    def generate(self, start_idx: int | None=None, stop_idx: int | None=None) -> Quantity:
+        """ Generate an astropy.Quantity array from this ArrayBasedDimensionScale object
+
+        Args:
+            start_idx (int or None): first index (None means 0).
+            stop_idx (int or None): stop index, exclusive (None means the end).
+
+        Returns:
+            Quantity: values data[start_idx:stop_idx] with units.
+        """
         return Quantity(self.data[start_idx:stop_idx], unit=self.units)
 
-    def to(self, new_unit: str) -> ArrayBasedDimensionScale:
-        """ Convert units (using astropy units) """
+    def to(self, new_unit: str | Unit) -> ArrayBasedDimensionScale:
+        """ Convert units (using astropy units)
+
+        Args:
+            new_unit (str or Unit): target unit.
+
+        Returns:
+            ArrayBasedDimensionScale: a copy with values converted to new_unit.
+
+        Raises:
+            ValueError: if the scale has no units.
+        """
         if self.units is None:
             raise ValueError("Cannot convert units of a unitless ArrayBasedDimensionScale")
         converted = (self.data * self.units).to(new_unit)
         return ArrayBasedDimensionScale(self.name, converted.value, units=converted.unit)
 
-    def index(self, val):
-        """ Lookup the closest index where ArrayBasedDimensionScale equals value """
+    def index(self, val: float | np.ndarray | Quantity) -> int | np.ndarray:
+        """ Lookup the closest index where ArrayBasedDimensionScale equals value
+
+        Args:
+            val (float, np.ndarray or Quantity): value(s) to look up. A Quantity is
+                converted to the scale's units; plain numbers are assumed to be in them.
+
+        Returns:
+            int or np.ndarray: index of the nearest scale value (int64 array for array input).
+
+        Raises:
+            ValueError: if any value lies outside [min, max] of the scale.
+        """
         if isinstance(val, Quantity):
             val = val.to(self.units).value
         lo, hi = np.min(self.data), np.max(self.data)
@@ -166,7 +255,17 @@ class DimensionScale(object):
         [4] https://numpy.org/devdocs/user/basics.dispatch.html
     
     """
-    def __init__(self, name: str, val_start: float, val_step: float, n_step: int, units: str=None):
+    def __init__(self, name: str, val_start: float | Quantity, val_step: float | Quantity,
+                 n_step: int, units: str | Unit | None=None):
+        """ Create a DimensionScale.
+
+        Args:
+            name (str): dimension name, e.g. 'frequency'.
+            val_start (float or Quantity): value at index 0. A Quantity is converted to units.
+            val_step (float or Quantity): increment per index. A Quantity is converted to units.
+            n_step (int): number of elements.
+            units (str, Unit or None): units of the scale. None means unitless.
+        """
         self.name = name
         if isinstance(val_start, Quantity):
             self.val_start = val_start.to(units).value
@@ -184,13 +283,15 @@ class DimensionScale(object):
     
     @property
     def step(self) -> Quantity:
+        """ Step between consecutive values, as a Quantity """
         return Quantity(self.val_step, unit=self.units)
     
     @property
     def start(self) -> Quantity:
+        """ Value at index 0, as a Quantity """
         return Quantity(self.val_start, unit=self.units)
 
-    def _generate_array(self, start_idx: int=None, stop_idx: int=None):
+    def _generate_array(self, start_idx: int | None=None, stop_idx: int | None=None) -> np.ndarray:
         """ Generate an numpy array from this DimensionScale object
         
         This is called by __array__() with no args for np.asarray support
@@ -206,8 +307,11 @@ class DimensionScale(object):
     def __repr__(self) -> str:
         return f"<DimensionScale '{self.name}': start {self.val_start} {self.units} step {self.val_step} {self.units} nstep {self.n_step} >"
 
-    def __getitem__(self, i: int) -> DimensionScale:
-        """ Supports indexing of the DimensionScale, e.g. ds[0:10:2] """
+    def __getitem__(self, i: int | slice) -> DimensionScale | float:
+        """ Supports indexing of the DimensionScale, e.g. ds[0:10:2]
+
+        A slice returns a new DimensionScale; an integer returns the value (no units).
+        """
         if isinstance(i, slice):
             start, stop, skip = i.indices(self.n_step)
             new_n_step = len(range(start, stop, skip))
@@ -240,7 +344,8 @@ class DimensionScale(object):
         """
         return self
     
-    def __array_function__(self, func: Callable[[], Any], types: tuple, args, kwargs):
+    def __array_function__(self, func: Callable[..., Any], types: tuple, args: tuple, kwargs: dict) -> Any:
+        """ Dispatch NumPy functions registered with implements() (NEP 18) """
         if func not in HANDLED_FUNCTIONS:
             return NotImplemented
         # Note: this allows subclasses that don't override
@@ -249,8 +354,12 @@ class DimensionScale(object):
             return NotImplemented
         return HANDLED_FUNCTIONS[func](*args, **kwargs)
     
-    def __add__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise addition support with unit handling """
+    def __add__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
+        """ Implement element-wise addition support with unit handling
+
+        A scalar shifts the start value; another DimensionScale of the same length adds
+        both start and step values.
+        """
         if isscalar(other):
             other = to_quantity(other, self.units)
             new_val = (self.val_start + other.value) * self.units
@@ -263,8 +372,12 @@ class DimensionScale(object):
             new_val_step = (self.val_step + other_val_step) * self.units
             return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
 
-    def __sub__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise subtraction support with unit handling """
+    def __sub__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
+        """ Implement element-wise subtraction support with unit handling
+
+        A scalar shifts the start value; another DimensionScale of the same length
+        subtracts both start and step values.
+        """
         if isscalar(other):
             other = to_quantity(other, self.units)
             new_val = (self.val_start - other.value) * self.units 
@@ -277,8 +390,12 @@ class DimensionScale(object):
             new_val_step = (self.val_step - other_val_step) * self.units
             return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
 
-    def __mul__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise multiplication support with unit handling """
+    def __mul__(self, other: DimensionScale | Quantity | float) -> DimensionScale | Quantity:
+        """ Implement element-wise multiplication support with unit handling
+
+        A scalar scales start and step and returns a DimensionScale; an array or
+        DimensionScale of the same length returns an evaluated Quantity array.
+        """
         if isscalar(other):
             if isinstance(other, Quantity):
                 if self.units is not None and other.unit.is_equivalent(self.units):
@@ -292,8 +409,12 @@ class DimensionScale(object):
             other_arr = other.generate() if isinstance(other, DimensionScale) else other
             return self.generate() * other_arr
 
-    def __truediv__(self, other: DimensionScale) -> DimensionScale:
-        """ Implement element-wise division support with unit handling """
+    def __truediv__(self, other: DimensionScale | Quantity | float) -> DimensionScale | Quantity:
+        """ Implement element-wise division support with unit handling
+
+        A scalar scales start and step and returns a DimensionScale; an array or
+        DimensionScale of the same length returns an evaluated Quantity array.
+        """
         if isscalar(other):
             if isinstance(other, Quantity):
                 if self.units is not None and other.unit.is_equivalent(self.units):
@@ -307,10 +428,16 @@ class DimensionScale(object):
             other_arr = other.generate() if isinstance(other, DimensionScale) else other
             return self.generate() / other_arr
     
-    def to(self, new_unit: str) -> DimensionScale:
+    def to(self, new_unit: str | Unit) -> DimensionScale:
         """ Convert units (using astropy units) 
         
         Returns a copy of the DimensionScale with units converted to new_unit
+
+        Args:
+            new_unit (str or Unit): target unit.
+
+        Returns:
+            DimensionScale: a copy with start and step converted to new_unit.
         """
         current_val      = self.val_start * self.units
         current_val_step = self.val_step * self.units
@@ -318,15 +445,37 @@ class DimensionScale(object):
         new_val_step = current_val_step.to(new_unit)
         return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
     
-    def generate(self, start_idx: int=None, stop_idx: int=None) -> Quantity:
-        """ Generate an astropy.Quantity array from this DimensionScale object """
+    def generate(self, start_idx: int | None=None, stop_idx: int | None=None) -> Quantity:
+        """ Generate an astropy.Quantity array from this DimensionScale object
+
+        Args:
+            start_idx (int or None): first index (None means 0).
+            stop_idx (int or None): stop index, exclusive (None means n_step).
+
+        Returns:
+            Quantity: values val_start + val_step * i for i in [start_idx, stop_idx).
+        """
         return Quantity(self._generate_array(start_idx, stop_idx), unit=self.units)
     
-    def index(self, val: float, val2: float=None) -> int:
+    def index(self, val: float | np.ndarray | Quantity,
+              val2: float | Quantity | None=None) -> int | np.ndarray | tuple[int, int]:
         """ Lookup the closest index where DimensionScale equals value 
         
         Notes:
             I don't recall why this originally supported val2, but left for legacy reasons.
+
+        Args:
+            val (float, np.ndarray or Quantity): value(s) to look up. A Quantity is
+                converted to the scale's units; plain numbers are assumed to be in them.
+            val2 (float, Quantity or None): optional second scalar value; if given (and val
+                is scalar), the indexes of both are returned.
+
+        Returns:
+            int, np.ndarray or (int, int): nearest index (int64 array for array input), or
+            (i, j) when val2 is given.
+
+        Raises:
+            ValueError: if a value falls outside the scale.
         """
         if isinstance(val, Quantity):
             val = val.to(self.units).value
@@ -357,7 +506,20 @@ class TimeScale(DimensionScale):
     """
     def __init__(self, name: str, time_start: float, time_step: float, 
                  n_step: int, time_format: str='unix', time_delta_format: str='sec'):
-            
+        """ Create a TimeScale.
+
+        Values are stored internally as unix time (s) and step (s).
+
+        Args:
+            name (str): dimension name, usually 'time'.
+            time_start (float): start time, in time_format (e.g. MJD).
+            time_step (float): time step, in time_delta_format (e.g. s).
+            n_step (int): number of time steps.
+            time_format (str): astropy Time format of time_start (e.g. 'unix', 'mjd'), also
+                used for values returned by time_start, generate() and indexing.
+            time_delta_format (str): astropy TimeDelta format of time_step (e.g. 'sec', 'jd').
+        """
+
         time_start_unix = Time(time_start, format=time_format).to_value('unix')
         time_step_sec   = TimeDelta(time_step, format=time_delta_format).to_value('sec')
         super(TimeScale, self).__init__(name, time_start_unix, time_step_sec, n_step, units='s')
@@ -371,33 +533,48 @@ class TimeScale(DimensionScale):
     
     @property
     def time_start(self) -> Time:
+        """ Start time as an astropy Time (in time_format) """
         t = Time(self.val_start, format='unix')
         t.format = self.time_format
         return t
 
     @property
     def time_delta(self) -> TimeDelta:
+        """ Time step as an astropy TimeDelta (in time_delta_format) """
         t = TimeDelta(self.val_step, format='sec')
         t.format = self.time_delta_format
         return t
     
     @property
     def step(self) -> Quantity:
+        """ Time step as a Quantity in s """
         return Quantity(self.val_step, unit='s')
     
     @property
-    def elapsed(self) -> TimeDelta:
+    def elapsed(self) -> Quantity:
+        """ Total duration n_step * time step, as a Quantity in s """
         t = TimeDelta(self.val_step * self.n_step, format='sec').to('s')
         return t
     
-    def generate(self, start_idx: int=None, stop_idx: int=None) -> Time:
-        """ Generate an astropy.Time array from this TimeScale object """
+    def generate(self, start_idx: int | None=None, stop_idx: int | None=None) -> Time:
+        """ Generate an astropy.Time array from this TimeScale object
+
+        Args:
+            start_idx (int or None): first index (None means 0).
+            stop_idx (int or None): stop index, exclusive (None means n_step).
+
+        Returns:
+            Time: times at each index, in time_format.
+        """
         t = Time(self._generate_array(start_idx, stop_idx), format='unix')
         t.format = self.time_format
         return t
 
-    def __getitem__(self, i: slice) -> TimeScale:
-        """ Supports indexing of the TimeScale, e.g. ts[0:10:2] """
+    def __getitem__(self, i: int | slice) -> TimeScale | Time:
+        """ Supports indexing of the TimeScale, e.g. ts[0:10:2]
+
+        A slice returns a new TimeScale; an integer returns the Time at that index.
+        """
         if isinstance(i, slice):
             start, stop, skip = i.indices(self.n_step)
             new_n_step = len(range(start, stop, skip))

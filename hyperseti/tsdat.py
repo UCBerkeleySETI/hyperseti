@@ -20,6 +20,7 @@ import sys
 import os
 from os.path import exists
 from argparse import ArgumentParser
+from typing import IO
 import pandas as pd
 
 from .io.hit_writers import write_dat, write_dat_header
@@ -27,63 +28,48 @@ from .io.hit_writers import write_dat, write_dat_header
 DFCOLS = ["drift_rate", "f_start", "snr", "channel_idx"]
 
 
-def write_header_lines(fd, h5_file, header, max_drift_rate, obs_length):
+def write_header_lines(fd: IO[str], h5_file: str, header: dict, max_drift_rate: float,
+                       obs_length: float) -> None:
     r"""
     Write formatted header lines (as write_dat does).
 
-    Parameters
-    ----------
-    fd : File Descriptor Object
-        File writer handle.
-    h5_file : str
-        Input file name (its basename is written as the File ID).
-    header : dict
-        source_name : str
-            Name of the source being observed.
-        tstart (MJD) : float
-            Time stamp (MJD) of first sample.
-        src_raj : str
-            Right ascension (J2000) of source (hhmmss.s).
-        src_dej : str
-            Declination (J2000) of source (ddmmss.s).
-        tsamp : float (> 0.0)
-            Time interval between samples (s).
-        foff : float (signed)
-            Fine channel bandwidth (MHz).
-    max_drift_rate : float
-        Maximum drift rate (Hz/s) for the entire observation.
-    obs_length : float
-        Total observation time (seconds).
+    Args:
+        fd (file): Text file handle open for writing.
+        h5_file (str): Input file name (its basename is written as the File ID).
+        header (dict): Observation header with keys ``source_name`` (str),
+            ``tstart`` (float, MJD of the first sample), ``src_raj`` (right ascension,
+            J2000, hhmmss.s), ``src_dej`` (declination, J2000, ddmmss.s), ``tsamp``
+            (float, time between samples, s) and ``foff`` (float, signed fine channel
+            width, MHz).
+        max_drift_rate (float): Maximum drift rate (Hz/s) for the entire observation.
+        obs_length (float): Total observation time (s).
     """
     write_dat_header(fd, os.path.basename(h5_file), header['source_name'], header['tstart'],
                      str(header['src_raj']), str(header['src_dej']), header['tsamp'], header['foff'],
                      max_drift_rate, obs_length)
 
 
-def write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr,
-                      corr_freq=None, freq_start=None, freq_end=None,
-                      coarse_channel=0, n_hits=0):
+def write_tophit_line(fd: IO[str], tophit_count: int, channel_idx: int, hit_freq: float,
+                      drift_rate: float, snr: float, corr_freq: float | None = None,
+                      freq_start: float | None = None, freq_end: float | None = None,
+                      coarse_channel: int = 0, n_hits: int = 0) -> None:
     r"""
     Write one hit line in the 12-column turboSETI layout.
 
-    Parameters
-    ----------
-    fd : File Descriptor Object
-        File writer handle.
-    tophit_count : int
-        Hit number (from 1).
-    channel_idx : int
-        Channel index within the coarse channel.
-    hit_freq : float
-        Uncorrected (topocentric) frequency at the first time step (MHz).
-    drift_rate : float
-    snr : float
-    corr_freq : float
-        Barycentric frequency (MHz); defaults to hit_freq.
-    freq_start, freq_end : float
-        Lowest / highest frequency the signal occupies (MHz); default to hit_freq.
-    coarse_channel, n_hits : int
-        Coarse channel number and number of hits in it.
+    SEFD and SEFD_freq are always written as 0.
+
+    Args:
+        fd (file): Text file handle open for writing.
+        tophit_count (int): Hit number (from 1).
+        channel_idx (int): Channel index within the coarse channel.
+        hit_freq (float): Uncorrected (topocentric) frequency at the first time step (MHz).
+        drift_rate (float): Drift rate (Hz/s).
+        snr (float): Signal-to-noise ratio.
+        corr_freq (float): Barycentric frequency (MHz); None means hit_freq.
+        freq_start (float): Lowest frequency the signal occupies (MHz); None means hit_freq.
+        freq_end (float): Highest frequency the signal occupies (MHz); None means hit_freq.
+        coarse_channel (int): Coarse channel number.
+        n_hits (int): Number of hits in the coarse channel.
     """
     corr_freq = hit_freq if corr_freq is None else corr_freq
     freq_start = hit_freq if freq_start is None else freq_start
@@ -93,8 +79,15 @@ def write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr,
              f"\t0.0\t0.000000\t{int(coarse_channel)}\t{int(n_hits)}\n")
 
 
-def cmd_tool(args=None):
-    r"""Command line parser"""
+def cmd_tool(args: list[str] | None = None) -> None:
+    r"""Command line parser and entry point for tsdat.
+
+    Writes ``<h5 stem>.dat`` in --outdir. Exits the process with status 1 if either input
+    file is missing or the CSV lacks the columns in DFCOLS.
+
+    Args:
+        args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
+    """
     parser = ArgumentParser(description="Create a turbo_seti .dat file from the hyperseti output CSV and the HDF5 file.")
     parser.add_argument("csv_file", type=str, default=None, help="Input CSV file from hyperseti")
     parser.add_argument("h5_file", type=str, default=None, help="Input HDF5 (or filterbank) file")

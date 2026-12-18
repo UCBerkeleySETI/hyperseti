@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 import time
 from copy import deepcopy
+from types import ModuleType
+from typing import TYPE_CHECKING
+
 import numpy as np
 from astropy import units as u
 
@@ -11,6 +16,10 @@ from .log import get_logger
 
 logger = get_logger('hyperseti.dedoppler')
 
+if TYPE_CHECKING:
+    from .kernels.dedoppler import DedopplerMan
+    from .kernels.smear_corr import SmearCorrMan
+
 
 def drift_denominator(n_time: int) -> int:
     """Number of sample intervals a drift path spans: max(n_time - 1, 1).
@@ -20,21 +29,31 @@ def drift_denominator(n_time: int) -> int:
     step is therefore foff / ((n_time - 1) * tsamp), as in bliss and the Taylor-tree codes
     (which use their padded length). Every integer shift then ends on a distinct channel,
     and the reported drift rate is the slope of the path that was summed.
+
+    Args:
+        n_time (int): Number of time samples.
+
+    Returns:
+        int: Number of sample intervals, at least 1.
     """
     return max(int(n_time) - 1, 1)
 
 
-def drift_offsets(shift, t, n_time: int, xp=np):
+def drift_offsets(shift: int | np.ndarray | cp.ndarray, t: int | np.ndarray | cp.ndarray,
+                  n_time: int, xp: ModuleType = np) -> np.ndarray | cp.ndarray:
     """Channel offset of a drift path at timestep(s) t: round(shift * t / (n_time - 1)).
 
     Rounded half away from zero, so paths are symmetric in the sign of the shift. This is
     the single definition used by the dedoppler, blanking and hit-feature kernels.
 
     Args:
-        shift (int or array): total channel shift between first and last time samples
-        t (int or array): timestep index(es)
-        n_time (int): number of timesteps
-        xp: array module (numpy or cupy)
+        shift (int or array): Total channel shift between first and last time samples.
+        t (int or array): Timestep index(es); broadcast against ``shift``.
+        n_time (int): Number of timesteps.
+        xp (module): Array module (numpy or cupy).
+
+    Returns:
+        np.ndarray | cp.ndarray: int64 channel offset(s), from module ``xp``.
     """
     den = drift_denominator(n_time)
     shift = xp.asarray(shift, dtype='int64')
@@ -42,8 +61,20 @@ def drift_offsets(shift, t, n_time: int, xp=np):
     return xp.sign(shift) * ((xp.abs(shift) * t + den // 2) // den)
 
 
-def drift_to_shift(drift_rate, n_time: int, tsamp_s: float, foff_hz: float):
-    """Convert drift rate(s) in Hz/s to total channel shift(s) over the drift path."""
+def drift_to_shift(drift_rate: float | np.ndarray, n_time: int, tsamp_s: float,
+                   foff_hz: float) -> np.ndarray:
+    """Convert drift rate(s) in Hz/s to total channel shift(s) over the drift path.
+
+    Args:
+        drift_rate (float or array): Drift rate(s) in Hz/s.
+        n_time (int): Number of time samples.
+        tsamp_s (float): Time sample length in s.
+        foff_hz (float): Channel width in Hz (signed).
+
+    Returns:
+        np.ndarray: int64 shift(s) in channels between the first and last time samples,
+        rounded to the nearest integer (0-d for scalar input).
+    """
     return np.round(np.asarray(drift_rate, dtype='float64') * drift_denominator(n_time) * tsamp_s / foff_hz
                     ).astype('int64')
 
@@ -55,8 +86,9 @@ def calc_delta_dd(data_array: DataArray) -> tuple[float, float]:
         data_array (DataArray): Data array with (time, beam_id, frequency) axes
 
     Returns:
-        path_len (float): Time between first and last sample centres, (N - 1) * tsamp, in s
-        delta_dd (float): Minimum step size in dedoppler space (Hz/s): foff / path_len
+        (float, float): ``(path_len, delta_dd)``. ``path_len`` is the time between the
+        first and last sample centres, (N - 1) * tsamp, in s; ``delta_dd`` is the minimum
+        step size in dedoppler space, foff / path_len, in Hz/s (signed like foff).
     """
     n_time = data_array.shape[data_array.dims.index('time')] if 'time' in data_array.dims else data_array.shape[0]
     path_len = drift_denominator(n_time) * data_array.time.step.to('s').value
@@ -64,7 +96,7 @@ def calc_delta_dd(data_array: DataArray) -> tuple[float, float]:
     return path_len, delta_dd
 
 
-def calc_ndrift(data_array: DataArray, max_dd: u.Quantity) -> int:
+def calc_ndrift(data_array: DataArray, max_dd: u.Quantity | float) -> int:
     """Calculate the number of channels a drifting signal will cross.
 
     Args:
@@ -72,7 +104,8 @@ def calc_ndrift(data_array: DataArray, max_dd: u.Quantity) -> int:
         max_dd (astropy.units.Quantity or float): Maximum drift rate (Hz/s)
 
     Returns:
-        min_fdistance (int): Number of frequency channels spanned at drift rate max_dd
+        int: Number of frequency channels spanned at drift rate max_dd (rounded up)
+        between the first and last time samples.
     """
     deltaf = data_array.frequency.step.to('Hz').value
     deltat = data_array.time.step.to('s').value
@@ -85,7 +118,15 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
     """Apply boxcar filter to compensate for doppler smearing (reference implementation).
 
     The pipeline uses the SmearCorrMan kernel via apply_matched_filter(); this slower
-    version is kept for tests and for comparison.
+    version is kept for tests and for comparison. Each drift row is filtered with a
+    boxcar of its smearing width (channels drifted per time sample, truncated).
+
+    Args:
+        data_array (DataArray): Dedoppler array (drift_rate, beam_id, frequency) on the
+            GPU, with ``integration_time`` and ``n_integration`` attrs. Modified in place.
+
+    Returns:
+        DataArray: ``data_array``, filtered.
     """
     cupy = require_cupy("apply_boxcar_drift")
 
@@ -108,7 +149,7 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
 
 
 def apply_matched_filter(dedopp_array: DataArray, boxcar_size: int = 1, smear: bool = False,
-                         mm_sc=None) -> DataArray:
+                         mm_sc: SmearCorrMan | None = None) -> DataArray:
     """Filter a dedoppler plane along frequency for signal width and doppler smearing.
 
     Boxcar filtering along frequency commutes with the dedoppler shift-and-sum, so a
@@ -150,7 +191,20 @@ def apply_matched_filter(dedopp_array: DataArray, boxcar_size: int = 1, smear: b
 
 
 def plan_stepped(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarray:
-    """Create dedoppler plan where step size doubles after N_time."""
+    """Create dedoppler plan where step size doubles after N_time.
+
+    The first N_time trials step by one channel, the next N_time by two, and so on,
+    mirrored for negative shifts. The end points are always included.
+
+    Args:
+        N_time (int): Number of time samples (trials per stage).
+        N_dopp_lower (int): Shift (channels) of the first trial.
+        N_dopp_upper (int): Shift (channels) of the last trial. If below
+            ``N_dopp_lower``, the plan is returned in descending order.
+
+    Returns:
+        np.ndarray: int32 total channel shifts, one per drift trial.
+    """
     reverse = N_dopp_lower > N_dopp_upper
     lo, hi = (N_dopp_upper, N_dopp_lower) if reverse else (N_dopp_lower, N_dopp_upper)
 
@@ -171,30 +225,57 @@ def plan_stepped(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarra
 
 
 def plan_optimal(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarray:
-    """Basic dedoppler plan to check every possible integer drift trial."""
+    """Basic dedoppler plan to check every possible integer drift trial.
+
+    Args:
+        N_time (int): Number of time samples (unused; kept for the plan interface).
+        N_dopp_lower (int): Shift (channels) of the first trial.
+        N_dopp_upper (int): Shift (channels) of the last trial. If below
+            ``N_dopp_lower``, the plan is returned in descending order.
+
+    Returns:
+        np.ndarray: int32 total channel shifts, one per drift trial (inclusive range).
+    """
     if N_dopp_upper >= N_dopp_lower:
         return np.arange(N_dopp_lower, N_dopp_upper + 1, dtype='int32')
     return np.arange(N_dopp_upper, N_dopp_lower + 1, dtype='int32')[::-1]
 
 
-def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = None,
+def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quantity | float | None = None,
               boxcar_size: int = 1, kernel: str = 'dedoppler',
               apply_smearing_corr: bool = False, plan: str = 'stepped',
-              mm=None, mm_sc=None, blank_mask=None, min_valid: int = None) -> DataArray:
+              mm: DedopplerMan | None = None, mm_sc: SmearCorrMan | None = None,
+              blank_mask: cp.ndarray | None = None,
+              min_valid: int | None = None) -> DataArray | tuple[DataArray, DataArray]:
     """Apply brute-force dedoppler kernel to data.
 
     Args:
         data_array (DataArray): DataArray with shape (N_timestep, N_beam, N_channel)
         max_dd (astropy.Quantity or float): Maximum doppler drift in Hz/s to search out to.
-        min_dd (astropy.Quantity or float): Minimum doppler drift to search (default -|max_dd|).
+        min_dd (astropy.Quantity or float): Minimum doppler drift to search, in Hz/s
+            (default ``-|max_dd|``).
         boxcar_size (int): Signal-width boxcar (channels), applied to the dedoppler output
                            together with any smearing correction (see apply_matched_filter).
                            The DDSK / kurtosis output is always unfiltered.
         kernel (str): 'dedoppler', 'kurtosis', or 'ddsk'.
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
         plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
+        mm (DedopplerMan): Optional dedoppler kernel manager to reuse; a new one is
+            created if ``None``.
+        mm_sc (SmearCorrMan): Optional smearing-correction kernel manager to reuse.
         blank_mask (cp.ndarray): Optional boolean mask (time, beam, freq) of blanked samples to skip.
         min_valid (int): Minimum valid samples along a path before normalizing S/N (default max(1, (T+1)//2)).
+
+    Returns:
+        DataArray | tuple[DataArray, DataArray]: Dedoppler array with dims
+        (drift_rate, beam_id, frequency), drift rates in Hz/s. Its ``integration_time``
+        attr is the elapsed time of the input and ``n_integration`` the number of time
+        samples. For ``kernel='ddsk'``, a tuple ``(dedoppler, spectral_kurtosis)``.
+        The data may be a kernel-manager workspace buffer, reused by the next call.
+
+    Raises:
+        ValueError: If ``plan`` is unknown, ``max_dd`` is negative with no ``min_dd``,
+            ``min_dd > max_dd``, or no drift trials lie in the range.
     """
     cupy = require_cupy("dedoppler")
     from .kernels.dedoppler import DedopplerMan
@@ -294,7 +375,20 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
 
 
 def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity) -> DataArray:
-    """Simple dedoppler algorithm for removing a given drift rate via zero-padded integer shifts."""
+    """Simple dedoppler algorithm for removing a given drift rate via zero-padded integer shifts.
+
+    Each time step is shifted by its own rounded drift offset, so the drifting signal
+    lines up near the centre of its drift path. Channels shifted in from outside the
+    band are zero.
+
+    Args:
+        data_array (DataArray): Data, shape (time, beam, frequency); NumPy or CuPy.
+            Its ``.data`` is replaced.
+        drift_rate (u.Quantity): Drift rate to remove; a float is taken to be in Hz/s.
+
+    Returns:
+        DataArray: ``data_array`` with the shifted data.
+    """
     deltaf = float(data_array.frequency.step.to('Hz').value)
     deltat = float(data_array.time.step.to('s').value)
     dr_val = float(drift_rate.to('Hz/s').value) if isinstance(drift_rate, u.Quantity) else float(drift_rate)

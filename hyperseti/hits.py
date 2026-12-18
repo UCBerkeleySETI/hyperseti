@@ -1,4 +1,8 @@
+from __future__ import annotations
+
 import time
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 
@@ -8,11 +12,15 @@ from .log import get_logger
 
 logger = get_logger('hyperseti.hits')
 
+if TYPE_CHECKING:
+    from .kernels.peak_finder import PeakFinderMan
+
 _SIGNAL_EXTENT_KERNEL = None
 _EXTENT_BLOCK = 256
 
 
 def _get_signal_extent_kernel():
+    """Compile (once) and return the CUDA kernel used by ``get_signal_extents``."""
     global _SIGNAL_EXTENT_KERNEL
     if _SIGNAL_EXTENT_KERNEL is None:
         cupy = require_cupy("get_signal_extents")
@@ -62,7 +70,16 @@ def _get_signal_extent_kernel():
 
 
 def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
-    """Create empty pandas DataFrame for hit data."""
+    """Create empty pandas DataFrame for hit data.
+
+    Args:
+        sk_col (bool): Also add a ``ddsk`` (spectral kurtosis) column.
+
+    Returns:
+        pd.DataFrame: Empty table with the core hit columns (``drift_rate``,
+        ``f_start``, ``snr``, ``driftrate_idx``, ``channel_idx``, ``beam_idx``,
+        ``boxcar_size``).
+    """
     cols = {
         'drift_rate': pd.Series([], dtype='float64'),
         'f_start': pd.Series([], dtype='float64'),
@@ -78,14 +95,29 @@ def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
 
 
 def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
-               delta_dd: float = None) -> pd.DataFrame:
+               delta_dd: float | None = None) -> pd.DataFrame:
     """Group hits corresponding to different boxcar widths and return hit with max SNR.
 
     Greedy merge in descending SNR order: the strongest remaining hit is kept, and
-    every remaining hit in the same beam with
+    every remaining hit in the same beam with::
+
         |driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
         |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1
+
     is dropped. Repeat until no hits remain.
+
+    Args:
+        hitlist (pd.DataFrame): Hits with ``snr``, ``driftrate_idx``, ``channel_idx``
+            and ``boxcar_size`` columns (``beam_idx`` optional; default beam 0).
+        use_physical_drift (bool): Compare drift rates as ``round(drift_rate /
+            |delta_dd|)`` instead of ``driftrate_idx``, so hits from dedoppler
+            plans with different trial grids can be merged. Needs ``delta_dd`` and a
+            ``drift_rate`` column; otherwise ``driftrate_idx`` is used.
+        delta_dd (float): Drift-rate grid step in Hz/s, used with
+            ``use_physical_drift``.
+
+    Returns:
+        pd.DataFrame: The kept hits, in descending SNR order (a copy).
     """
     t0 = time.time()
     if len(hitlist) <= 1:
@@ -132,8 +164,30 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
     return hits
 
 
-def get_signal_extent(data, d0: int, p0: int, g0: int, threshold: float = 10, max_extent: int = 512):
-    """Find the extent (bandwidth) of a signal in channels around (d0, p0, g0)."""
+def get_signal_extent(data: np.ndarray | cp.ndarray, d0: int, p0: int, g0: int,
+                      threshold: float = 10, max_extent: int = 512) -> tuple[int, int]:
+    """Find the extent (bandwidth) of a signal in channels around (d0, p0, g0).
+
+    Scans along frequency from the peak in each direction until the first channel
+    not above ``threshold``.
+
+    Args:
+        data (np.ndarray | cp.ndarray): Dedoppler data, shape (drift, beam, frequency).
+        d0 (int): Drift-trial index of the peak.
+        p0 (int): Beam index of the peak.
+        g0 (int): Channel index of the peak within ``data``.
+        threshold (float): S/N level that defines the signal edge.
+        max_extent (int): Maximum number of channels to scan on each side.
+
+    Returns:
+        (int, int): ``(edge_l, edge_u)``, channel offsets from ``g0`` of the first
+        channel at or below threshold on each side (``edge_l`` <= 0, ``edge_u`` >= 0).
+        If no such channel is found within ``max_extent`` (or the band edge), the
+        offset of the scan limit is returned.
+
+    Raises:
+        RuntimeError: If the value at the peak is below ``threshold``.
+    """
     if data[d0, p0, g0] < threshold:
         raise RuntimeError("Signal < threshold. Check indexing is correct")
 
@@ -162,7 +216,25 @@ def get_signal_extent(data, d0: int, p0: int, g0: int, threshold: float = 10, ma
 
 def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame,
                        threshold: float = 10, max_extent: int = 512) -> tuple[np.ndarray, np.ndarray]:
-    """Find lower and upper channel extents for all hits in a single GPU pass (or CPU loop)."""
+    """Find lower and upper channel extents for all hits in a single GPU pass (or CPU loop).
+
+    The GPU kernel is used when the data are a CuPy array; otherwise
+    ``get_signal_extent`` is called per hit. Both give the same result.
+
+    Args:
+        dedopp_array (DataArray): Dedoppler array, shape (drift, beam, frequency).
+        hits (pd.DataFrame): Hits with ``driftrate_idx``, ``beam_idx`` and
+            ``gulp_channel_idx`` columns.
+        threshold (float): S/N level that defines the signal edge.
+        max_extent (int): Maximum number of channels to scan on each side.
+
+    Returns:
+        (np.ndarray, np.ndarray): int32 ``(edge_l, edge_u)`` per hit, as in
+        ``get_signal_extent``.
+
+    Raises:
+        RuntimeError: If any hit's peak value is below ``threshold``.
+    """
     n_hits = len(hits)
     if n_hits == 0:
         return np.zeros(0, dtype='int32'), np.zeros(0, dtype='int32')
@@ -230,8 +302,32 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
 
 
 def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int = 100,
-              sk_data: DataArray = None, mm=None, **kwargs) -> pd.DataFrame:
-    """Search for hits using custom relative maxima kernel."""
+              sk_data: DataArray | cp.ndarray | None = None, mm: PeakFinderMan | None = None,
+              **kwargs) -> pd.DataFrame | None:
+    """Search for hits using custom relative maxima kernel.
+
+    Each beam is searched separately with ``PeakFinderMan.hitsearch``. The search
+    block size is the largest power of two not above ``min_fdistance``. For each hit
+    the table also gets observation times, ``f_end``, coarse-channel columns, numeric
+    header values (``telescope_id``, ``machine_id``, ``nfpc``, ``boxcar_size``,
+    ``n_integration``) copied from ``dedopp_array.attrs``, and signal extents
+    measured at min(threshold, max(5, threshold / 2)).
+
+    Args:
+        dedopp_array (DataArray): Dedoppler array, shape (drift_rate, beam_id, frequency),
+            on the GPU.
+        threshold (float): S/N threshold for hits.
+        min_fdistance (int): Minimum separation between hits, in channels.
+        sk_data (DataArray | cp.ndarray): Optional spectral-kurtosis plane of the same
+            shape; if given, a ``ddsk`` column is added with its value at each hit.
+        mm (PeakFinderMan): Optional kernel manager to reuse; a new one is created if
+            ``None``.
+        ``**kwargs``: Accepted and ignored.
+
+    Returns:
+        pd.DataFrame | None: One row per hit, or ``None`` if no hits were found in any
+        beam.
+    """
     cupy = require_cupy("hitsearch")
     from .kernels.peak_finder import PeakFinderMan
 

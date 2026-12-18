@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import cupy as cp
 import numpy as np
 
@@ -180,9 +182,15 @@ _KERNELS = {'dedoppler': dedoppler_kernel,
 
 
 class DedopplerMan(KernelManager):
-    """Kernel manager for brute-force dedoppler kernels."""
+    """Kernel manager for brute-force dedoppler kernels.
 
-    def __init__(self):
+    Wraps three CUDA kernels selected by ``init(kernel=...)``: ``'dedoppler'`` (sum
+    along each drift path, normalised by sqrt(number of valid samples)), ``'kurtosis'``
+    (spectral kurtosis along each path) and ``'ddsk'`` (both, in one pass).
+    """
+
+    def __init__(self) -> None:
+        """Create the manager; dimensions are set by the first ``init()`` call."""
         super().__init__('DedopplerMan')
         self.N_time = None
         self.N_chan = None
@@ -190,15 +198,25 @@ class DedopplerMan(KernelManager):
         self.N_dopp = None
         self.kernel = None
 
-    def init(self, N_time: int, N_beam: int, N_chan: int, N_dopp: int, kernel='dedoppler'):
+    def init(self, N_time: int, N_beam: int, N_chan: int, N_dopp: int,
+             kernel: str = 'dedoppler') -> None:
         """Initialize (or reinitialize) kernel.
 
+        Allocates float32 output workspace of shape (N_dopp, N_beam, N_chan)
+        (``'dedopp'``, plus ``'dedopp_sk'`` for the ``'ddsk'`` kernel). The grid has one
+        thread per channel along x, tiles of ``D_TILE`` drift trials along y and one beam
+        per z index. Calling again with the same arguments is a no-op.
+
         Args:
-            N_time (int): Number of timesteps in input data
-            N_beam (int): Number of beams in input data
-            N_chan (int): Number of frequency channels
-            N_dopp (int): Number of dedoppler trials
-            kernel (str): One of 'dedoppler', 'kurtosis' or 'ddsk'
+            N_time (int): Number of timesteps in input data.
+            N_beam (int): Number of beams in input data.
+            N_chan (int): Number of frequency channels.
+            N_dopp (int): Number of dedoppler trials.
+            kernel (str): One of 'dedoppler', 'kurtosis' or 'ddsk'.
+
+        Raises:
+            RuntimeError: If ``kernel`` is unknown or ``N_beam`` exceeds the CUDA grid
+                limit (``MAX_GRID_YZ``).
         """
         if kernel not in _KERNELS:
             logger.critical("dedoppler: Unknown kernel={} !!".format(kernel))
@@ -235,20 +253,37 @@ class DedopplerMan(KernelManager):
             self._block = (DEDOPP_BLOCK,)
 
     def execute(self, data_array: DataArray, dd_shifts_gpu: cp.ndarray, boxcar_size: int = 1,
-                blank_mask=None, min_valid: int = None):
+                blank_mask: cp.ndarray | None = None,
+                min_valid: int | None = None) -> cp.ndarray | tuple[cp.ndarray, cp.ndarray]:
         """Execute kernel to compute dedoppler array.
 
+        Samples that fall outside [0, N_chan) or are flagged in ``blank_mask`` are
+        skipped, and only the remaining (valid) samples are counted. For the kurtosis
+        kernels, the per-channel ``level / scale`` from ``data_array.attrs['preprocess']``
+        (if present) is added back so SK is computed on the un-normalised power.
+
         Args:
-            data_array (DataArray): Input data, shape (N_time, N_beam, N_chan)
-            dd_shifts_gpu (cp.ndarray): Total channel shift at t=T for each trial, int32, length N_dopp
+            data_array (DataArray): Input data, shape (N_time, N_beam, N_chan); cast to
+                contiguous float32 on the GPU.
+            dd_shifts_gpu (cp.ndarray): Total channel shift between the first and last
+                time samples for each trial, int32, shape (N_dopp,).
             boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none).
-                               The pipeline no longer uses this: it filters the dedoppler
-                               output instead (hyperseti.dedoppler.apply_matched_filter).
-            blank_mask (cp.ndarray): Optional boolean mask (N_time, N_beam, N_chan) of blanked pixels
-            min_valid (int): Minimum valid samples along path before normalizing S/N
+                The pipeline no longer uses this: it filters the dedoppler
+                output instead (hyperseti.dedoppler.apply_matched_filter).
+            blank_mask (cp.ndarray): Optional boolean mask (N_time, N_beam, N_chan) of
+                blanked pixels; cast to uint8. ``None`` means no samples are blanked.
+            min_valid (int): Minimum valid samples along a path for the dedoppler sum to
+                be kept; paths with fewer are set to 0. ``None`` means
+                max(1, (N_time + 1) // 2).
 
         Returns:
-            cp.ndarray or tuple[cp.ndarray, cp.ndarray]: Workspace dedoppler buffer(s).
+            cp.ndarray | tuple[cp.ndarray, cp.ndarray]: Workspace buffer(s), float32, shape
+            (N_dopp, N_beam, N_chan). The ``'ddsk'`` kernel returns (dedoppler, SK);
+            the others return one array. Buffers are reused by the next ``execute()``.
+            SK values with fewer than two valid samples are NaN.
+
+        Raises:
+            RuntimeError: If the data, shift or mask shapes do not match ``init()``.
         """
         ws = self.workspace
 

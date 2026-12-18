@@ -10,16 +10,23 @@ import importlib
 class LazyModule:
     """Module proxy that imports `name` on first attribute access."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str) -> None:
+        """Record the module name; nothing is imported until first attribute access.
+
+        Args:
+            name (str): Dotted module name to import, e.g. ``'matplotlib.pyplot'``.
+        """
         self._name = name
         self._module = None
 
     def _load(self):
+        """Import the module on first call and return it (cached afterwards)."""
         if self._module is None:
             self._module = importlib.import_module(self._name)
         return self._module
 
-    def __getattr__(self, attr):
+    def __getattr__(self, attr: str):
+        """Forward attribute lookups to the real module, importing it if needed."""
         return getattr(self._load(), attr)
 
     def __repr__(self) -> str:

@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from .data_array import DataArray
@@ -7,15 +11,24 @@ from .rfi import n_accumulations
 
 logger = get_logger('hyperseti.kurtosis')
 
+if TYPE_CHECKING:
+    import cupy as cp
 
-def spectral_kurtosis(x: DataArray):
+
+def spectral_kurtosis(x: DataArray) -> cp.ndarray:
     """GPU Generalized Spectral Kurtosis estimator.
 
+    Computes the generalized SK estimator of Nita & Gary (2010) along the time axis,
+    with the number of accumulations per sample taken from ``rfi.n_accumulations``.
+
     Args:
-        x (DataArray): Data to compute SK on, shape (time, beam_id, frequency)
+        x (DataArray): Data to compute SK on, shape (time, beam_id, frequency). Must be
+            CuPy-backed.
 
     Returns:
-        sk (cp.ndarray): Array of computed SK estimates
+        cp.ndarray: SK estimate per channel, shape (beam_id, frequency) with length-1 axes
+        squeezed. NaN where the channel sums to zero, or everywhere if there is only one
+        time step.
     """
     cp = require_cupy("spectral_kurtosis")
     N_acc = n_accumulations(x)
@@ -35,23 +48,33 @@ def spectral_kurtosis(x: DataArray):
     return sk.squeeze()
 
 
-def sk_flag(data_array: DataArray, n_sigma: float = None,
+def sk_flag(data_array: DataArray, n_sigma: float | None = None,
             n_sigma_upper: float = 10, n_sigma_lower: float = 10,
             flag_upper: bool = True, flag_lower: bool = True,
-            pad_mask: bool = True):
+            pad_mask: bool = True) -> cp.ndarray:
     """Apply spectral kurtosis flagging.
 
+    Thresholds are set in log2(SK), using the Nita & Gary (2010) variance of the
+    generalized SK estimator for the number of time steps and accumulations.
+
     Args:
-        data_array (DataArray): Data with shape (N_timestep, N_beam, N_channel)
-        n_sigma (float): Number of std above/below to flag (overrides n_sigma_upper/lower)
-        n_sigma_upper (float): Number of stdev above SK estimate to flag (upper bound)
-        n_sigma_lower (float): Number of stdev below SK estimate to flag (lower bound)
-        flag_upper (bool): Flag channels with large SK (highly variable signals)
-        flag_lower (bool): Flag channels with small SK (very stable signals)
-        pad_mask (bool): Mask either side of a masked value along frequency (e.g. 00100 -> 01110)
+        data_array (DataArray): Data with shape (N_timestep, N_beam, N_channel), CuPy-backed.
+        n_sigma (float or None): Number of std above/below to flag; if set, overrides
+            n_sigma_upper and n_sigma_lower.
+        n_sigma_upper (float): Number of stdev above SK estimate to flag (upper bound).
+        n_sigma_lower (float): Number of stdev below SK estimate to flag (lower bound).
+        flag_upper (bool): Flag channels with large SK (highly variable signals).
+        flag_lower (bool): Flag channels with small SK (very stable signals). Channels
+            with a non-finite or non-positive SK are also flagged when this is set.
+        pad_mask (bool): Mask either side of a masked value along frequency (e.g. 00100 -> 01110).
 
     Returns:
-        mask (cp.ndarray): Boolean mask array (1D for single beam, 2D (N_beam, N_channel) for multi-beam)
+        cp.ndarray: Boolean mask (True = flagged), 1D (N_channel,) for single beam,
+        2D (N_beam, N_channel) for multi-beam.
+
+    Raises:
+        ValueError: if the data have fewer than 2 time steps.
+        RuntimeError: if both flag_upper and flag_lower are False.
     """
     cp = require_cupy("sk_flag")
     if n_sigma is not None:

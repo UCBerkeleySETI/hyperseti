@@ -1,3 +1,4 @@
+"""HDF5 hit database: hit tables from many observations in one file."""
 import getpass
 import html
 import os
@@ -29,8 +30,19 @@ def _safe_username() -> str:
         return os.environ.get('USER') or os.environ.get('USERNAME') or 'unknown'
 
 
-def generate_metadata(input_filename: str = None, input_filepath: str = None) -> dict:
-    """Create basic provenance metadata for an observation group."""
+def generate_metadata(input_filename: str | None = None, input_filepath: str | None = None) -> dict:
+    """Create basic provenance metadata for an observation group.
+
+    Records the username, host name, Python and hyperseti versions, working directory
+    and creation time (UTC, ISO 8601).
+
+    Args:
+        input_filename (str or None): input file name to record (omitted if None).
+        input_filepath (str or None): input file directory to record (omitted if None).
+
+    Returns:
+        dict: metadata, suitable for HDF5 group attributes.
+    """
     user_dict = {
         'username': _safe_username(),
         'host': socket.gethostname(),
@@ -63,7 +75,7 @@ class HitDatabase(object):
         hit_db.browse_obs()      - Return a HitBrowser object to browse/plot data
     """
 
-    def __init__(self, filename, mode: str = 'r'):
+    def __init__(self, filename: str | os.PathLike, mode: str = 'r'):
         """Initialize HitDatabase object.
 
         Args:
@@ -77,7 +89,7 @@ class HitDatabase(object):
             self.h5.attrs['CLASS'] = 'HYPERSETI_DB'
             self.h5.attrs['VERSION'] = HYPERSETI_VERSION
 
-    def close(self):
+    def close(self) -> None:
         """Close the underlying HDF5 file if still open."""
         h5 = getattr(self, 'h5', None)
         if h5 is not None:
@@ -90,7 +102,7 @@ class HitDatabase(object):
     def __del__(self):
         self.close()
 
-    def __enter__(self):
+    def __enter__(self) -> "HitDatabase":
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -98,6 +110,7 @@ class HitDatabase(object):
 
     @property
     def _is_open(self) -> bool:
+        """True if the HDF5 file is open."""
         h5 = getattr(self, 'h5', None)
         return bool(h5 is not None and h5.id.valid)
 
@@ -118,6 +131,7 @@ class HitDatabase(object):
         return f"< HitDatabase: {self.filename} N_obs: {len(self)} >"
 
     def _repr_html_(self) -> str:
+        """HTML summary table for Jupyter."""
         fn = html.escape(self.filename)
         if not self._is_open:
             return f"<div><strong>HitDatabase</strong>: <code>{fn}</code> (closed)</div>"
@@ -127,13 +141,21 @@ class HitDatabase(object):
             return header + "<div><em>Empty database</em></div>"
         return header + df._repr_html_()
 
-    def list_obs(self) -> list:
-        """List all observations in the file."""
+    def list_obs(self) -> list[str]:
+        """List all observations in the file.
+
+        Returns:
+            list[str]: observation IDs (HDF5 group names).
+        """
         return list(self.h5.keys())
 
-    def add_obs(self, obs_id: str, hit_table: pd.DataFrame, input_filename=None,
-                config: dict = None, overwrite: bool = False, compression: str = 'lzf'):
+    def add_obs(self, obs_id: str, hit_table: pd.DataFrame, input_filename: str | os.PathLike | None = None,
+                config: dict | None = None, overwrite: bool = False, compression: str | None = 'lzf') -> None:
         """Add an observation hit table to the database.
+
+        Each column is stored as one dataset, with the dtype, description and units from
+        the hit_db schema where the column is known; other string columns are stored as
+        UTF-8. Provenance from generate_metadata() is stored as group attributes.
 
         Args:
             obs_id (str): Unique name for observation (e.g. input filterbank filename).
@@ -142,6 +164,9 @@ class HitDatabase(object):
             config (dict): Pipeline config dict stored as YAML in group attrs.
             overwrite (bool): If True, replace an existing obs_id instead of raising.
             compression (str or None): HDF5 dataset compression for numeric columns.
+
+        Raises:
+            ValueError: if obs_id already exists and overwrite is False.
         """
         if obs_id in self.h5:
             if overwrite:
@@ -190,14 +215,31 @@ class HitDatabase(object):
             obs_group.attrs['input_filepath'] = os.path.dirname(abs_path)
             obs_group.attrs['input_filename'] = os.path.basename(abs_path)
 
-    def remove_obs(self, obs_id: str):
-        """Delete an observation group from the database."""
+    def remove_obs(self, obs_id: str) -> None:
+        """Delete an observation group from the database.
+
+        Args:
+            obs_id (str): observation to delete.
+
+        Raises:
+            KeyError: if obs_id is not in the database.
+        """
         if obs_id not in self.h5:
             raise KeyError(f"Observation '{obs_id}' not found in {self.filename}")
         del self.h5[obs_id]
 
     def get_obs(self, obs_id: str) -> pd.DataFrame:
-        """Retrieve a hit DataFrame for obs_id from the HDF5 database."""
+        """Retrieve a hit DataFrame for obs_id from the HDF5 database.
+
+        Schema columns come first, in schema order, then any other stored columns.
+        Byte strings are decoded as UTF-8.
+
+        Args:
+            obs_id (str): observation to read.
+
+        Returns:
+            pd.DataFrame: the hit table.
+        """
         obs_group = self.h5[obs_id]
         obs_dict = {}
         schema = get_schema()
@@ -225,26 +267,53 @@ class HitDatabase(object):
         return pd.DataFrame(obs_dict)
 
     def get_obs_metadata(self, obs_id: str) -> dict:
-        """Retrieve metadata attributes dictionary for obs_id."""
+        """Retrieve metadata attributes dictionary for obs_id.
+
+        Args:
+            obs_id (str): observation to read.
+
+        Returns:
+            dict: the group's HDF5 attributes (provenance, input file, pipeline config YAML).
+        """
         return dict(self.h5[obs_id].attrs.items())
 
     def get_obs_schema(self, obs_id: str) -> dict:
-        """Retrieve stored dataset attributes and dtypes for obs_id."""
+        """Retrieve stored dataset attributes and dtypes for obs_id.
+
+        Args:
+            obs_id (str): observation to read.
+
+        Returns:
+            dict: {column: {'description': ..., 'units': ..., 'dtype': np.dtype}}, with the
+            attributes stored on each column's dataset.
+        """
         d = {}
         for dset_name, dset in self.h5[obs_id].items():
             d[dset_name] = dict(dset.attrs)
             d[dset_name]['dtype'] = dset.dtype
         return d
 
-    def get_obs_config(self, obs_id: str):
-        """Retrieve pipeline config dict for obs_id, or None if not stored."""
+    def get_obs_config(self, obs_id: str) -> dict | None:
+        """Retrieve pipeline config dict for obs_id, or None if not stored.
+
+        Args:
+            obs_id (str): observation to read.
+
+        Returns:
+            dict or None: the pipeline config parsed from YAML, or None if not stored.
+        """
         attrs = self.h5[obs_id].attrs
         if 'pipeline_config' not in attrs:
             return None
         return yaml.safe_load(attrs['pipeline_config'])
 
     def summary(self) -> pd.DataFrame:
-        """Return a summary DataFrame with one row per observation."""
+        """Return a summary DataFrame with one row per observation.
+
+        Returns:
+            pd.DataFrame: columns obs_id, n_hits, max_snr, min_freq_mhz and max_freq_mhz
+            (range of f_start), input_filename and created_at.
+        """
         rows = []
         for obs_id in self.list_obs():
             grp = self.h5[obs_id]
@@ -271,8 +340,17 @@ class HitDatabase(object):
             })
         return pd.DataFrame(rows)
 
-    def to_dataframe(self, obs_ids: list = None) -> pd.DataFrame:
-        """Concatenate hit tables across observations, adding an 'obs_id' column."""
+    def to_dataframe(self, obs_ids: list[str] | None = None) -> pd.DataFrame:
+        """Concatenate hit tables across observations, adding an 'obs_id' column.
+
+        Also available as ``get_all_obs``.
+
+        Args:
+            obs_ids (list[str] or None): observations to include (None: all).
+
+        Returns:
+            pd.DataFrame: all hits, with obs_id as the first column (empty if no observations).
+        """
         ids = self.list_obs() if obs_ids is None else list(obs_ids)
         dfs = []
         for obs_id in ids:
@@ -285,15 +363,23 @@ class HitDatabase(object):
 
     get_all_obs = to_dataframe
 
-    def query(self, expr: str, obs_ids: list = None) -> pd.DataFrame:
-        """Run a pandas query expression across all (or selected) observations."""
+    def query(self, expr: str, obs_ids: list[str] | None = None) -> pd.DataFrame:
+        """Run a pandas query expression across all (or selected) observations.
+
+        Args:
+            expr (str): expression for ``pd.DataFrame.query``, e.g. 'snr > 20'.
+            obs_ids (list[str] or None): observations to search (None: all).
+
+        Returns:
+            pd.DataFrame: matching hits, with an obs_id column and a fresh index.
+        """
         df = self.to_dataframe(obs_ids=obs_ids)
         if len(df) == 0:
             return df
         return df.query(expr).reset_index(drop=True)
 
-    def browse_obs(self, obs_id: str, data_array: DataArray = None,
-                   data_dir=None) -> HitBrowser:
+    def browse_obs(self, obs_id: str, data_array: DataArray | None = None,
+                   data_dir: str | os.PathLike | None = None) -> HitBrowser:
         """Return a HitBrowser for obs_id.
 
         Args:
@@ -301,6 +387,13 @@ class HitDatabase(object):
             data_array (DataArray): Optional pre-loaded DataArray to pair with hits.
             data_dir (str or PathLike): Optional directory containing the input file
                                         (useful when files moved from their original host).
+                                        If None, the stored input file path is used.
+
+        Returns:
+            HitBrowser: the stored hits paired with the data and pipeline config.
+
+        Raises:
+            FileNotFoundError: if no data_array is given and the input file cannot be found.
         """
         md = self.get_obs_metadata(obs_id)
         hit_table = self.get_obs(obs_id)

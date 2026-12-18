@@ -8,7 +8,12 @@ Provides CPU/NumPy/SciPy/scikit-learn primitives used by HDBSCANEventSearch:
   - find_frequency_combs: detection of drifting or static narrowband combs at fixed offsets
   - cluster_track_properties_hdbscan: non-local HDBSCAN clustering in signal-property space
 """
+from __future__ import annotations
+
 import inspect
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_matrix
@@ -18,7 +23,10 @@ from scipy.spatial import cKDTree
 from .log import get_logger
 logger = get_logger('hyperseti.cadence_cluster')
 
-def _make_hdbscan(**kwargs):
+if TYPE_CHECKING:
+    from sklearn.cluster import HDBSCAN
+
+def _make_hdbscan(**kwargs) -> HDBSCAN:
     """ Instantiate sklearn HDBSCAN without triggering FutureWarning on sklearn >= 1.9 """
     from sklearn.cluster import HDBSCAN   # slow import, so only when clustering
     if 'copy' in inspect.signature(HDBSCAN).parameters:
@@ -26,7 +34,10 @@ def _make_hdbscan(**kwargs):
     return HDBSCAN(**kwargs)
 
 
-def midpoint_frequency_diff(f1_mhz, drift1, t1_s, f2_mhz, drift2, t2_s):
+def midpoint_frequency_diff(f1_mhz: float | np.ndarray, drift1: float | np.ndarray,
+                            t1_s: float | np.ndarray, f2_mhz: float | np.ndarray,
+                            drift2: float | np.ndarray,
+                            t2_s: float | np.ndarray) -> float | np.ndarray:
     """ Signed frequency discrepancy (Hz) at the time midpoint between two observations
 
     Evaluates each hit's linear drift trajectory at the midpoint time
@@ -39,13 +50,20 @@ def midpoint_frequency_diff(f1_mhz, drift1, t1_s, f2_mhz, drift2, t2_s):
     magnitude under (1 <-> 2), and reduces smoothly to (f2 - f1) * 1e6 when
     t1_s == t2_s.
 
+    Inputs broadcast against each other (NumPy rules).
+
     Args:
-        f1_mhz, f2_mhz: Frequencies (MHz) at reference times t1_s, t2_s
-        drift1, drift2: Drift rates (Hz/s)
-        t1_s, t2_s: Reference times (s, e.g. scan midpoints relative to cadence start)
+        f1_mhz (float or np.ndarray): Frequency (MHz) of the first hit at time t1_s
+        drift1 (float or np.ndarray): Drift rate (Hz/s) of the first hit
+        t1_s (float or np.ndarray): Reference time of the first hit (s, e.g. scan
+            midpoint relative to cadence start)
+        f2_mhz (float or np.ndarray): Frequency (MHz) of the second hit at time t2_s
+        drift2 (float or np.ndarray): Drift rate (Hz/s) of the second hit
+        t2_s (float or np.ndarray): Reference time of the second hit (s)
 
     Returns:
-        float or np.ndarray: Signed frequency difference at the time midpoint (Hz)
+        float or np.ndarray: Signed frequency difference at the time midpoint (Hz);
+        a float if all inputs are scalars
     """
     f1 = np.asarray(f1_mhz, dtype='float64')
     f2 = np.asarray(f2_mhz, dtype='float64')
@@ -59,7 +77,7 @@ def midpoint_frequency_diff(f1_mhz, drift1, t1_s, f2_mhz, drift2, t2_s):
     return diff
 
 
-def _transform_sk(values) -> np.ndarray:
+def _transform_sk(values: np.ndarray | Sequence[float]) -> np.ndarray:
     """ Stabilized spectral kurtosis transform log1p(max(sk, 0)), preserving NaNs """
     arr = np.asarray(values, dtype='float64')
     out = np.full(arr.shape, np.nan, dtype='float64')
@@ -69,7 +87,7 @@ def _transform_sk(values) -> np.ndarray:
     return out
 
 
-def _resolve_sk_column(df: pd.DataFrame, sk_col='auto'):
+def _resolve_sk_column(df: pd.DataFrame, sk_col: str | None = 'auto') -> str | None:
     """ Resolve which spectral kurtosis column ('ddsk' or 'hit_sk') to use, or None """
     if sk_col is None:
         return None
@@ -82,7 +100,8 @@ def _resolve_sk_column(df: pd.DataFrame, sk_col='auto'):
     return None
 
 
-def _extract_extra_features(df: pd.DataFrame, extra_features):
+def _extract_extra_features(df: pd.DataFrame,
+                            extra_features: dict | None) -> tuple[list[str], list[np.ndarray], list[float]]:
     """ Extract and transform optional feature columns from a hit table
 
     Args:
@@ -117,8 +136,9 @@ def _extract_extra_features(df: pd.DataFrame, extra_features):
 
 
 def pairwise_track_distance(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
-                            freq_tol_hz: float, drift_tol: float, accel_tol: float=0.0,
-                            feature_arrays=None, feature_scales=None) -> np.ndarray:
+                            freq_tol_hz: float, drift_tol: float, accel_tol: float = 0.0,
+                            feature_arrays: Sequence[np.ndarray] | None = None,
+                            feature_scales: Sequence[float] | None = None) -> np.ndarray:
     """ Build symmetric pairwise normalized distance matrix for track clustering
 
     For each pair (i, j):
@@ -243,14 +263,41 @@ def _split_euclidean_clusters_by_max_distance(X: np.ndarray, labels: np.ndarray,
 
 
 def cluster_tracks_hdbscan(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
-                           freq_tol_hz: float, drift_tol: float, accel_tol: float=0.0,
-                           feature_arrays=None, feature_scales=None,
-                           min_cluster_size: int=2, min_samples: int=2,
-                           cluster_selection_epsilon: float=1.0, max_distance: float=2.0,
-                           max_dense_block: int=3000):
+                           freq_tol_hz: float, drift_tol: float, accel_tol: float = 0.0,
+                           feature_arrays: Sequence[np.ndarray] | None = None,
+                           feature_scales: Sequence[float] | None = None,
+                           min_cluster_size: int = 2, min_samples: int = 2,
+                           cluster_selection_epsilon: float = 1.0, max_distance: float | None = 2.0,
+                           max_dense_block: int = 3000) -> tuple[np.ndarray, np.ndarray]:
     """ Partition hits into frequency blocks and cluster tracks across scans with HDBSCAN
 
+    Hits are projected to the cadence midpoint along their drift rates and split into
+    blocks wherever consecutive projected frequencies are more than
+    ``max(5 * (freq_tol_hz + (drift_tol + accel_tol * span) * span), 10 * freq_tol_hz)``
+    apart (span: cadence length, s). Blocks of up to max_dense_block hits are
+    clustered on the pairwise_track_distance matrix; larger blocks on a Euclidean
+    approximation (projected frequency and drift scaled by their tolerances, plus the
+    scaled features, with NaNs replaced by the median).
+
+    Args:
+        f_mid_hz (np.ndarray): Hit midpoint frequency offsets (Hz) from a common reference
+        t_mid_s (np.ndarray): Hit (scan) midpoint times (s) from a common reference
+        drift_rate (np.ndarray): Drift rates (Hz/s)
+        freq_tol_hz (float): Frequency matching scale at dt=0 (Hz)
+        drift_tol (float): Drift-rate tolerance (Hz/s)
+        accel_tol (float): Drift-rate acceleration allowance (Hz/s^2)
+        feature_arrays (sequence of np.ndarray): Optional per-hit feature arrays
+        feature_scales (sequence of float): Scale divisor for each feature array
+        min_cluster_size (int): HDBSCAN min_cluster_size (at least 2 is used)
+        min_samples (int): HDBSCAN min_samples (capped at the block size)
+        cluster_selection_epsilon (float): HDBSCAN cluster_selection_epsilon
+        max_distance (float or None): Clusters are split into connected components
+            with steps <= max_distance (None: no split)
+        max_dense_block (int): Largest block clustered with a dense distance matrix
+
     Returns:
+        (np.ndarray, np.ndarray): (cluster_id, track_id), where
+
         cluster_id (np.ndarray): Global cluster ID (>= 0, or -1 for singleton/noise)
         track_id (np.ndarray): Unique track ID (>= 0) for every cluster and singleton
     """
@@ -335,9 +382,30 @@ def cluster_tracks_hdbscan(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate
 
 def summarize_tracks(track_id: np.ndarray, cluster_id: np.ndarray, scan_idx: np.ndarray,
                      is_on: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np.ndarray,
-                     drift_rate: np.ndarray, sk_transformed=None,
-                     extra_arrays=None) -> pd.DataFrame:
-    """ Aggregate hit-level arrays into one summary row per track_id """
+                     drift_rate: np.ndarray, sk_transformed: np.ndarray | None = None,
+                     extra_arrays: Sequence[np.ndarray] | None = None) -> pd.DataFrame:
+    """ Aggregate hit-level arrays into one summary row per track_id
+
+    All arguments are per-hit arrays of the same length.
+
+    Args:
+        track_id (np.ndarray): Track ID of each hit (from cluster_tracks_hdbscan)
+        cluster_id (np.ndarray): Cluster ID of each hit (-1 for singletons)
+        scan_idx (np.ndarray): Scan index of each hit
+        is_on (np.ndarray): Boolean, True for hits in ON scans
+        f_mid_hz (np.ndarray): Midpoint frequency offsets (Hz)
+        t_mid_s (np.ndarray): Midpoint times (s)
+        drift_rate (np.ndarray): Drift rates (Hz/s)
+        sk_transformed (np.ndarray or None): Optional transformed SK (see _transform_sk)
+        extra_arrays (sequence of np.ndarray): Optional extra per-hit features
+
+    Returns:
+        pd.DataFrame: one row per track, sorted by track_id, with columns track_id,
+        cluster_id, t_mid_s (mean), f_mid_hz (median frequency projected to t_mid_s),
+        drift_rate (median), sk_val (median of finite SK, NaN if none), has_off, has_on,
+        n_on_scans, n_off_scans, n_hits, and extra_0, extra_1, ... (medians of the
+        extra arrays)
+    """
     n_hits = len(track_id)
     extra_arrays = list(extra_arrays or ())
     if n_hits == 0:
@@ -393,11 +461,12 @@ def summarize_tracks(track_id: np.ndarray, cluster_id: np.ndarray, scan_idx: np.
 
 
 def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
-                         has_off: np.ndarray, sk_val=None, min_spacing_hz: float=20.0,
-                         max_spacing_hz: float=1e5, tol_hz: float=10.0,
-                         drift_tol: float=0.05, accel_tol: float=0.0,
-                         ddsk_tol: float=None, min_size: int=3, max_gap: int=3,
-                         known_spacings_hz=None) -> dict:
+                         has_off: np.ndarray, sk_val: np.ndarray | None = None,
+                         min_spacing_hz: float = 20.0,
+                         max_spacing_hz: float = 1e5, tol_hz: float = 10.0,
+                         drift_tol: float = 0.05, accel_tol: float = 0.0,
+                         ddsk_tol: float | None = None, min_size: int = 3, max_gap: int = 3,
+                         known_spacings_hz: Sequence[float] | None = None) -> dict:
     """ Detect drifting or static frequency combs across track summaries
 
     Pairs of tracks are compared using exact midpoint frequency offset and matched
@@ -662,8 +731,8 @@ def _prune_dense_blocks_by_support(idx: np.ndarray, f_cadence_mid: np.ndarray,
                                    f_mid: np.ndarray, t_mid: np.ndarray, drift: np.ndarray,
                                    scan_idx: np.ndarray, req_on: int,
                                    freq_tol_hz: float, drift_tol: float, accel_tol: float,
-                                   feature_arrays, feature_scales,
-                                   max_distance: float, max_dense_block: int) -> np.ndarray:
+                                   feature_arrays: Sequence[np.ndarray], feature_scales: Sequence[float],
+                                   max_distance: float | None, max_dense_block: int) -> np.ndarray:
     """ Keep only ON indices belonging to kinematic groups spanning >= req_on ON scans """
     if req_on <= 1 or len(idx) == 0:
         return idx
@@ -702,11 +771,12 @@ def _prune_dense_blocks_by_support(idx: np.ndarray, f_cadence_mid: np.ndarray,
 
 def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
                          scan_idx: np.ndarray, is_on: np.ndarray,
-                         freq_tol_hz: float, drift_tol: float, accel_tol: float=0.0,
-                         feature_arrays=None, feature_scales=None,
-                         req_on: int=1, remove_zero_drift: bool=True, zero_drift_tol: float=0.0,
-                         max_distance: float=2.0, pre_off_distance: float=1.0,
-                         max_dense_block: int=3000) -> dict:
+                         freq_tol_hz: float, drift_tol: float, accel_tol: float = 0.0,
+                         feature_arrays: Sequence[np.ndarray] | None = None,
+                         feature_scales: Sequence[float] | None = None,
+                         req_on: int = 1, remove_zero_drift: bool = True, zero_drift_tol: float = 0.0,
+                         max_distance: float | None = 2.0, pre_off_distance: float | None = 1.0,
+                         max_dense_block: int = 3000) -> dict:
     """ Fast O(N log N) pre-HDBSCAN filter to prune obvious non-candidates and RFI
 
     Eliminates:
@@ -719,6 +789,32 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
 
     Returns a mask `hdbscan_mask` containing only surviving ON candidates plus OFF hits
     within the HDBSCAN block window `w_block` of at least one surviving ON candidate.
+
+    Args:
+        f_mid_hz (np.ndarray): Hit midpoint frequency offsets (Hz) from a common reference
+        t_mid_s (np.ndarray): Hit (scan) midpoint times (s) from a common reference
+        drift_rate (np.ndarray): Drift rates (Hz/s)
+        scan_idx (np.ndarray): Scan index of each hit
+        is_on (np.ndarray): Boolean, True for hits in ON scans
+        freq_tol_hz (float): Frequency matching scale at dt=0 (Hz)
+        drift_tol (float): Drift-rate tolerance (Hz/s)
+        accel_tol (float): Drift-rate acceleration allowance (Hz/s^2)
+        feature_arrays (sequence of np.ndarray): Optional per-hit feature arrays
+        feature_scales (sequence of float): Scale divisor for each feature array
+        req_on (int): Distinct ON scans a candidate group must span (<= 1 disables step 2)
+        remove_zero_drift (bool): Apply step 1
+        zero_drift_tol (float): ON hits with |drift_rate| <= this (Hz/s) are zero-drift
+        max_distance (float or None): Largest normalized step inside a group (step 2)
+        pre_off_distance (float or None): Normalized OFF-match distance for step 3
+            (None or <= 0 disables it)
+        max_dense_block (int): Largest block handled with a dense distance matrix
+
+    Returns:
+        dict: boolean (N,) arrays 'cand_on_mask' (surviving ON candidates),
+        'hdbscan_mask' (hits to pass to HDBSCAN), 'pre_zero_drift', 'pre_incomplete_on'
+        and 'pre_off_match' (hits removed by steps 1, 2 and 3), and 'stats' (dict of
+        counts: n_total, n_on, n_zero_drift, n_incomplete_on, n_pre_off_veto,
+        n_cand_on, n_to_hdbscan)
     """
     n = len(f_mid_hz)
     empty_bool = np.zeros(n, dtype=bool)
@@ -889,15 +985,38 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
 
 def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np.ndarray,
                           drift_rate: np.ndarray, freq_tol_hz: float, drift_tol: float,
-                          accel_tol: float=0.0, feature_arrays=None, feature_scales=None,
-                          max_distance: float=2.0, start_track_id: int=0,
-                          anchor_drifts=None, drift_margin: float=None,
-                          max_dense_block: int=3000):
+                          accel_tol: float = 0.0, feature_arrays: Sequence[np.ndarray] | None = None,
+                          feature_scales: Sequence[float] | None = None,
+                          max_distance: float | None = 2.0, start_track_id: int = 0,
+                          anchor_drifts: np.ndarray | None = None, drift_margin: float | None = None,
+                          max_dense_block: int = 3000) -> tuple[np.ndarray, np.ndarray]:
     """ Group OFF-scan hits into track IDs without running HDBSCAN
 
     Optionally prunes OFF hits to those whose drift_rate is within drift_margin of at
     least one drift rate in anchor_drifts, then groups nearby detections across scans
     via connected components.
+
+    Args:
+        off_idx (np.ndarray): Indexes of the OFF hits in the per-hit arrays
+        f_mid_hz (np.ndarray): Midpoint frequency offsets (Hz) of all hits
+        t_mid_s (np.ndarray): Midpoint times (s) of all hits
+        drift_rate (np.ndarray): Drift rates (Hz/s) of all hits
+        freq_tol_hz (float): Frequency matching scale at dt=0 (Hz)
+        drift_tol (float): Drift-rate tolerance (Hz/s)
+        accel_tol (float): Drift-rate acceleration allowance (Hz/s^2)
+        feature_arrays (sequence of np.ndarray): Optional per-hit feature arrays
+        feature_scales (sequence of float): Scale divisor for each feature array
+        max_distance (float or None): Largest normalized step inside a track (None: each
+            frequency block is one track)
+        start_track_id (int): First track ID to assign
+        anchor_drifts (np.ndarray or None): Drift rates (Hz/s) to keep OFF hits near
+        drift_margin (float or None): Drift-rate margin (Hz/s) around anchor_drifts; the
+            drift pruning is applied only when both are given
+        max_dense_block (int): Largest block handled with a dense distance matrix
+
+    Returns:
+        (np.ndarray, np.ndarray): the kept OFF hit indexes (sorted by frequency projected
+        to the cadence midpoint) and their track IDs, starting at start_track_id
     """
     if len(off_idx) == 0:
         return np.empty(0, dtype='int64'), np.empty(0, dtype='int64')
@@ -985,9 +1104,9 @@ def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np
     return sorted_off, tid_map
 
 
-def cluster_track_properties_hdbscan(feature_matrix: np.ndarray, min_cluster_size: int=3,
-                                     epsilon: float=1.0, max_distance: float=2.0,
-                                     anchor_mask: np.ndarray=None) -> np.ndarray:
+def cluster_track_properties_hdbscan(feature_matrix: np.ndarray, min_cluster_size: int = 3,
+                                     epsilon: float = 1.0, max_distance: float | None = 2.0,
+                                     anchor_mask: np.ndarray | None = None) -> np.ndarray:
     """ Non-local HDBSCAN clustering of tracks in normalized signal-property space
 
     Args:
@@ -996,7 +1115,8 @@ def cluster_track_properties_hdbscan(feature_matrix: np.ndarray, min_cluster_siz
         epsilon (float): HDBSCAN cluster_selection_epsilon
         max_distance (float or None): Maximum Euclidean radius-graph step within a cluster
         anchor_mask (np.ndarray or None): Optional (M,) bool mask of candidate ON tracks;
-            when set, only tracks within 3 * max_distance of an anchor are clustered.
+            when set (and max_distance is not None), only tracks within
+            max(3 * max_distance, 5) of an anchor are clustered.
 
     Returns:
         labels (np.ndarray): (M,) int64 array of property cluster IDs (-1 for noise/missing)

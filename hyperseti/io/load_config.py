@@ -80,6 +80,10 @@ def default_config(preset: str = 'standard', **overrides) -> dict:
 
     Returns:
         dict: Deep copy of the resolved pipeline config.
+
+    Raises:
+        ValueError: If ``preset`` or an override name is unknown, or a ``screening``
+            override is not a rule name, dict or None.
     """
     if preset not in CONFIG_PRESETS:
         raise ValueError(f"Unknown preset '{preset}'. Available presets: {sorted(CONFIG_PRESETS)}")
@@ -87,11 +91,11 @@ def default_config(preset: str = 'standard', **overrides) -> dict:
     return _apply_overrides(cfg, overrides)
 
 
-def load_config(filename: str) -> dict:
+def load_config(filename: str | os.PathLike) -> dict:
     """Load a YAML config file.
 
     Args:
-        filename (str): Path to YAML configuration file.
+        filename (str or PathLike): Path to YAML configuration file.
 
     Returns:
         dict: Loaded configuration dictionary.
@@ -101,7 +105,8 @@ def load_config(filename: str) -> dict:
     return config
 
 
-def resolve_config(config=None, preset: str = 'standard', **overrides) -> dict:
+def resolve_config(config: dict | str | os.PathLike | None = None, preset: str = 'standard',
+                   **overrides) -> dict:
     """Resolve a pipeline config from ``None``, a preset name, a YAML path, or a dict.
 
     Args:
@@ -109,10 +114,18 @@ def resolve_config(config=None, preset: str = 'standard', **overrides) -> dict:
             (``'standard'``, ``'cadence'``, ``'gbt'``, ``'wideband'``), path to a
             YAML file, or ``None`` to use ``default_config(preset)``.
         preset (str): Preset used when ``config is None``.
-        **overrides: Flat overrides applied on top of the resolved config.
+        **overrides: Flat overrides applied on top of the resolved config (see
+            default_config). Overrides whose value is ``None`` are ignored here.
 
     Returns:
-        dict: Resolved pipeline configuration dictionary.
+        dict: Resolved pipeline configuration dictionary, with any keys the config
+        leaves out filled from DEFAULT_CONFIG (merge_config).
+
+    Raises:
+        FileNotFoundError: If ``config`` is a string that is neither a preset name nor
+            an existing file.
+        TypeError: If ``config`` is of any other type.
+        ValueError: If ``preset`` or an override name is unknown.
     """
     if config is None:
         cfg = default_config(preset)

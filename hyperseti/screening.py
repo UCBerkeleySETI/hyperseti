@@ -93,8 +93,21 @@ _FLOAT_PARAMS = (
 _BOOL_PARAMS = ('drop_zero_drift', 'reject')
 
 
-def load_rules(rules) -> dict:
-    """ Load a rule set from a dict, a YAML file path, or the name of a bundled rule set """
+def load_rules(rules: dict | str | os.PathLike | list | tuple) -> dict | list[dict]:
+    """ Load a rule set from a dict, a YAML file path, or the name of a bundled rule set
+
+    Args:
+        rules (dict, str, PathLike, list or tuple): a rule set dict (returned as is), a
+            path to a YAML file, the name of a rule set in RULES_DIR (with or without
+            ``.yaml``), or a list / tuple of any of these.
+
+    Returns:
+        dict or list of dict: the rule set, or a list of rule sets for list input.
+
+    Raises:
+        FileNotFoundError: If a path or name matches neither an existing file nor a
+            bundled rule set.
+    """
     if isinstance(rules, dict):
         return rules
     if isinstance(rules, (list, tuple)):
@@ -109,7 +122,7 @@ def load_rules(rules) -> dict:
         return yaml.safe_load(fh)
 
 
-def _applies(tel, obs_tel_id) -> bool:
+def _applies(tel, obs_tel_id: int | None) -> bool:
     """ True if a rule's telescope matches the observation (rules without one always apply) """
     if tel is None:
         return True
@@ -119,7 +132,7 @@ def _applies(tel, obs_tel_id) -> bool:
     return any(telescope_id(t) == obs_tel_id for t in tels)
 
 
-def _parse_tel_id(t):
+def _parse_tel_id(t) -> int | None:
     """Parse a telescope name or sigproc ID into an int ID, or None if missing/NaN."""
     if t is None:
         return None
@@ -141,7 +154,7 @@ def _parse_tel_id(t):
     return telescope_id(t)
 
 
-def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int):
+def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray, np.ndarray, int | None]:
     """Extract per-hit integer telescope IDs, validity mask, and first valid ID."""
     if telescope is not None:
         tid = _parse_tel_id(telescope)
@@ -195,7 +208,8 @@ _PATH_SNR_RE = re.compile(r'^b(\d+)_path_snr$')
 
 
 def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_tol: float = 0.05,
-                          group_by=None, chunk: int = 4096) -> (np.ndarray, np.ndarray):
+                          group_by: str | list[str] | None = None,
+                          chunk: int = 4096) -> tuple[np.ndarray, np.ndarray]:
     """ Count the beams each hit is seen in, and its S/N contrast against the other beams
 
     Two hits coincide if |f_start_i - f_start_j| <= freq_tol_hz and
@@ -206,9 +220,12 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
         freq_tol_hz (float): frequency tolerance (Hz)
         drift_tol (float): drift rate tolerance (Hz/s)
         group_by (str or list): columns that separate observations in a combined table
+            (None: the whole table is one observation)
         chunk (int): hits processed per batch (bounds memory)
 
     Returns:
+        (np.ndarray, np.ndarray): (n_beams, snr_contrast), where
+
         n_beams (np.ndarray of int): number of distinct beams (including the hit's own) with
             a coinciding hit; 1 for a hit seen in one beam only
         snr_contrast (np.ndarray of float): snr / (largest S/N of a coinciding hit in another
@@ -276,8 +293,8 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
     return n_beams, contrast
 
 
-def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray):
-    """ Multibeam checks from a rule set's multibeam section; adds mb_* columns """
+def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray) -> None:
+    """ Multibeam checks from a rule set's multibeam section; adds ``mb_*`` columns, sets flags bits in place """
     cfg = dict(MULTIBEAM_DEFAULTS)
     cfg.update(mb or {})
     unknown = set(cfg) - set(MULTIBEAM_DEFAULTS)
@@ -298,8 +315,8 @@ def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray):
 
 def screen_hits(
     hits: pd.DataFrame,
-    rules,
-    telescope=None,
+    rules: dict | str | os.PathLike | list,
+    telescope: str | int | None = None,
     drop: bool = False,
     reject_nan: bool = True,
 ) -> pd.DataFrame:
@@ -308,7 +325,8 @@ def screen_hits(
     Args:
         hits (pd.DataFrame): hit table (needs f_start, drift_rate; uses f_end, hit_sk,
                              blk_sk, in_bb_segment, flag_frac if present)
-        rules (dict or str): rule set, YAML path, or bundled rule set name
+        rules (dict, str or list): rule set, YAML path, or bundled rule set name, or a
+            list of these (see load_rules)
         telescope (str or int): observing telescope (name or sigproc ID). If None,
                                 the hits' telescope_id column is used if present.
         drop (bool): if True, return only hits that pass
@@ -320,6 +338,11 @@ def screen_hits(
     Returns:
         hits (pd.DataFrame): copy with screen_pass and screen_flags columns added
                              (and mb_n_beams, mb_snr_contrast if a multibeam section is used)
+
+    Raises:
+        FileNotFoundError: If a rule set cannot be found (see load_rules).
+        ValueError: If a multibeam section has unknown parameters or min_beams < 2, or a
+            telescope name is unknown.
     """
     rules = load_rules(rules)
     if isinstance(rules, list):
@@ -382,11 +405,13 @@ def screen_hits(
                 params[k][sel] = bool(reg[k])
 
     def _col(name):
+        """Column as float64 array, or None if the hit table lacks it."""
         if name in hits.columns:
             return hits[name].to_numpy(dtype='float64')
         return None
 
     def _limit(name):
+        """(set, limit) for a per-hit parameter: set is False and limit inf where it is None."""
         v = params[name]
         has = ~np.isnan(v)
         return has, np.where(has, v, np.inf)
@@ -448,6 +473,13 @@ def screen_hits(
     return hits
 
 
-def describe_flags(flags: int) -> list:
-    """ Names of the checks a screen_flags value failed """
+def describe_flags(flags: int) -> list[str]:
+    """ Names of the checks a screen_flags value failed
+
+    Args:
+        flags (int): a screen_flags bitmask (see SCREEN_FLAGS).
+
+    Returns:
+        list of str: SCREEN_FLAGS keys whose bits are set, in SCREEN_FLAGS order.
+    """
     return [k for k, v in SCREEN_FLAGS.items() if flags & v]

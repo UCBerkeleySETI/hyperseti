@@ -1,8 +1,10 @@
 """ Command-line utility for hyperseti searches: single files, surveys and cadences """
+from __future__ import annotations
 
 import os
 import sys
-from argparse import ArgumentParser, BooleanOptionalAction, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, BooleanOptionalAction, Namespace, RawDescriptionHelpFormatter
+from typing import TYPE_CHECKING
 
 import logbook
 
@@ -10,6 +12,9 @@ from .log import update_levels
 from .gpu import require_cupy
 from .io import CONFIG_PRESETS
 from hyperseti.version import HYPERSETI_VERSION
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 HELP_EPILOGUE = \
@@ -42,12 +47,17 @@ brief_desc = f"Hyperseti findET command-line utility, version {HYPERSETI_VERSION
 OUTPUT_TYPES = ('csv', 'dat', 'hits', 'hitdb')
 
 
-def _overlap(value: str):
+def _overlap(value: str) -> str | int:
+    """Parse --n-overlap: the string 'auto' or an integer number of channels."""
     return value if value == 'auto' else int(value)
 
 
 def build_parser() -> ArgumentParser:
-    """Argument parser for findET."""
+    """Argument parser for findET.
+
+    Returns:
+        ArgumentParser: Parser for the findET command line (see HELP_EPILOGUE for examples).
+    """
     p = ArgumentParser(description=brief_desc, formatter_class=RawDescriptionHelpFormatter,
                        epilog=HELP_EPILOGUE)
     p.add_argument("input_path", type=str, nargs="*", help="Input file(s) (.h5 or .fil).")
@@ -118,8 +128,20 @@ def build_parser() -> ArgumentParser:
     return p
 
 
-def build_config(args) -> dict:
-    """Pipeline config from --config (or --preset) plus command-line overrides."""
+def build_config(args: Namespace) -> dict:
+    """Pipeline config from --config (or --preset) plus command-line overrides.
+
+    With neither --config nor --preset, the preset is ``'cadence'`` if --cadence is given
+    and ``'standard'`` otherwise. Search overrides (--max-dd, --min-dd, --kernel, --plan,
+    --smearing-corr, --threshold, --n-boxcar, --screening) replace the config's values
+    when given.
+
+    Args:
+        args (Namespace): Parsed arguments from build_parser().
+
+    Returns:
+        dict: Complete pipeline config (missing keys filled from DEFAULT_CONFIG).
+    """
     from .io import resolve_config
     preset = args.preset or ('cadence' if getattr(args, 'cadence', None) else 'standard')
     config = resolve_config(args.config, preset=preset)   # complete: defaults fill the gaps
@@ -144,6 +166,7 @@ def build_config(args) -> dict:
 
 
 def _default_output(inputs: list, output_type: str = None) -> str:
+    """Default output name: <input stem>.<type> for one input, hits.<type> for several."""
     ext = output_type or 'hitdb'
     if len(inputs) == 1:
         stem = os.path.splitext(os.path.basename(inputs[0]))[0]
@@ -151,13 +174,29 @@ def _default_output(inputs: list, output_type: str = None) -> str:
     return f"hits.{ext}"
 
 
-def cmd_tool(args=None):
-    """Console entry point (returns None, so the exit status is 0 on success)."""
+def cmd_tool(args: list[str] | None = None) -> None:
+    """Console entry point (returns None, so the exit status is 0 on success).
+
+    Args:
+        args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
+    """
     run(args)
 
 
-def run(args=None):
-    """Parse args and run the search; returns the hit table, survey summary or events table."""
+def run(args: list[str] | None = None) -> pd.DataFrame:
+    """Parse args and run the search; returns the hit table, survey summary or events table.
+
+    One input runs pipeline.find_et; several run survey.find_et_batch; --cadence runs
+    survey.run_cadence. Exits the process for --version (status 0) and when no input
+    file is given (status 1).
+
+    Args:
+        args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
+
+    Returns:
+        pd.DataFrame: Hit table (one input), per-file summary (several inputs) or
+        events table (--cadence).
+    """
     parser = build_parser()
     args = parser.parse_args(args)
 

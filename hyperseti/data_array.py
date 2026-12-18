@@ -1,7 +1,7 @@
 from __future__ import annotations
 import numpy as np
 import os
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from astropy.units import Quantity
 import itertools
 from copy import deepcopy
@@ -39,8 +39,27 @@ class DataArray(object):
         scales: dict of {dim: DimensionScale}
         attrs: dict of metadata attributes (can be anything)
     """
-    def __init__(self, data: np.ndarray, dims: tuple, scales: dict, attrs: dict, units: str=None, 
-                 slice_info: tuple=None, parent_shape: tuple=None):
+    def __init__(self, data: np.ndarray, dims: tuple, scales: dict, attrs: dict, units: str | None=None, 
+                 slice_info: tuple | None=None, parent_shape: tuple | None=None):
+        """ Create a DataArray.
+
+        Each dimension's scale is also set as an attribute, e.g. ``d.frequency``.
+
+        Args:
+            data (np.ndarray): array-like data (np.ndarray, np.memmap, h5py.Dataset or
+                cupy.ndarray), with one axis per entry in dims.
+            dims (tuple): dimension labels, e.g. ('time', 'beam_id', 'frequency').
+            scales (dict): {dim: DimensionScale}, one per dimension.
+            attrs (dict): metadata attributes (can be anything).
+            units (str or None): units of the data values, e.g. 'counts'.
+            slice_info (tuple or None): for a slice of a larger array, one slice per
+                dimension giving its position in the parent array (None if not a slice).
+            parent_shape (tuple or None): shape of the parent array this was sliced from.
+
+        Raises:
+            AssertionError: if attrs or scales is not a dict, or data.ndim != len(dims).
+            ValueError: if a key in scales is not in dims.
+        """
         
         # Check correct setup
         assert isinstance(attrs, dict)
@@ -81,19 +100,18 @@ class DataArray(object):
             return 'cpu'
     
     @property
-    def dtype(self):
+    def dtype(self) -> np.dtype:
         """ Return dtype"""
         return self.data.dtype
     
     @property
     def metadata(self) -> dict:
-        """ Split off metadata and return array + dict
-        
-        Args:
-            data_array (DataArray): Data array to split
-        
-        Returns:
-            data, metadata (array + dict)
+        """ Return metadata as a dict, from which from_metadata() can rebuild the DataArray
+
+        A copy of attrs, plus 'dims', '<dim>_start' and '<dim>_step' (Quantities if the
+        scale has units) for each evenly spaced scale, the values array for each
+        ArrayBasedDimensionScale (under the dimension name), and 'slice_info' if this is a
+        slice.
         """
         metadata = deepcopy(self.attrs)
         metadata["dims"] = self.dims
@@ -119,6 +137,7 @@ class DataArray(object):
         return r
     
     def _repr_html_(self) -> str:
+        """ HTML summary table and array diagram for Jupyter """
         
         chunks = [(s,) for s in self.data.shape]
         arr_img = svg(chunks)
@@ -178,7 +197,7 @@ class DataArray(object):
         ]
         return "\n".join(html)
     
-    def __array__(self, dtype=None, copy=None):
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
         """ Returns an evaluated numpy array when np.asarray called. 
         
         See https://numpy.org/neps/nep-0030-duck-array-protocol.html
@@ -195,8 +214,8 @@ class DataArray(object):
             arr = np.array(arr, copy=True)
         return arr
 
-    def __duckarray__(self):
-        """ Returns itself (original object) 
+    def __duckarray__(self) -> Any:
+        """ Returns the underlying data array (not a NumPy copy)
         
         Note: proposed in NEP 30 but not yet implemented/supported.
         Idea is to return this when np.duckarray is called.
@@ -204,13 +223,21 @@ class DataArray(object):
         """
         return self.data    
     
-    def sel(self, sel: dict, space: str=None) -> DataArray:
+    def sel(self, sel: dict, space: str | None=None) -> DataArray:
         """ Select subset of data using slices along specified dimension.
         
         Args:
-            sel (dict): Dictionary of {dim: slice(start, stop, stride)}.
+            sel (dict): Dictionary of {dim: slice(start, stop, stride)}. Dimensions not
+                listed are taken whole.
+            space (str or None): 'cpu' to return a NumPy array, 'gpu' a CuPy array; None
+                keeps whatever indexing the data returns.
+
+        Returns:
+            DataArray: the selection, with sliced scales, a copy of attrs, and slice_info /
+            parent_shape giving its position in the original (top-level) array.
         
-        Example usage:
+        Example usage::
+
             # Select every second sample along freq axis, from 0-1000
             ds.sel({'frequency': slice(0, 1000, 2)})   
             # select first 4096 freq channels for first 10 timesteps
@@ -258,7 +285,7 @@ class DataArray(object):
         out._filename = self._filename
         return out
 
-    def sel_freq(self, f_lo_mhz: float, f_hi_mhz: float, space: str = None) -> DataArray:
+    def sel_freq(self, f_lo_mhz: float, f_hi_mhz: float, space: str | None = None) -> DataArray:
         """Select a frequency sub-band in MHz (handles ascending or descending ``foff``).
 
         Args:
@@ -268,6 +295,10 @@ class DataArray(object):
 
         Returns:
             DataArray: Sliced DataArray covering ``[min(f_lo_mhz, f_hi_mhz), max(f_lo_mhz, f_hi_mhz)]``.
+
+        Raises:
+            ValueError: if there is no frequency axis, it is empty, or the range lies wholly
+                outside the band.
         """
         if 'frequency' not in self.dims:
             raise ValueError("DataArray has no 'frequency' dimension")
@@ -298,15 +329,26 @@ class DataArray(object):
         return self.sel({'frequency': slice(lo, hi)}, space=space)
     
 
-    def iterate_through_data(self, dims: tuple, overlap: dict=None, space: str=None):
+    def iterate_through_data(self, dims: dict, overlap: dict | None=None,
+                             space: str | None=None) -> Iterator[DataArray]:
         """ Generator to iterate through chunks of data
         
         Args:
-            dims (dict): Dictionary of {dim: chunk_size}
-            overlap (dict): Dictionary of overlap {dim: n_overlap}
-            space (str): cpu or gpu memory space 
+            dims (dict): Dictionary of {dim: chunk_size}. A chunk size >= the dimension's
+                length reads the whole dimension.
+            overlap (dict): Dictionary of overlap {dim: n_overlap} (default: no overlap).
+            space (str): cpu or gpu memory space (None keeps the data's own type).
+
+        Yields:
+            DataArray: each chunk, as returned by sel(). The last chunk along a dimension
+            may be shorter.
+
+        Raises:
+            ValueError: if a chunk size is not positive, or an overlap is not in
+                [0, chunk_size).
         
-        Example usage:
+        Example usage::
+
             # iterate over blocks of frequency and time
             for ds_sub in ds.iterate_through_data({'frequency': 1024, 'time': 10}):
                 print(ds_sub.shape)
@@ -317,7 +359,7 @@ class DataArray(object):
         overlap = {} if overlap is None else overlap
 
         def _slices(dimsize, size, overlap=0):
-            """ return a list of slices to chop up a single dimension """
+            """ Return a list of slices to chop up a single dimension """
             if size <= 0:
                 raise ValueError(f"Chunk size must be positive, got {size}")
             if overlap < 0 or overlap >= size:
@@ -351,13 +393,20 @@ class DataArray(object):
             selector = {key: slice for key, slice in zip(dims, slices)}
             yield self.sel(selector, space=space)
 
-    def apply_transform(self, transform: Callable[[], Any], *args, **kwargs):
+    def apply_transform(self, transform: str | Callable[..., Any], *args, **kwargs) -> None:
         """ Apply a tranformation function (e.g. np.log) to the data 
+
+        The data are replaced in place by ``transform(self.data, *args, **kwargs)``.
         
         Args:
             transform (str or function): Transform function to apply, e.g. 'log', or np.log
                                          If a string is passed, a lookup will be done to find
                                          the corresponding numpy or cupy function.
+            ``*args``: extra positional arguments passed to transform.
+            ``**kwargs``: extra keyword arguments passed to transform.
+
+        Raises:
+            RuntimeError: if a string does not name a numpy (or, for CuPy data, cupy) function.
         """
         func = None
         if callable(transform):
@@ -374,17 +423,18 @@ class DataArray(object):
         """ Split metadata from data
         
         Returns:
-            data, metadata (array + dict)
+            (data, metadata): the data array and DataArray.metadata.
         """
         return split_metadata(self)
     
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.data)
 
-    def __enter__(self):
+    def __enter__(self) -> DataArray:
         return self
 
-    def close(self):
+    def close(self) -> None:
+        """ Close the backing file, if any (h5py file handle or np.memmap) """
         try:
             # If file handler exists, call its close function
             self.fh.close()  
@@ -393,19 +443,29 @@ class DataArray(object):
         if isinstance(self.data, np.memmap) and getattr(self.data, '_mmap', None) is not None:
             self.data._mmap.close()
 
-    def __exit__(self, type, value, tb):
+    def __exit__(self, type, value, tb) -> None:
         self.close()
 
-def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple=None, units: tuple=None) -> DataArray:
+def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
+                  units: str | None=None) -> DataArray:
     """ Create a data array from an array + metadata 
+
+    The time scale is built from 'time_start' (Quantity in s since the unix epoch, or
+    astropy Time) and 'time_step' (Quantity). Every other dimension uses '<dim>_start' and
+    '<dim>_step' (default 0), with units taken from '<dim>_start' if it is a Quantity.
+    These keys are removed; the rest of metadata becomes attrs.
     
     Args:
         darray (array-like): Data array (np.array, cp.array, h5py.dataset np.memmap, etc)
-        metadata (dict): Metadata dictionary
-        dims (list): Names for dimensions of darray
+        metadata (dict): Metadata dictionary (e.g. from DataArray.metadata).
+        dims (tuple): Names for dimensions of darray (default: metadata['dims']).
+        units (str or None): units of the data values.
     
     Returns:
-        d (DataArray): Data array
+        DataArray: Data array
+
+    Raises:
+        RuntimeError: if dims is not given and metadata has no 'dims' key.
     """
     scales = {}
     attrs = deepcopy(metadata)
@@ -442,7 +502,7 @@ def split_metadata(data_array: DataArray) -> tuple[np.ndarray, dict]:
         data_array (DataArray): Data array to split
     
     Returns:
-        data, metadata (array + dict)
+        (data, metadata): the data array and DataArray.metadata.
     """
     return data_array.data, data_array.metadata
 

@@ -1,4 +1,9 @@
+from __future__ import annotations
+
 import time
+from types import ModuleType
+from typing import TYPE_CHECKING, Callable
+
 import numpy as np
 from scipy.ndimage import uniform_filter1d as _cpu_uniform_filter1d
 
@@ -8,11 +13,14 @@ from .log import get_logger
 
 logger = get_logger('hyperseti.normalize')
 
+if TYPE_CHECKING:
+    import cupy
+
 # Scale factor converting median absolute deviation to Gaussian standard deviation
 MAD_TO_STD = 1.4826
 
 
-def _array_backend(arr):
+def _array_backend(arr: np.ndarray | cupy.ndarray) -> tuple[ModuleType, Callable]:
     """Return (array_module, uniform_filter1d_fn) matching `arr` (CuPy or NumPy)."""
     if is_cupy_array(arr):
         from cupyx.scipy.ndimage import uniform_filter1d
@@ -20,7 +28,7 @@ def _array_backend(arr):
     return np, _cpu_uniform_filter1d
 
 
-def _robust_stats(x, noise: str) -> tuple:
+def _robust_stats(x: np.ndarray | cupy.ndarray, noise: str) -> tuple:
     """Return (centre, spread) of x using 'std' (mean/std) or 'mad' (median/1.4826*MAD)."""
     xp, _ = _array_backend(x)
     if noise == 'mad':
@@ -31,8 +39,9 @@ def _robust_stats(x, noise: str) -> tuple:
     raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
 
 
-def _edge_linear_fit(y_seg, w_seg, xp):
-    """Weighted degree-1 local linear fit evaluated across `y_seg`."""
+def _edge_linear_fit(y_seg: np.ndarray | cupy.ndarray, w_seg: np.ndarray | cupy.ndarray,
+                     xp: ModuleType) -> np.ndarray | cupy.ndarray | None:
+    """Weighted degree-1 local linear fit evaluated across ``y_seg`` (None if under-determined)."""
     m = y_seg.shape[0]
     u = xp.arange(m, dtype=xp.float64) - 0.5 * (m - 1)
     sw = w_seg.sum()
@@ -48,9 +57,29 @@ def _edge_linear_fit(y_seg, w_seg, xp):
     return y_mean + slope * (u - u_mean)
 
 
-def moving_average_bandpass(spec, window: int, mask=None,
-                            n_iter: int = 3, clip_sigma: float = 5.0):
-    """Robust moving-average bandpass estimate of a 1D spectrum."""
+def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
+                            mask: np.ndarray | cupy.ndarray | None = None,
+                            n_iter: int = 3, clip_sigma: float = 5.0) -> np.ndarray | cupy.ndarray:
+    """Robust moving-average bandpass estimate of a 1D spectrum.
+
+    The bandpass is a masked moving mean of the spectrum. Where fewer than 10% of the
+    samples in a window are unmasked, an 8x wider window (then the global mean) is used
+    instead. The half-window at each end is replaced by a weighted linear fit, so that
+    sloped roll-off at the band edges is followed without boundary bias. After each pass,
+    channels more than clip_sigma robust standard deviations (1.4826 * MAD) from the
+    estimate are down-weighted to zero and the mean is recomputed.
+
+    Args:
+        spec (np.ndarray or cp.ndarray): 1D spectrum (n_chan,).
+        window (int): moving-average window, in channels (clipped to [1, n_chan]).
+        mask (np.ndarray or cp.ndarray or None): boolean mask (n_chan,), True = flagged
+            channel to exclude. None means no channels are flagged.
+        n_iter (int): number of sigma-clipping passes.
+        clip_sigma (float): clipping threshold, in robust standard deviations of the residual.
+
+    Returns:
+        np.ndarray or cp.ndarray: bandpass estimate (float64, n_chan,), same backend as spec.
+    """
     xp, uf1d = _array_backend(spec)
     spec = spec.astype(xp.float64)
     if mask is None:
@@ -65,7 +94,15 @@ def moving_average_bandpass(spec, window: int, mask=None,
     half_left = w_eff // 2
     half_right = w_eff - 1 - half_left
 
-    def masked_mean(w_cur):
+    def masked_mean(w_cur: np.ndarray | cupy.ndarray) -> np.ndarray | cupy.ndarray:
+        """Weighted moving mean of spec with weights w_cur, with linear fits at the edges.
+
+        Args:
+            w_cur (np.ndarray or cp.ndarray): per-channel weights (0 = excluded).
+
+        Returns:
+            np.ndarray or cp.ndarray: bandpass estimate (n_chan,).
+        """
         spec_w = spec * w_cur
         num, den = smooth(spec_w, w_eff), smooth(w_cur, w_eff)
         need_wide = den <= 0.1
@@ -106,13 +143,47 @@ def moving_average_bandpass(spec, window: int, mask=None,
     return bp
 
 
-def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
-              bandpass: str = None, bandpass_n_points: int = 10000, bandpass_window: int = None,
-              noise: str = 'std'):
+def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = None,
+              poly_fit: int = 0, bandpass: str | None = None, bandpass_n_points: int = 10000,
+              bandpass_window: int | None = None, noise: str = 'std') -> DataArray:
     """Apply normalization (on GPU for CuPy arrays, or CPU for NumPy arrays).
 
     Converts data into units of S/N: normalized = (data - level(f)) / scale(f).
     Supports 1D (n_chan,) or 2D (n_ifs, n_chan) boolean RFI channel masks.
+
+    The data are modified in place. Non-finite samples are set to 0 and their channels
+    are masked. If more than 98% of a beam's channels are masked, its mask is ignored.
+    The per-beam level, scale and fit parameters are stored in
+    ``data_array.attrs['preprocess']``, so that cutouts can be normalized the same way
+    later.
+
+    Args:
+        data_array (DataArray): data with shape (time, beam_id, frequency).
+        mask (np.ndarray or cp.ndarray or None): boolean channel mask (True = flagged),
+            either (n_chan,) for all beams or (n_ifs, n_chan) per beam. Flagged channels
+            are left out of the bandpass and noise estimates. None means no mask.
+        poly_fit (int): degree of a polynomial fitted to the time-averaged spectrum and
+            subtracted before estimating the noise. 0 means no fit. Ignored when
+            bandpass is 'moving_average'.
+        bandpass (str or None): bandpass model: None or 'poly' (polynomial of degree
+            poly_fit, or a constant level if poly_fit is 0), or 'moving_average'
+            (moving_average_bandpass; the data are divided by the bandpass, so the scale
+            follows it).
+        bandpass_n_points (int): for 'moving_average', the target number of samples
+            (time steps x channels) per window; the window is ceil(bandpass_n_points /
+            n_time) channels.
+        bandpass_window (int or None): for 'moving_average', window in channels,
+            overriding bandpass_n_points. Either way the window is clipped to [3, n_chan].
+        noise (str): noise estimator: 'std' (mean and standard deviation) or 'mad'
+            (median and 1.4826 * median absolute deviation).
+
+    Returns:
+        DataArray: the same data_array, normalized in place.
+
+    Raises:
+        ValueError: for an unknown bandpass method or a mask of the wrong shape, or an
+            unknown noise method when bandpass is 'moving_average' (otherwise any noise
+            value other than 'mad' is treated as 'std').
     """
     logger.debug(f"normalize: poly_fit={poly_fit}, bandpass={bandpass}, noise={noise}")
     if bandpass not in (None, 'poly', 'moving_average'):

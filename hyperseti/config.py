@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
+    """Return a deep copy of base with override merged in, recursing into nested dicts."""
     out = deepcopy(base)
     for key, val in (override or {}).items():
         if isinstance(val, dict) and isinstance(out.get(key), dict) and out.get(key) is not None:
@@ -90,11 +91,19 @@ PRESET_CHANGES = {
 }
 
 
-def merge_config(config: dict = None) -> dict:
+def merge_config(config: dict | None = None) -> dict:
     """Return a full pipeline config: DEFAULT_CONFIG overridden by config.
 
     A config that sets ``preprocess.poly_fit > 0`` without naming a bandpass method keeps
     its polynomial bandpass (older configs selected it that way). The input is not modified.
+
+    Args:
+        config (dict): Partial pipeline config. Nested dicts are merged key by key; any
+            other value (including False or None) replaces the default. None or ``{}``
+            gives DEFAULT_CONFIG.
+
+    Returns:
+        dict: New, fully populated config dictionary.
     """
     config = config or {}
     merged = _deep_merge(DEFAULT_CONFIG, config)
@@ -105,13 +114,32 @@ def merge_config(config: dict = None) -> dict:
 
 
 def max_boxcar(config: dict) -> int:
-    """Widest boxcar trial (channels) for a merged config."""
+    """Widest boxcar trial (channels) for a merged config.
+
+    Args:
+        config (dict): Pipeline config; reads ``pipeline.n_boxcar`` (missing or falsy
+            means 1).
+
+    Returns:
+        int: Widest boxcar width in channels, ``2 ** (n_boxcar - 1)``.
+    """
     n_boxcar = config.get('pipeline', {}).get('n_boxcar', 1) or 1
     return int(2 ** (int(n_boxcar) - 1))
 
 
 def preset_config(name: str) -> dict:
-    """Full config for a named preset (see PRESET_CHANGES)."""
+    """Full config for a named preset (see PRESET_CHANGES).
+
+    Args:
+        name (str): Preset name, a key of PRESET_CHANGES (``'standard'``, ``'cadence'``,
+            ``'gbt'``, ``'wideband'``).
+
+    Returns:
+        dict: New config dictionary: DEFAULT_CONFIG with the preset's changes merged in.
+
+    Raises:
+        ValueError: If ``name`` is not a known preset.
+    """
     if name not in PRESET_CHANGES:
         raise ValueError(f"Unknown preset '{name}'. Available presets: {sorted(PRESET_CHANGES)}")
     return _deep_merge(DEFAULT_CONFIG, PRESET_CHANGES[name])

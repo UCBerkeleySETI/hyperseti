@@ -1,3 +1,4 @@
+"""Read sigproc filterbank (.fil) files into a memory-mapped DataArray."""
 import os
 import numpy as np
 from astropy import units as u
@@ -14,14 +15,19 @@ NBITS_TO_DTYPE = {
     32: 'float32',
 }
 
-def from_fil(filename: str, mode: str='r') -> DataArray:
+def from_fil(filename: str | os.PathLike, mode: str='r') -> DataArray:
     """ Create a DataArray from a sigproc filterbank file
 
     Args:
-        filename (str): Path to filterbank file.
-        mode (str): File read mode. Default 'r' (readonly).
+        filename (str or PathLike): Path to filterbank file.
+        mode (str): np.memmap mode. Default 'r' (readonly).
 
-    Returns a DataArray object with mem-mapped filterbank data.
+    Returns:
+        DataArray: DataArray with mem-mapped filterbank data, dims ('time', 'beam_id',
+        'frequency') and units 'counts'.
+
+    Raises:
+        ValueError: if the header's nbits is not 8, 16 or 32.
 
     Notes:
         Data keep the file's native dtype (uint8, uint16 or float32), as set by

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,12 @@ from .gpu import to_numpy
 from .log import get_logger
 
 logger = get_logger('hyperseti.plotting')
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    from .cadence import Scan
 
 VALID_XAXES = ('channel', 'channel_offset', 'frequency', 'frequency_mhz')
 VALID_YAXES = ('driftrate', 'driftidx', 'timestep', 'time_elapsed')
@@ -93,12 +100,13 @@ class PlotAxes:
     f_ref_mhz: float             # Reference frequency for xaxis='frequency'
     n_rows: int
     fbin: int = 1
-    tsamp: float = None          # Time step (s), waterfalls only
-    duration: float = None       # Observation length (s), waterfalls only
-    drift_rates: np.ndarray = field(default=None, repr=False)  # Hz/s, dedoppler only
+    tsamp: float | None = None          # Time step (s), waterfalls only
+    duration: float | None = None       # Observation length (s), waterfalls only
+    drift_rates: np.ndarray | None = field(default=None, repr=False)  # Hz/s, dedoppler only
 
     # Legacy dict-style access (code written against the old meta dict keeps working)
-    def __getitem__(self, key):
+    def __getitem__(self, key: str):
+        """Return attribute ``key`` (``'f_mid_mhz'`` maps to ``f_ref_mhz``)."""
         if key == 'f_mid_mhz':
             return self.f_ref_mhz
         return getattr(self, key)
@@ -108,14 +116,42 @@ class PlotAxes:
         """Channel that xaxis='channel_offset' counts from (centre channel of the plot)."""
         return self.c0 + self.n_chan // 2
 
-    def freq_to_chan(self, f_mhz):
+    def freq_to_chan(self, f_mhz: float | np.ndarray) -> np.ndarray:
+        """Convert frequency (MHz) to a global, fractional channel index.
+
+        Args:
+            f_mhz (float or np.ndarray): Frequency in MHz.
+
+        Returns:
+            np.ndarray: Channel index (float64).
+        """
         return self.c0 + (np.asarray(f_mhz, dtype='float64') - self.f_start_mhz) / self.f_step_mhz
 
-    def chan_to_freq(self, chan):
+    def chan_to_freq(self, chan: float | np.ndarray) -> np.ndarray:
+        """Convert a global (possibly fractional) channel index to frequency (MHz).
+
+        Args:
+            chan (float or np.ndarray): Global channel index.
+
+        Returns:
+            np.ndarray: Frequency in MHz (float64).
+        """
         return self.f_start_mhz + (np.asarray(chan, dtype='float64') - self.c0) * self.f_step_mhz
 
-    def chan_to_x(self, chan, xaxis: str = None):
-        """Convert (global, possibly fractional) channel index to plot x."""
+    def chan_to_x(self, chan: float | np.ndarray, xaxis: str | None = None) -> np.ndarray:
+        """Convert (global, possibly fractional) channel index to plot x.
+
+        Args:
+            chan (float or np.ndarray): Global channel index.
+            xaxis (str): x-axis mode (one of VALID_XAXES). ``None`` means ``self.xaxis``.
+
+        Returns:
+            np.ndarray: Plot x: channel, channel offset from ``c_ref``, frequency offset
+            from ``f_ref_mhz`` in Hz, or frequency in MHz.
+
+        Raises:
+            ValueError: If ``xaxis`` is unknown.
+        """
         xaxis = xaxis or self.xaxis
         chan = np.asarray(chan, dtype='float64')
         if xaxis == 'channel':
@@ -128,8 +164,16 @@ class PlotAxes:
             return self.chan_to_freq(chan)
         raise ValueError(f"Unknown xaxis '{xaxis}': expected one of {VALID_XAXES}")
 
-    def freq_to_x(self, f_mhz, xaxis: str = None):
-        """Convert frequency (MHz) to plot x."""
+    def freq_to_x(self, f_mhz: float | np.ndarray, xaxis: str | None = None) -> np.ndarray:
+        """Convert frequency (MHz) to plot x.
+
+        Args:
+            f_mhz (float or np.ndarray): Frequency in MHz.
+            xaxis (str): x-axis mode (one of VALID_XAXES). ``None`` means ``self.xaxis``.
+
+        Returns:
+            np.ndarray: Plot x, as for ``chan_to_x``.
+        """
         xaxis = xaxis or self.xaxis
         if xaxis == 'frequency':
             return (np.asarray(f_mhz, dtype='float64') - self.f_ref_mhz) * 1e6
@@ -137,8 +181,21 @@ class PlotAxes:
             return np.asarray(f_mhz, dtype='float64')
         return self.chan_to_x(self.freq_to_chan(f_mhz), xaxis)
 
-    def drift_to_y(self, drift_rate, yaxis: str = None):
-        """Convert drift rate (Hz/s) to plot y on a dedoppler plot."""
+    def drift_to_y(self, drift_rate: float | np.ndarray, yaxis: str | None = None) -> np.ndarray:
+        """Convert drift rate (Hz/s) to plot y on a dedoppler plot.
+
+        Args:
+            drift_rate (float or np.ndarray): Drift rate in Hz/s.
+            yaxis (str): 'driftrate' or 'driftidx'. ``None`` means ``self.yaxis``.
+
+        Returns:
+            np.ndarray: Plot y: the drift rate, or the (interpolated, fractional) drift
+            trial index.
+
+        Raises:
+            ValueError: If ``yaxis`` is not a dedoppler axis, or is 'driftidx' and the
+                plot has no drift rates.
+        """
         yaxis = yaxis or self.yaxis
         drift_rate = np.asarray(drift_rate, dtype='float64')
         if yaxis == 'driftrate':
@@ -154,8 +211,20 @@ class PlotAxes:
             return np.interp(drift_rate, dr, idx)
         raise ValueError(f"drift_to_y: yaxis '{yaxis}' is not a dedoppler axis")
 
-    def time_to_y(self, t_s, yaxis: str = None):
-        """Convert elapsed time (s) to plot y on a waterfall plot."""
+    def time_to_y(self, t_s: float | np.ndarray, yaxis: str | None = None) -> np.ndarray:
+        """Convert elapsed time (s) to plot y on a waterfall plot.
+
+        Args:
+            t_s (float or np.ndarray): Elapsed time in s.
+            yaxis (str): 'time_elapsed' or 'timestep'. ``None`` means ``self.yaxis``.
+
+        Returns:
+            np.ndarray: Plot y: time in s, or (fractional) time step.
+
+        Raises:
+            ValueError: If ``yaxis`` is not a waterfall axis, or is 'timestep' and the
+                plot has no time step.
+        """
         yaxis = yaxis or self.yaxis
         t_s = np.asarray(t_s, dtype='float64')
         if yaxis == 'time_elapsed':
@@ -192,12 +261,14 @@ class PlotAxes:
 
     @property
     def xlabel(self) -> str:
+        """Axis label for the x-axis mode."""
         if self.xaxis == 'frequency':
             return f"Frequency offset from {self.f_ref_mhz:.6f} MHz (Hz)"
         return _XLABELS[self.xaxis]
 
     @property
     def ylabel(self) -> str:
+        """Axis label for the y-axis mode (empty for spectrum plots)."""
         return _YLABELS.get(self.yaxis, "")
 
 
@@ -350,7 +421,7 @@ def _imshow(data_array: DataArray, xaxis: str, yaxis: str, *,
             (time-integrated spectrum for waterfalls; mean over drift rates for dedoppler).
         colorbar_label (str): Colorbar label (default: data units, if known).
         title (str): Optional axes title.
-        **kwargs: Passed to imshow (or pcolormesh), e.g. cmap, vmin, vmax.
+        ``**kwargs``: Passed to imshow (or pcolormesh), e.g. cmap, vmin, vmax.
 
     Returns:
         (fig, ax): Matplotlib figure and axes.
@@ -435,11 +506,19 @@ def _attach_side_panels(ax, im, data, pa, show_spectrum, show_colorbar, cbar_lab
             cb.set_label(str(cbar_label))
 
 
-def imshow_dedopp(data_array: DataArray, xaxis: str = 'channel', yaxis: str = 'driftrate', **kwargs):
+def imshow_dedopp(data_array: DataArray, xaxis: str = 'channel', yaxis: str = 'driftrate',
+                  **kwargs) -> tuple[Figure, Axes]:
     """Plot a dedoppler DataArray (drift rate vs frequency).
 
     Uses imshow, or pcolormesh when the drift plan is not evenly spaced. See `_imshow` for
     keyword arguments (ax, beam_id, percentile, log, fbin, f_ref, show_spectrum, ...).
+
+    Args:
+        data_array (DataArray): Dedoppler array (drift_rate, beam_id, frequency).
+        xaxis (str): 'channel', 'channel_offset', 'frequency' (Hz offset from f_ref), or
+            'frequency_mhz'.
+        yaxis (str): 'driftrate' (Hz/s) or 'driftidx' (drift trial index).
+        ``**kwargs``: Passed to `_imshow`.
 
     Returns:
         (fig, ax): Matplotlib figure and axes.
@@ -447,11 +526,19 @@ def imshow_dedopp(data_array: DataArray, xaxis: str = 'channel', yaxis: str = 'd
     return _imshow(data_array, xaxis, yaxis, **kwargs)
 
 
-def imshow_waterfall(data_array: DataArray, xaxis: str = 'channel', yaxis: str = 'timestep', **kwargs):
+def imshow_waterfall(data_array: DataArray, xaxis: str = 'channel', yaxis: str = 'timestep',
+                     **kwargs) -> tuple[Figure, Axes]:
     """Plot a waterfall DataArray (time vs frequency).
 
     See `_imshow` for keyword arguments (ax, beam_id, percentile, log, fbin, f_ref,
     show_spectrum, ...).
+
+    Args:
+        data_array (DataArray): Waterfall array (time, beam_id, frequency).
+        xaxis (str): 'channel', 'channel_offset', 'frequency' (Hz offset from f_ref), or
+            'frequency_mhz'.
+        yaxis (str): 'timestep' or 'time_elapsed' (s).
+        ``**kwargs``: Passed to `_imshow`.
 
     Returns:
         (fig, ax): Matplotlib figure and axes.
@@ -460,8 +547,9 @@ def imshow_waterfall(data_array: DataArray, xaxis: str = 'channel', yaxis: str =
 
 
 def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 0,
-                  reduce: str = 'mean', ax=None, fbin=None, fbin_func: str = 'max',
-                  f_ref: float = None, log: bool = False, show_labels: bool = True, **kwargs):
+                  reduce: str = 'mean', ax: Axes | None = None, fbin: int | str | None = None,
+                  fbin_func: str = 'max', f_ref: float | None = None, log: bool = False,
+                  show_labels: bool = True, **kwargs) -> tuple[Figure, Axes]:
     """Plot a 1D spectrum: a waterfall or dedoppler DataArray reduced over its first axis.
 
     Args:
@@ -474,7 +562,7 @@ def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 
         fbin, fbin_func, f_ref: As for imshow_waterfall.
         log (bool): Plot the y-axis on a log scale.
         show_labels (bool): Label the axes.
-        **kwargs: Passed to ax.plot.
+        ``**kwargs``: Passed to ax.plot.
 
     Returns:
         (fig, ax): Matplotlib figure and axes. hits can be added with overlay_hits(), which
@@ -508,6 +596,7 @@ def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 
 
 
 def _hit_column(hits: pd.DataFrame, col: str) -> np.ndarray:
+    """Return a hit table column as a float64 array."""
     return hits[col].to_numpy(dtype='float64')
 
 
@@ -523,6 +612,7 @@ def _hit_x(hits: pd.DataFrame, pa: PlotAxes, xaxis: str, dt_s=0.0) -> np.ndarray
 
 
 def _has_extent(hits: pd.DataFrame) -> bool:
+    """True if the hit table has extent_lower and extent_upper columns."""
     return 'extent_lower' in hits.columns and 'extent_upper' in hits.columns
 
 
@@ -555,12 +645,12 @@ def _raw_plot_axes(hits: pd.DataFrame, xaxis: str, yaxis: str) -> PlotAxes:
                     f_ref_mhz=0.0, n_rows=0, duration=duration)
 
 
-def overlay_hits(hits, xaxis: str = None, yaxis: str = None,
-                 marker: str = 'x', c: str = 'red', ax=None,
+def overlay_hits(hits: pd.DataFrame | pd.Series | None, xaxis: str | None = None,
+                 yaxis: str | None = None, marker: str = 'x', c: str = 'red', ax: Axes | None = None,
                  linestyle: str = '--', linewidth: float = 1.5,
-                 alpha: float = 0.85, color_by: str = None, cmap: str = 'plasma',
+                 alpha: float = 0.85, color_by: str | None = None, cmap: str = 'plasma',
                  annotate: bool = False, keep_limits: bool = True, show_extent: bool = False,
-                 **kwargs):
+                 **kwargs) -> Axes:
     """Overlay hits on a dedoppler, waterfall or spectrum plot.
 
     On a dedoppler plot (yaxis 'driftrate' or 'driftidx') each hit is a marker at its
@@ -585,10 +675,14 @@ def overlay_hits(hits, xaxis: str = None, yaxis: str = None,
         show_extent (bool): Also draw each hit's signal extent (extent_lower / extent_upper
             channels): a bar on dedoppler plots, a shaded band along the drift path on
             waterfalls. Useful for wide (large boxcar) hits.
-        **kwargs: Passed to scatter (dedoppler) or plot (waterfall).
+        ``**kwargs``: Passed to scatter (dedoppler) or plot (waterfall).
 
     Returns:
-        ax: The axes drawn on.
+        Axes: The axes drawn on.
+
+    Raises:
+        ValueError: If an axis mode is unknown, or a waterfall overlay has no
+            observation length.
     """
     ax = plt.gca() if ax is None else ax
     if hits is None or len(hits) == 0:
@@ -695,8 +789,9 @@ def overlay_hits(hits, xaxis: str = None, yaxis: str = None,
 
 
 def plot_hits(hits: pd.DataFrame, x: str = 'f_start', y: str = 'drift_rate',
-              color_by: str = 'snr', ax=None, log_color: bool = True, cmap: str = 'viridis',
-              size_by: str = None, show_colorbar: bool = True, **kwargs):
+              color_by: str | None = 'snr', ax: Axes | None = None, log_color: bool = True,
+              cmap: str = 'viridis', size_by: str | None = None, show_colorbar: bool = True,
+              **kwargs) -> tuple[Figure, Axes]:
     """Scatter plot of a hit table (by default frequency vs drift rate coloured by S/N).
 
     A quick overview of a whole observation, where a full-band image would be too large.
@@ -710,7 +805,7 @@ def plot_hits(hits: pd.DataFrame, x: str = 'f_start', y: str = 'drift_rate',
         cmap (str): Colormap.
         size_by (str): Optional column to scale marker area by.
         show_colorbar (bool): Add a colorbar for color_by.
-        **kwargs: Passed to ax.scatter.
+        ``**kwargs``: Passed to ax.scatter.
 
     Returns:
         (fig, ax): Matplotlib figure and axes.
@@ -791,13 +886,14 @@ def _normalize_cutout_snr(cutout: DataArray, beam_id: int) -> DataArray:
     return cutout
 
 
-def plot_event(events: pd.DataFrame, scans: list, event_id: int = 0,
-               padding: int = 128, data_arrays: list = None,
-               data_dir=None, xaxis: str = 'frequency',
+def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
+               padding: int = 128, data_arrays: list[DataArray] | None = None,
+               data_dir: str | os.PathLike | None = None, xaxis: str = 'frequency',
                yaxis: str = 'time_elapsed', overlay_hit: bool = True,
                overlay_all_hits: bool = False, normalize: bool = True,
-               percentile=(1, 99.5), figsize=None, share_clim: bool = False,
-               title: str = None, **kwargs):
+               percentile: tuple[float, float] | None = (1, 99.5),
+               figsize: tuple[float, float] | None = None, share_clim: bool = False,
+               title: str | None = None, **kwargs) -> tuple[Figure, np.ndarray]:
     """Plot stacked ON/OFF cadence waterfalls for a candidate event.
 
     Every panel shows the same frequency window (wide enough to cover the event's drift
@@ -823,10 +919,14 @@ def plot_event(events: pd.DataFrame, scans: list, event_id: int = 0,
         share_clim (bool): Use one colour scale (set from all panels) and one colorbar,
             so brightness can be compared between scans.
         title (str): Optional figure title (default: event ID, frequency and drift rate).
-        **kwargs: Passed to imshow_waterfall (e.g. cmap, log, fbin).
+        ``**kwargs``: Passed to imshow_waterfall (e.g. cmap, log, fbin).
 
     Returns:
         (fig, axes): Matplotlib figure and array of axes.
+
+    Raises:
+        ValueError: If scans or events are empty, data_arrays does not match scans, or
+            event_id is not found.
     """
     from .io.load_data import load_data
 
@@ -954,10 +1054,11 @@ def plot_event(events: pd.DataFrame, scans: list, event_id: int = 0,
     return fig, axes
 
 
-def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: DataArray = None,
-                              hits=None, beam_id: int = 0, xaxis: str = 'frequency',
-                              yaxis: str = 'time_elapsed', overlay_hit: bool = True,
-                              figsize=None, title: str = None, **kwargs):
+def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: DataArray | None = None,
+                              hits: pd.DataFrame | pd.Series | None = None, beam_id: int = 0,
+                              xaxis: str = 'frequency', yaxis: str = 'time_elapsed',
+                              overlay_hit: bool = True, figsize: tuple[float, float] | None = None,
+                              title: str | None = None, **kwargs) -> tuple[Figure, tuple[Axes, ...]]:
     """Plot aligned waterfall and dedoppler (and optional DDSK) panels side by side.
 
     Args:
@@ -971,7 +1072,7 @@ def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: Dat
         overlay_hit (bool): Overlay ``hits`` when provided.
         figsize (tuple, optional): Figure size.
         title (str, optional): Figure suptitle.
-        **kwargs: Passed to ``imshow_waterfall`` and ``imshow_dedopp``.
+        ``**kwargs``: Passed to ``imshow_waterfall`` and ``imshow_dedopp``.
 
     Returns:
         (fig, axes): Matplotlib figure and tuple of axes.
@@ -1003,7 +1104,8 @@ def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: Dat
     return fig, tuple(axes)
 
 
-def plot_hit_summary(hits: pd.DataFrame, figsize=(12, 8), title: str = None):
+def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (12, 8),
+                     title: str | None = None) -> tuple[Figure, np.ndarray]:
     """Plot a 2x2 diagnostic summary dashboard for a hit table.
 
     Panels:
@@ -1103,7 +1205,8 @@ def plot_hit_summary(hits: pd.DataFrame, figsize=(12, 8), title: str = None):
     return fig, axes
 
 
-def plot_screening_summary(hits: pd.DataFrame, figsize=(11, 4.2), title: str = None):
+def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (11, 4.2),
+                           title: str | None = None) -> tuple[Figure, tuple[Axes, Axes]]:
     """Visualize ``screen_hits()`` pass/fail breakdown and failed check counts.
 
     Args:
@@ -1113,6 +1216,9 @@ def plot_screening_summary(hits: pd.DataFrame, figsize=(11, 4.2), title: str = N
 
     Returns:
         (fig, axes): Matplotlib figure and tuple ``(ax_bars, ax_scatter)``.
+
+    Raises:
+        ValueError: If the ``screen_pass`` or ``screen_flags`` column is missing.
     """
     from .screening import SCREEN_FLAGS
 
@@ -1163,7 +1269,8 @@ def plot_screening_summary(hits: pd.DataFrame, figsize=(11, 4.2), title: str = N
     return fig, (ax_bar, ax_sc)
 
 
-def plot_cadence_diagnostics(labeled_hits: pd.DataFrame, figsize=(12, 4.8), title: str = None):
+def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[float, float] = (12, 4.8),
+                             title: str | None = None) -> tuple[Figure, tuple[Axes, Axes]]:
     """Visualize ``HDBSCANEventSearch.label_hits()`` RFI classification and events.
 
     Left panel shows ``(f_start, drift_rate)`` colored by event vs RFI reason.

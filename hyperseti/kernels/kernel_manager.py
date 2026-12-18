@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from typing import Any
 
 import cupy as cp
 
@@ -21,12 +24,17 @@ class KernelManager(ABC):
     """
 
     def __init__(self, name: str):
+        """Create an empty manager with no workspace and no launch geometry.
+
+        Args:
+            name (str): Name used in ``repr()`` and ``info()`` output.
+        """
         self.workspace = {}
         self.name = name
         self._grid = None
         self._block = None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f"<KernelManager: {self.name}>"
 
     def info(self) -> str:
@@ -44,13 +52,13 @@ class KernelManager(ABC):
         return "\n".join(lines) + "\n"
 
     @property
-    def grid(self):
-        """CUDA grid dimensions of the last init()."""
+    def grid(self) -> tuple[int, int, int] | None:
+        """CUDA grid dimensions of the last init() (``None`` before the first call)."""
         return self._grid
 
     @property
-    def block(self):
-        """CUDA block dimensions of the last init()."""
+    def block(self) -> tuple[int, int, int] | None:
+        """CUDA block dimensions of the last init() (``None`` before the first call)."""
         return self._block
 
     @property
@@ -58,19 +66,32 @@ class KernelManager(ABC):
         """Total workspace memory in bytes."""
         return int(sum(v.nbytes for v in self.workspace.values() if v is not None))
 
-    def free(self):
+    def free(self) -> None:
         """Drop workspace buffers (CuPy's pool can then reuse the memory)."""
         self.workspace.clear()
 
     @abstractmethod
-    def init(self, *args, **kwargs):
-        """Allocate workspace arrays and configure self._grid / self._block."""
+    def init(self, *args, **kwargs) -> None:
+        """Allocate workspace arrays and configure ``self._grid`` / ``self._block``.
+
+        Args:
+            ``*args``: Array dimensions; see the subclass for their order.
+            ``**kwargs``: Subclass-specific options.
+        """
 
     @abstractmethod
-    def execute(self, *args, **kwargs):
-        """Execute the managed kernel."""
+    def execute(self, *args, **kwargs) -> Any:
+        """Execute the managed kernel.
 
-    def __del__(self):
+        Args:
+            ``*args``: Input arrays; see the subclass for their shapes and dtypes.
+            ``**kwargs``: Subclass-specific options.
+
+        Returns:
+            Any: Subclass-specific; outputs may alias ``self.workspace``.
+        """
+
+    def __del__(self) -> None:
         """Release workspace buffer references so CuPy's pool can reuse them."""
         try:
             self.workspace.clear()

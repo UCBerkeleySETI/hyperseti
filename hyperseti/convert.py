@@ -15,8 +15,22 @@ from .io.stamps import write_stamps
 from .io.hit_db import HitDatabase
 
 
-def load_hit_table(filename: str, obs_id: str=None) -> pd.DataFrame:
-    """ Load a hit table from a CSV file or a HitDatabase (.hitdb / .h5) """
+def load_hit_table(filename: str, obs_id: str | None = None) -> pd.DataFrame:
+    """ Load a hit table from a CSV file or a HitDatabase (.hitdb / .h5)
+
+    Args:
+        filename (str): Hit table file. Names ending in ``.csv`` are read as CSV; anything
+            else is opened as a HitDatabase.
+        obs_id (str): Observation to read from a hit database. None is allowed only if
+            the database holds exactly one observation. Ignored for CSV files.
+
+    Returns:
+        pd.DataFrame: Hit table.
+
+    Raises:
+        ValueError: If ``obs_id`` is None and the database does not hold exactly one
+            observation.
+    """
     if filename.endswith('.csv'):
         return pd.read_csv(filename)
     with HitDatabase(filename, mode='r') as db:
@@ -28,11 +42,36 @@ def load_hit_table(filename: str, obs_id: str=None) -> pd.DataFrame:
         return db.get_obs(obs_id)
 
 
-def convert(hits_file: str, input_file: str, to: str, output: str=None, obs_id: str=None,
-            max_drift_rate: float=None, extra_columns: bool=False, stamp_margin: int=40,
-            no_data: bool=False, padding: int=40, normalized: bool=False,
-            barycentric: bool=True) -> str:
-    """ Convert a hit table file; returns the output filename """
+def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
+            obs_id: str | None = None, max_drift_rate: float | None = None,
+            extra_columns: bool = False, stamp_margin: int = 40, no_data: bool = False,
+            padding: int = 40, normalized: bool = False, barycentric: bool = True) -> str:
+    """ Convert a hit table file; returns the output filename
+
+    Args:
+        hits_file (str): hyperseti hit table (.csv, or a .hitdb / .h5 hit database).
+        input_file (str): Input data file (.h5 / .fil) the hits were found in.
+        to (str): Output format: ``'dat'`` (turboSETI), ``'hits'`` (seticore Cap'n Proto)
+            or ``'stamps'`` (hyperseti stamps HDF5).
+        output (str): Output filename. None means ``<input stem>.<to>`` (``.stamps.h5``
+            for stamps) in the current directory.
+        obs_id (str): Observation to read from a hit database (see load_hit_table).
+        max_drift_rate (float): .dat header max drift rate (Hz/s). None means the largest
+            ``|drift_rate|`` in the table.
+        extra_columns (bool): .dat only: add the seticore2 BlkSK and SK columns.
+        stamp_margin (int): .hits only: channels either side of the drift path in each stamp.
+        no_data (bool): .hits only: omit the filterbank stamps.
+        padding (int): stamps only: channels either side of the signal.
+        normalized (bool): stamps only: store S/N-normalised cutouts instead of raw data.
+        barycentric (bool): .dat only: write the barycentric Corrected_Frequency (False
+            writes it equal to the uncorrected frequency).
+
+    Returns:
+        str: Output filename.
+
+    Raises:
+        ValueError: If ``to`` is not a known format, or from load_hit_table.
+    """
     hits = load_hit_table(hits_file, obs_id)
     if output is None:
         ext = 'stamps.h5' if to == 'stamps' else to
@@ -49,8 +88,12 @@ def convert(hits_file: str, input_file: str, to: str, output: str=None, obs_id: 
     return output
 
 
-def cmd_tool(args=None):
-    """ Command-line entry point """
+def cmd_tool(args: list[str] | None = None) -> None:
+    """ Command-line entry point (hsconvert)
+
+    Args:
+        args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
+    """
     p = ArgumentParser(description="Convert a hyperseti hit table (CSV or hit database) to a "
                                    "turboSETI .dat or seticore-compatible .hits file")
     p.add_argument('hits_file', help="hyperseti hit table (.csv, or .hitdb/.h5 hit database)")

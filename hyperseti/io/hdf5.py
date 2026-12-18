@@ -1,3 +1,4 @@
+"""Read filterbank-style HDF5 files into a DataArray."""
 import os
 import numpy as np
 
@@ -9,13 +10,19 @@ import hdf5plugin
 import h5py
 
 
-def from_h5(filename: str) -> DataArray:
+def from_h5(filename: str | os.PathLike) -> DataArray:
     """ Create a DataArray from a HDF5 file 
+
+    The file must hold a 'data' dataset of shape (time, beam_id, frequency) with sigproc
+    header values (tstart in MJD, tsamp in s, fch1 and foff in MHz) as attributes. The
+    file stays open, as ``DataArray.fh``, until ``DataArray.close()`` is called.
     
     Args:
-        filename (str): Path to h5 file (in filterbank-style format)
+        filename (str or PathLike): Path to h5 file (in filterbank-style format)
     
-    Returns a DataArray object with h5py mapped data.
+    Returns:
+        DataArray: DataArray backed by the h5py dataset (data are read on access), with
+        dims ('time', 'beam_id', 'frequency') and units 'counts'.
     """
 
     filename = os.fspath(filename)

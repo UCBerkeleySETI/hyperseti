@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import cupy as cp
 import numpy as np
 from .kernel_manager import KernelManager
@@ -58,15 +60,27 @@ void blankHitsKernel
 class BlankHitsMan(KernelManager):
     """Kernel manager for GPU hit blanking."""
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Create the manager; dimensions are set by the first ``init()`` call."""
         super().__init__('BlankHitsMan')
         self.N_chan = None
         self.N_beam = None
         self.N_time = None
         self.N_blank = None
 
-    def init(self, N_time: int, N_beam: int, N_chan: int, N_blank: int):
-        """Initialize (or reinitialize) kernel launch geometry."""
+    def init(self, N_time: int, N_beam: int, N_chan: int, N_blank: int) -> None:
+        """Initialize (or reinitialize) kernel launch geometry.
+
+        One CUDA thread is launched per hit, in blocks of up to ``BLANK_BLOCK``
+        threads. No workspace is allocated (blanking is in place). Calling again
+        with the same dimensions is a no-op.
+
+        Args:
+            N_time (int): Number of time steps in the data array.
+            N_beam (int): Number of beams (or polarisations) in the data array.
+            N_chan (int): Number of frequency channels in the data array.
+            N_blank (int): Number of hits to blank. If <= 0, ``execute()`` does nothing.
+        """
         reinit = (
             N_chan != self.N_chan
             or N_beam != self.N_beam
@@ -92,8 +106,33 @@ class BlankHitsMan(KernelManager):
                 self._block = (int(N_threads), 1, 1)
 
     def execute(self, d_gpu: cp.ndarray, cidxs_gpu: cp.ndarray, dd_shift_gpu: cp.ndarray,
-                N_pad_lower: cp.ndarray, N_pad_upper: cp.ndarray, beam_gpu: cp.ndarray = None):
-        """Execute kernel on (time, beam, frequency) data array, blanking in place."""
+                N_pad_lower: cp.ndarray, N_pad_upper: cp.ndarray,
+                beam_gpu: cp.ndarray | None = None) -> None:
+        """Execute kernel on (time, beam, frequency) data array, blanking in place.
+
+        For each hit, the channels along its drift path (start channel plus
+        ``round(shift * t / (N_time - 1))`` at time step t) are set to zero, widened
+        by the hit's padding and clipped to the band edges. The per-hit arrays are
+        cast to contiguous int32 before launch.
+
+        Args:
+            d_gpu (cp.ndarray): Data, shape (N_time, N_beam, N_chan), float32 and
+                C-contiguous. Modified in place.
+            cidxs_gpu (cp.ndarray): Start channel index of each hit, shape (N_blank,).
+            dd_shift_gpu (cp.ndarray): Total drift of each hit across the observation,
+                in channels, shape (N_blank,).
+            N_pad_lower (cp.ndarray): Lower padding in channels, shape (N_blank,).
+                Only negative values take effect (e.g. -3 blanks 3 channels below
+                the path); positive values are treated as 0.
+            N_pad_upper (cp.ndarray): Upper padding in channels, shape (N_blank,).
+                Only positive values take effect; negative values are treated as 0.
+            beam_gpu (cp.ndarray): Beam index of each hit, shape (N_blank,). ``None``
+                means every hit is in beam 0.
+
+        Raises:
+            RuntimeError: If ``d_gpu`` is not float32 and C-contiguous, or its shape
+                does not match the dimensions given to ``init()``.
+        """
         if self.N_blank <= 0:
             return
         if d_gpu.dtype != cp.float32 or not d_gpu.flags.c_contiguous:

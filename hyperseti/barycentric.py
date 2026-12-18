@@ -43,7 +43,10 @@ for the duration of the calculation (the bundled IERS-B table is used, and times
 its end fall back to degraded UT1/polar motion, which changes v_corr by < 0.1 m/s),
 and the solar system ephemeris is astropy's 'builtin' (ERFA epv00) model.
 """
+from __future__ import annotations
+
 import warnings
+from typing import TYPE_CHECKING
 
 import numpy as np
 from astropy import units as u
@@ -58,6 +61,9 @@ from erfa import ErfaWarning
 from .coarse_channel import telescope_id as _telescope_id
 from .log import get_logger
 logger = get_logger('hyperseti.barycentric')
+
+if TYPE_CHECKING:
+    from .data_array import DataArray
 
 C_M_S = SPEED_OF_LIGHT.to('m/s').value
 
@@ -87,8 +93,15 @@ class BarycentricUnavailable(ValueError):
     """ The barycentric correction cannot be computed (unknown sky position or telescope) """
 
 
-def telescope_location(telescope) -> EarthLocation:
+def telescope_location(telescope: str | int) -> EarthLocation:
     """ EarthLocation of a telescope, from a sigproc telescope ID or name (e.g. 'GBT')
+
+    Args:
+        telescope (str or int): sigproc telescope ID, or a name known to
+            coarse_channel.telescope_id (case, spaces, hyphens and underscores ignored).
+
+    Returns:
+        EarthLocation: geodetic site position from TELESCOPE_LOCATIONS.
 
     Raises:
         BarycentricUnavailable: telescope unknown, or not a real site (ID 0, 'fake')
@@ -106,6 +119,11 @@ def telescope_location(telescope) -> EarthLocation:
 
 def radial_velocity_correction(sky_coord: SkyCoord, obstime: Time, location: EarthLocation) -> u.Quantity:
     """ astropy's barycentric radial velocity correction, guaranteed not to use the network
+
+    Args:
+        sky_coord (SkyCoord): source position.
+        obstime (Time): time of the correction.
+        location (EarthLocation): telescope position.
 
     Returns:
         v_corr (Quantity, m/s): positive when the telescope moves towards the source
@@ -125,18 +143,27 @@ def radial_velocity_correction(sky_coord: SkyCoord, obstime: Time, location: Ear
     return v.to('m/s')
 
 
-def obs_midpoint(data_array) -> Time:
-    """ Time at the middle of an observation: tstart + N_time * tsamp / 2 """
+def obs_midpoint(data_array: DataArray) -> Time:
+    """ Time at the middle of an observation: tstart + N_time * tsamp / 2
+
+    Args:
+        data_array (DataArray): observation with a ``time`` dimension.
+
+    Returns:
+        Time: midpoint time.
+    """
     n_time = data_array.shape[data_array.dims.index('time')]
     return data_array.time.time_start + 0.5 * n_time * data_array.time.step.to('s')
 
 
-def barycentric_velocity(data_array=None, telescope=None, sky_coord=None, obstime=None) -> u.Quantity:
+def barycentric_velocity(data_array: DataArray | None = None, telescope: str | int | None = None,
+                         sky_coord: SkyCoord | None = None, obstime: Time | None = None) -> u.Quantity:
     """ Barycentric velocity correction v_corr for an observation
 
     Args:
         data_array (DataArray): observation; supplies sky_coord, telescope_id and the
-                                midpoint time unless given explicitly
+                                midpoint time unless given explicitly. May be None if
+                                the other three arguments are all given.
         telescope (str or int): telescope name or sigproc ID (overrides attrs['telescope_id'])
         sky_coord (SkyCoord): source position (overrides attrs['sky_coord'])
         obstime (Time): time of the correction (overrides the observation midpoint)
@@ -164,18 +191,23 @@ def barycentric_velocity(data_array=None, telescope=None, sky_coord=None, obstim
     return radial_velocity_correction(sky_coord, obstime, location)
 
 
-def barycentric_frequency(f_topo, v_corr):
+def barycentric_frequency(f_topo: float | np.ndarray | u.Quantity,
+                          v_corr: u.Quantity | float) -> float | np.ndarray | u.Quantity:
     """ Barycentric frequency f_topo / (1 + v_corr / c)
 
     Args:
         f_topo (float, array or Quantity): topocentric frequency (any unit; returned in the same)
         v_corr (Quantity or float): velocity correction (Quantity, or float in m/s)
+
+    Returns:
+        float, array or Quantity: barycentric frequency, same type and unit as f_topo.
     """
     v = v_corr.to('m/s').value if isinstance(v_corr, u.Quantity) else float(v_corr)
     return f_topo / (1.0 + v / C_M_S)
 
 
-def barycentric_factor(data_array, telescope=None, strict: bool = False):
+def barycentric_factor(data_array: DataArray, telescope: str | int | None = None,
+                       strict: bool = False) -> float | None:
     """ Multiplicative factor f_bary / f_topo = 1 / (1 + v_corr / c) for an observation
 
     Args:
@@ -185,6 +217,9 @@ def barycentric_factor(data_array, telescope=None, strict: bool = False):
 
     Returns:
         factor (float), or None if the correction cannot be computed and strict is False
+
+    Raises:
+        BarycentricUnavailable: if strict is True and the correction cannot be computed.
     """
     try:
         v = barycentric_velocity(data_array, telescope=telescope)

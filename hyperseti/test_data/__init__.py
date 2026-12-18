@@ -49,7 +49,7 @@ VOYAGER_SIDEBAND_OFFSET = 8109
 CACHE_DIR = get_cache_dir('hyperseti')
 
 
-def _find_voyager_file(filename: str, data_dir: str = None, download: bool = True) -> str:
+def _find_voyager_file(filename: str, data_dir: str | None = None, download: bool = True) -> str:
     """Resolve a Voyager benchmark file from local dirs or astropy cache/download."""
     candidates = []
     if data_dir:
@@ -76,13 +76,38 @@ def _find_voyager_h5() -> str:
     return _find_voyager_file(VOYAGER_FILENAME, download=True)
 
 
-def find_voyager_cadence(data_dir: str = None, download: bool = True) -> list[str]:
-    """Return file paths for all 6 scans of the Voyager 1 ABACAD GBT cadence."""
+def find_voyager_cadence(data_dir: str | None = None, download: bool = True) -> list[str]:
+    """Return file paths for all 6 scans of the Voyager 1 ABACAD GBT cadence.
+
+    Each file is looked for in data_dir, then in the directories named by the
+    HYPERSETI_VOYAGER_DIR and HYPERSETI_TEST_DATA environment variables, then in a
+    seti_benchmarking/voyager directory next to the repository, and otherwise
+    downloaded into the astropy cache.
+
+    Args:
+        data_dir (str or None): directory to search first (None: skip).
+        download (bool): download files not found locally.
+
+    Returns:
+        list[str]: paths to the six .h5 files, in cadence order (ON, OFF, ON, OFF, ON, OFF).
+
+    Raises:
+        FileNotFoundError: if a file is not found locally and download is False.
+    """
     return [_find_voyager_file(fn, data_dir=data_dir, download=download) for fn in VOYAGER_CADENCE_FILENAMES]
 
 
 def make_fil(h5_path: str) -> str:  # pragma: no cover
-    """Write a sigproc filterbank (.fil) copy of the test .h5 file into the cache."""
+    """Write a sigproc filterbank (.fil) copy of the test .h5 file into the cache.
+
+    The file is written once and reused on later calls.
+
+    Args:
+        h5_path (str): path to the Voyager .h5 test file.
+
+    Returns:
+        str: path to the cached .fil file (float32 data).
+    """
     fil_path = os.path.join(CACHE_DIR, 'Voyager1_59046_80036.fil')
     if not os.path.exists(fil_path):
         print("Generating filterbank (.fil) version of Voyager data...")
@@ -107,6 +132,14 @@ def flip_data(h5_path: str) -> str:  # pragma: no cover
     """Write a frequency-flipped copy of the test .h5 file into the cache.
 
     The flipped file is used to check logic works when frequency is inverted.
+    The file is written once and reused on later calls.
+
+    Args:
+        h5_path (str): path to the Voyager .h5 test file.
+
+    Returns:
+        str: path to the cached flipped .h5 file (channels reversed, foff negated and
+        fch1 moved to the other band edge).
     """
     flipped = os.path.join(CACHE_DIR, 'Voyager1_59046_80036.flipped.h5')
     if not os.path.exists(flipped):
@@ -135,7 +168,7 @@ voyager_csv = os.path.join(HERE, 'Voyager1_59046_80036.csv')
 voyager_yaml = os.path.join(HERE, 'Voyager1_59046_80036.yaml')
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> str:
     """Lazily materialize .fil and frequency-flipped .h5 copies only when requested."""
     if name == 'voyager_fil':
         val = make_fil(voyager_h5)
@@ -149,7 +182,16 @@ def __getattr__(name: str):
 
 
 def tmp_file(filename: str) -> str:
-    """Create a temporary file in ~/.hyperseti."""
+    """Return a path for a temporary file in the hyperseti cache's tmp directory.
+
+    Creates the tmp directory if needed, but not the file itself.
+
+    Args:
+        filename (str): file name within the tmp directory.
+
+    Returns:
+        str: full path to the (not yet created) file.
+    """
     if not os.path.exists(os.path.join(CACHE_DIR, 'tmp')):
         os.makedirs(os.path.join(CACHE_DIR, 'tmp'))
     tmp_filename = os.path.join(CACHE_DIR, 'tmp', filename)
@@ -157,7 +199,14 @@ def tmp_file(filename: str) -> str:
 
 
 def tmp_dir(dirname: str) -> str:
-    """Create a temporary directory in ~/.hyperseti."""
+    """Create a temporary directory in the hyperseti cache's tmp directory.
+
+    Args:
+        dirname (str): directory name within the tmp directory.
+
+    Returns:
+        str: full path to the directory (created if it did not exist).
+    """
     if not os.path.exists(os.path.join(CACHE_DIR, 'tmp', dirname)):
         os.makedirs(os.path.join(CACHE_DIR, 'tmp', dirname))
     return os.path.join(CACHE_DIR, 'tmp', dirname)

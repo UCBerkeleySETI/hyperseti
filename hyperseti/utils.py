@@ -18,11 +18,18 @@ from .log import get_logger
 logger      = get_logger('hyperseti.utils')
 time_logger = get_logger('hyperseti.timer')
 
-def attach_gpu_device(new_id: int):
+def attach_gpu_device(new_id: int) -> None:
     """ On demand, switch to GPU ID new_id.
+
+    Does nothing (apart from logging) if ``new_id`` is already the current device.
 
     Args:
         new_id (int): Integer ID of GPU to bind to
+
+    Raises:
+        ImportError: If CuPy is not available (from require_cupy).
+        Exception: Whatever CuPy raises if the device cannot be selected; it is
+            logged and re-raised.
     """
     global current_gpu_id
     cp = require_cupy("attach_gpu_device")
@@ -41,19 +48,31 @@ def attach_gpu_device(new_id: int):
         raise
 
 
-def timeme(func: Callable[[], Any]) -> Callable[[], Any]:
+def timeme(func: Callable[..., Any]) -> Callable[..., Any]:
     """ Timing decorator 
-    
-    Usage:
-        from log import set_log_level
-        set_log_level('hyperseti.timer', 'info')
+
+    Logs the wall-clock time of each call to the ``hyperseti.timer`` logger at INFO
+    level. If CuPy is available, the null stream is synchronised before and after the
+    call so that queued GPU work is included in the time.
+
+    Usage::
+
+        from hyperseti.log import get_logger
+        get_logger('hyperseti.timer', 'info')
 
         @timeme
         def do_something(x):
             return x
+
+    Args:
+        func (callable): Function to time.
+
+    Returns:
+        callable: Wrapped function with the same signature and return value.
     """
     @wraps(func)    # keep the wrapped function's name, docstring and signature (for help() and autodoc)
-    def wrapper(*arg, **kwargs):
+    def wrapper(*arg, **kwargs) -> Any:
+        """Call func, logging how long it took."""
         if HAS_CUPY:
             try:
                 cp.cuda.Stream.null.synchronize()

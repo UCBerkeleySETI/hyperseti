@@ -20,12 +20,16 @@ File layout (HDF5, written with h5py):
                                    fch1 (MHz, frequency of column 0), foff (MHz),
                                    beam_start, n_clip_lower / n_clip_upper (channels lost
                                    at the band edges), normalization ('none',
-                                   'gulp' or 'stamp')
+                                   'gulp', 'stamp', or 'gulp+stamp' if beams differ)
 
 Each cutout spans channel_idx + [min(0, shift) + extent_lower - padding,
 max(0, shift) + extent_upper + padding], where shift is the drift path's total channel
 shift (hit_writers.signal_channel_range), clipped to the band.
 """
+from __future__ import annotations
+
+import os
+
 import numpy as np
 import pandas as pd
 import h5py
@@ -44,12 +48,13 @@ STAMPS_FORMAT = 'hyperseti-stamps'
 STAMPS_VERSION = 1
 
 
-def _hit_beam(hit) -> int:
+def _hit_beam(hit: pd.Series) -> int:
+    """ Beam index of a hit row (0 if beam_idx is missing or NaN) """
     b = hit.get('beam_idx', 0)
     return 0 if (b is None or pd.isna(b)) else int(b)
 
 
-def _normalize_stamp(x: np.ndarray, hit: pd.Series, gulp_chan0: int, beam_start: int) -> (np.ndarray, str):
+def _normalize_stamp(x: np.ndarray, hit: pd.Series, gulp_chan0: int, beam_start: int) -> tuple[np.ndarray, str]:
     """ Normalise a stamp (time, beam, chan) as the pipeline did, else by robust stamp stats
 
     Uses the hit's b{beam}_gulp_mean / _std (and b{beam}_gulp_poly_c* if n_poly >= 1), as
@@ -80,7 +85,7 @@ def _normalize_stamp(x: np.ndarray, hit: pd.Series, gulp_chan0: int, beam_start:
     return out, '+'.join(sorted(methods))
 
 
-def _write_hit_table(grp: h5py.Group, hits: pd.DataFrame):
+def _write_hit_table(grp: h5py.Group, hits: pd.DataFrame) -> None:
     """ Store a DataFrame as one dataset per column (strings as UTF-8) """
     for col in hits.columns:
         v = hits[col]
@@ -93,6 +98,7 @@ def _write_hit_table(grp: h5py.Group, hits: pd.DataFrame):
 
 
 def _read_hit_table(grp: h5py.Group) -> pd.DataFrame:
+    """ Read a DataFrame written by _write_hit_table, keeping the column order """
     cols = list(grp.attrs.get('columns', list(grp.keys())))
     out = {}
     for c in cols:
@@ -101,9 +107,9 @@ def _read_hit_table(grp: h5py.Group) -> pd.DataFrame:
     return pd.DataFrame(out, columns=cols)
 
 
-def write_stamps(hits: pd.DataFrame, data, filename: str, padding: int = 40,
-                 normalized: bool = False, all_beams: bool = True,
-                 compression: str = 'gzip', compression_opts: int = 4) -> str:
+def write_stamps(hits: pd.DataFrame, data: DataArray | str | os.PathLike, filename: str | os.PathLike,
+                 padding: int = 40, normalized: bool = False, all_beams: bool = True,
+                 compression: str | None = 'gzip', compression_opts: int = 4) -> str | os.PathLike:
     """ Write a hyperseti stamps file: one filterbank cutout per hit, with its hit row
 
     Args:
@@ -118,10 +124,10 @@ def write_stamps(hits: pd.DataFrame, data, filename: str, padding: int = 40,
                            instead of raw values
         all_beams (bool): cut out every beam (True), or only the hit's beam
         compression (str): h5py compression filter ('gzip', 'lzf' or None)
-        compression_opts (int): gzip level
+        compression_opts (int): gzip level (ignored for other filters)
 
     Returns:
-        filename (str)
+        str or PathLike: filename, as passed in.
     """
     ds, owned = _as_data_array(data)
     try:
@@ -188,7 +194,8 @@ def write_stamps(hits: pd.DataFrame, data, filename: str, padding: int = 40,
     return filename
 
 
-def _stamp_data_array(x: np.ndarray, root_attrs, stamp_attrs) -> DataArray:
+def _stamp_data_array(x: np.ndarray, root_attrs: h5py.AttributeManager,
+                      stamp_attrs: h5py.AttributeManager) -> DataArray:
     """ DataArray for one stamp, with time, beam and frequency axes restored """
     n_time, n_beam, n_chan = x.shape
     scales = {
@@ -208,16 +215,19 @@ def _stamp_data_array(x: np.ndarray, root_attrs, stamp_attrs) -> DataArray:
     return DataArray(x, ('time', 'beam_id', 'frequency'), scales, attrs, units=units)
 
 
-def read_stamps(filename: str, hit_rows=None) -> list:
+def read_stamps(filename: str | os.PathLike, hit_rows: list[int] | None = None) -> list[tuple[DataArray, pd.Series]]:
     """ Read a hyperseti stamps file
 
     Args:
-        filename (str): stamps file written by write_stamps
+        filename (str or PathLike): stamps file written by write_stamps
         hit_rows (list of int): read only these stamps (default: all)
 
     Returns:
         list of (DataArray, pd.Series): the cutout (time, beam_id, frequency; numpy-backed,
         with frequency in MHz from the cutout's first channel) and its hit row
+
+    Raises:
+        ValueError: if the file is not a hyperseti stamps file.
     """
     out = []
     with h5py.File(filename, 'r') as h5:

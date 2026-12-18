@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 
@@ -9,9 +13,12 @@ from .log import get_logger
 
 logger = get_logger('hyperseti.blanking')
 
+if TYPE_CHECKING:
+    from .kernels.blank_hits import BlankHitsMan
+
 
 def edge_channel_mask(data_array: DataArray, n_chan: int,
-                      coarse_only: bool = False, nfpc: int = None):
+                      coarse_only: bool = False, nfpc: int | None = None) -> np.ndarray | cp.ndarray:
     """Return a 1D boolean mask (True = edge channel) for ``data_array``.
 
     When ``coarse_only=False``, marks the outer ``n_chan`` channels at both ends of the
@@ -19,6 +26,18 @@ def edge_channel_mask(data_array: DataArray, n_chan: int,
     coarse-channel boundaries, located by absolute channel index, so interior gulp seams
     stay unmasked. If the coarse-channel width ``nfpc`` is unknown, the whole file is
     treated as one band and only its two outer edges are marked.
+
+    Args:
+        data_array (DataArray): Data, possibly a gulp sliced from a larger array; the
+            last axis is frequency.
+        n_chan (int): Channels to mark at each edge. If <= 0, nothing is marked.
+        coarse_only (bool): Mark coarse-channel edges (True) or gulp edges (False).
+        nfpc (int): Fine channels per coarse channel (only used when
+            ``coarse_only=True``). ``None`` means inferred with ``get_nfpc``.
+
+    Returns:
+        np.ndarray | cp.ndarray: Boolean mask with one entry per channel of
+        ``data_array``, on the same backend as its data.
     """
     n_local = data_array.data.shape[-1]
     xp = cp if is_cupy_array(data_array.data) else np
@@ -48,8 +67,8 @@ def edge_channel_mask(data_array: DataArray, n_chan: int,
     return mask
 
 
-def blank_edges(data_array: DataArray, n_chan: int, mode: str = 'coarse', nfpc: int = None,
-                coarse_only: bool = None) -> DataArray:
+def blank_edges(data_array: DataArray, n_chan: int, mode: str = 'coarse', nfpc: int | None = None,
+                coarse_only: bool | None = None) -> DataArray:
     """Blank n_chan channels at band edges.
 
     Args:
@@ -76,7 +95,7 @@ def blank_edges(data_array: DataArray, n_chan: int, mode: str = 'coarse', nfpc: 
 
 
 def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
-                    nfpc: int = None, dc_bin: int = None) -> DataArray:
+                    nfpc: int | None = None, dc_bin: int | None = None) -> DataArray:
     """Replace the DC spike at the centre of each coarse channel.
 
     FFT-based fine channelisation (e.g. rawspec) leaves a spike in the centre bin of
@@ -84,6 +103,21 @@ def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
     or ``nfpc - 1 - nfpc // 2`` on frequency-flipped ``foff > 0`` files when power peaks
     there) are replaced, separately for each timestep and beam, by the mean of ``n_avg``
     neighbouring bins on either side.
+
+    Args:
+        data_array (DataArray): Data, possibly a gulp sliced from a larger array.
+            Modified in place.
+        n_chan (int): Number of bins to replace around each DC bin.
+        n_avg (int): Number of neighbouring bins on each side to average (truncated
+            at the array edges).
+        nfpc (int): Fine channels per coarse channel. ``None`` means inferred with
+            ``get_nfpc``; if that also fails, a warning is logged and the data are
+            returned unchanged.
+        dc_bin (int): Offset of the DC bin within each coarse channel. ``None`` means
+            chosen automatically as described above.
+
+    Returns:
+        DataArray: ``data_array``, with DC bins replaced.
     """
     from .coarse_channel import get_nfpc, gulp_channel_offset
     if nfpc is None:
@@ -135,7 +169,16 @@ def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
 
 
 def blank_extrema(data_array: DataArray, threshold: float, do_neg: bool = False) -> DataArray:
-    """Blank really bright signals above threshold (and optionally below -threshold)."""
+    """Blank really bright signals above threshold (and optionally below -threshold).
+
+    Args:
+        data_array (DataArray): Data to blank. Modified in place.
+        threshold (float): Values above this are set to zero.
+        do_neg (bool): Also set values below -threshold to zero.
+
+    Returns:
+        DataArray: ``data_array``, with extrema set to zero.
+    """
     to_blank = data_array.data > threshold
     data_array.data[to_blank] = 0
     if do_neg:
@@ -145,7 +188,22 @@ def blank_extrema(data_array: DataArray, threshold: float, do_neg: bool = False)
 
 
 def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding: int = 4) -> DataArray:
-    """Blank a hit in an array by setting its drift path (plus padding) to zero."""
+    """Blank a hit in an array by setting its drift path (plus padding) to zero.
+
+    The path starts at the channel closest to ``f0`` and moves
+    ``drate * tsamp / foff`` channels per time step (truncated to integer channels).
+    All beams are blanked. The half-width is ``padding + int(|channels per step| + 1)``
+    channels either side of the path, clipped to the band edges.
+
+    Args:
+        data_array (DataArray): Data, shape (time, beam, frequency). Modified in place.
+        f0 (u.Quantity): Start frequency of the hit (at the first time step).
+        drate (u.Quantity): Drift rate; a float is taken to be in Hz/s.
+        padding (int): Extra channels to blank either side of the path.
+
+    Returns:
+        DataArray: ``data_array``, with the hit blanked.
+    """
     n_time, n_pol, n_chans = data_array.data.shape
 
     if isinstance(drate, u.Quantity):
@@ -172,7 +230,18 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
 
 
 def blank_hits(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4) -> DataArray:
-    """Blank all hits in a data_array by calling blank_hit() iteratively."""
+    """Blank all hits in a data_array by calling blank_hit() iteratively.
+
+    Args:
+        data_array (DataArray): Data, shape (time, beam, frequency). Modified in place.
+        df_hits (pd.DataFrame): Hits, with columns ``f_start`` (MHz), ``drift_rate``
+            (Hz/s) and ``boxcar_size`` (channels).
+        padding (int): Extra channels to blank either side of each path; each hit's
+            ``boxcar_size`` is added to it.
+
+    Returns:
+        DataArray: ``data_array``, with the hits blanked.
+    """
     for _, row in df_hits.iterrows():
         f0 = float(row['f_start']) * u.MHz
         drate = float(row['drift_rate']) * (u.Hz / u.s)
@@ -181,8 +250,29 @@ def blank_hits(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4) -
     return data_array
 
 
-def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4, mm=None) -> DataArray:
-    """Blank all hits in a data_array in place on the GPU."""
+def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4,
+                   mm: BlankHitsMan | None = None) -> DataArray:
+    """Blank all hits in a data_array in place on the GPU.
+
+    Each hit is blanked along its drift path from ``extent_lower - padding`` to
+    ``extent_upper + padding`` channels around the path (see ``BlankHitsMan``).
+    If ``data_array.data`` is not already a C-contiguous float32 CuPy array it is
+    replaced by one.
+
+    Args:
+        data_array (DataArray): Data, shape (time, beam, frequency).
+        df_hits (pd.DataFrame): Hits, with columns ``gulp_channel_idx`` (start channel
+            within this array), ``drift_rate`` (Hz/s), ``extent_lower`` and
+            ``extent_upper`` (signal extent in channels relative to the path, as from
+            ``get_signal_extents``), and optionally ``beam_idx`` (default 0). If
+            ``None`` or empty, ``data_array`` is returned unchanged.
+        padding (int): Extra channels to blank beyond each side of the extent.
+        mm (BlankHitsMan): Optional kernel manager to reuse; a new one is created if
+            ``None``.
+
+    Returns:
+        DataArray: ``data_array``, with the hits blanked.
+    """
     if df_hits is None or len(df_hits) == 0:
         return data_array
 
