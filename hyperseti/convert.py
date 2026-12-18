@@ -1,8 +1,9 @@
-""" hsconvert: convert hyperseti hit tables to turboSETI .dat or seticore .hits files
+""" hsconvert: convert hyperseti hit tables to turboSETI .dat, seticore .hits, or stamps files
 
 Usage:
     hsconvert hits.csv  --input obs.h5 --to dat
     hsconvert hits.hitdb --input obs.h5 --to hits --obs-id obs.h5 -o out.hits
+    hsconvert hits.csv  --input obs.h5 --to stamps --padding 64 --normalized
 """
 import os
 from argparse import ArgumentParser
@@ -10,6 +11,7 @@ from argparse import ArgumentParser
 import pandas as pd
 
 from .io.hit_writers import write_dat, write_hits_capnp
+from .io.stamps import write_stamps
 from .io.hit_db import HitDatabase
 
 
@@ -28,17 +30,22 @@ def load_hit_table(filename: str, obs_id: str=None) -> pd.DataFrame:
 
 def convert(hits_file: str, input_file: str, to: str, output: str=None, obs_id: str=None,
             max_drift_rate: float=None, extra_columns: bool=False, stamp_margin: int=40,
-            no_data: bool=False) -> str:
+            no_data: bool=False, padding: int=40, normalized: bool=False,
+            barycentric: bool=True) -> str:
     """ Convert a hit table file; returns the output filename """
     hits = load_hit_table(hits_file, obs_id)
     if output is None:
-        output = os.path.splitext(os.path.basename(input_file))[0] + '.' + to
+        ext = 'stamps.h5' if to == 'stamps' else to
+        output = os.path.splitext(os.path.basename(input_file))[0] + '.' + ext
     if to == 'dat':
-        write_dat(hits, output, input_file, max_drift_rate=max_drift_rate, extra_columns=extra_columns)
+        write_dat(hits, output, input_file, max_drift_rate=max_drift_rate, extra_columns=extra_columns,
+                  barycentric=barycentric)
+    elif to == 'stamps':
+        write_stamps(hits, input_file, output, padding=padding, normalized=normalized)
     elif to == 'hits':
         write_hits_capnp(hits, output, input_file, stamp_margin=stamp_margin, include_data=not no_data)
     else:
-        raise ValueError(f"Unknown output type '{to}': use 'dat' or 'hits'")
+        raise ValueError(f"Unknown output type '{to}': use 'dat', 'hits' or 'stamps'")
     return output
 
 
@@ -48,16 +55,20 @@ def cmd_tool(args=None):
                                    "turboSETI .dat or seticore-compatible .hits file")
     p.add_argument('hits_file', help="hyperseti hit table (.csv, or .hitdb/.h5 hit database)")
     p.add_argument('--input', '-i', required=True, help="Input data file the hits were found in (.h5/.fil)")
-    p.add_argument('--to', '-t', required=True, choices=('dat', 'hits'), help="Output format")
+    p.add_argument('--to', '-t', required=True, choices=('dat', 'hits', 'stamps'), help="Output format")
     p.add_argument('--output', '-o', default=None, help="Output filename (default: <input>.<to>)")
     p.add_argument('--obs-id', default=None, help="Observation ID, for hit databases with several")
     p.add_argument('--max-drift-rate', type=float, default=None, help=".dat header max drift rate (Hz/s)")
     p.add_argument('--extra-columns', action='store_true', help=".dat: add seticore2 BlkSK and SK columns")
     p.add_argument('--stamp-margin', type=int, default=40, help=".hits: channels either side of drift path")
     p.add_argument('--no-data', action='store_true', help=".hits: omit filterbank stamps")
+    p.add_argument('--padding', type=int, default=40, help="stamps: channels either side of the signal")
+    p.add_argument('--normalized', action='store_true', help="stamps: store S/N-normalised cutouts")
+    p.add_argument('--no-barycentric', dest='barycentric', action='store_false',
+                   help=".dat: write Corrected_Frequency equal to the uncorrected frequency")
     a = p.parse_args(args)
     out = convert(a.hits_file, a.input, a.to, a.output, a.obs_id, a.max_drift_rate,
-                  a.extra_columns, a.stamp_margin, a.no_data)
+                  a.extra_columns, a.stamp_margin, a.no_data, a.padding, a.normalized, a.barycentric)
     print(f"hsconvert: wrote {out}")
 
 

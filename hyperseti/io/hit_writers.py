@@ -6,11 +6,17 @@ input data file (or its DataArray), which is also used to cut out the filterbank
 
 What each format holds that a hyperseti hit table does not:
     .dat:  SEFD and SEFD_freq (always written as 0, as turboSETI/seticore/bliss do),
-           Corrected_Frequency (barycentric; written equal to the uncorrected value,
-           as turboSETI/seticore/bliss do), Full_number_of_hits (hits per coarse channel).
+           Corrected_Frequency (barycentric, computed from the source position, telescope
+           and observation midpoint by hyperseti.barycentric; equal to the uncorrected
+           value if those are unknown), Full_number_of_hits (hits per coarse channel).
     .hits: the raw filterbank data around each hit (Filterbank.data), copied from the
-           input file; incoherentPower (multi-beam beamformer output only, written as 0).
+           input file; incoherentPower (sum over beams of the power along the hit's
+           drift path, see incoherent_power(); equal to power for single-beam data).
 Everything else is derived from hit columns or file metadata.
+
+freq_start / freq_end (.dat) span the channels the signal occupies (see
+signal_channel_range()): the drift path from its first to its last time step, widened
+by the signal's extent (extent_lower / extent_upper) where the hit table has it.
 """
 import os
 import numpy as np
@@ -20,6 +26,8 @@ from astropy import units as u
 
 from ..data_array import DataArray
 from ..coarse_channel import get_nfpc
+from ..dedoppler import drift_offsets, drift_to_shift
+from ..gpu import to_numpy
 from ..log import get_logger
 logger = get_logger('hyperseti.io.hit_writers')
 
@@ -75,8 +83,112 @@ def _coarse_index(hits: pd.DataFrame, nfpc: int) -> (np.ndarray, np.ndarray):
     return ch // nfpc, ch % nfpc
 
 
+def _col_or(hits: pd.DataFrame, name: str, default, dtype='float64') -> np.ndarray:
+    """ Column as a numpy array, or a constant if the column is missing; NaN -> default """
+    if name in hits.columns:
+        v = pd.to_numeric(hits[name], errors='coerce').to_numpy(dtype='float64')
+        return np.where(np.isnan(v), default, v).astype(dtype)
+    return np.full(len(hits), default, dtype=dtype)
+
+
+def path_shift(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -> np.ndarray:
+    """ Total channel shift of each hit's drift path between its first and last time steps
+
+    Taken from f_end - f_start when the table has f_end (the frequency on the path at the
+    last time step), else from drift_rate with dedoppler.drift_to_shift(). Positive shifts
+    move to higher channel index (in the direction of foff).
+    """
+    if len(hits) == 0:
+        return np.zeros(0, dtype='int64')
+    if 'f_end' in hits.columns:
+        df = hits['f_end'].to_numpy(dtype='float64') - hits['f_start'].to_numpy(dtype='float64')
+        shift = np.round(df / foff_mhz)
+        ok = np.isfinite(shift)
+        if ok.all():
+            return shift.astype('int64')
+    else:
+        ok = np.zeros(len(hits), dtype=bool)
+        shift = np.zeros(len(hits))
+    from_drift = drift_to_shift(hits['drift_rate'].to_numpy(dtype='float64'), n_time, tsamp, foff_mhz * 1e6)
+    return np.where(ok, shift, from_drift).astype('int64')
+
+
+def signal_channel_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float,
+                         padding: int = 0) -> (np.ndarray, np.ndarray):
+    """ Channel offsets, relative to channel_idx, of the lowest and highest channel a signal occupies
+
+    The range covers the drift path from the first to the last time step (offsets 0 and
+    path_shift()), widened by the signal's extent in the dedoppler plane (extent_lower <= 0
+    <= extent_upper, taken as 0 if absent) and by padding channels either side.
+
+    Returns:
+        lo, hi (np.ndarray of int64): inclusive offsets, lo <= 0 <= hi
+    """
+    shift = path_shift(hits, n_time, tsamp, foff_mhz)
+    ex_l = np.minimum(_col_or(hits, 'extent_lower', 0, 'int64'), 0)
+    ex_u = np.maximum(_col_or(hits, 'extent_upper', 0, 'int64'), 0)
+    lo = np.minimum(shift, 0) + ex_l - int(padding)
+    hi = np.maximum(shift, 0) + ex_u + int(padding)
+    return lo, hi
+
+
+def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -> (np.ndarray, np.ndarray):
+    """ Lowest and highest frequency (MHz, channel centres) a signal occupies
+
+    The frequencies of the outermost channels from signal_channel_range(), relative to
+    f_start (the frequency of channel_idx), so the result is the same for either sign of
+    foff.
+    """
+    lo, hi = signal_channel_range(hits, n_time, tsamp, foff_mhz)
+    f0 = hits['f_start'].to_numpy(dtype='float64')
+    fa, fb = f0 + lo * foff_mhz, f0 + hi * foff_mhz
+    return np.minimum(fa, fb), np.maximum(fa, fb)
+
+
+def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool = True,
+                            telescope=None) -> (np.ndarray, bool):
+    """ Corrected_Frequency for .dat files: barycentric frequency if it can be computed
+
+    Returns:
+        (f_corr, corrected): f_corr equals f_topo, with one warning, when the source
+        position or telescope is unknown (or barycentric is False, without a warning).
+    """
+    if not barycentric:
+        return np.asarray(f_topo, dtype='float64'), False
+    from ..barycentric import barycentric_velocity, barycentric_frequency, BarycentricUnavailable
+    try:
+        v = barycentric_velocity(ds, telescope=telescope)
+    except BarycentricUnavailable as e:
+        logger.warning(f"Corrected_Frequency written equal to Uncorrected_Frequency: "
+                       f"no barycentric correction ({e})")
+        return np.asarray(f_topo, dtype='float64'), False
+    logger.info(f"Barycentric correction: v_corr = {v.to('m/s').value:.3f} m/s")
+    return barycentric_frequency(np.asarray(f_topo, dtype='float64'), v), True
+
+
+DAT_COLUMNS = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corrected_Frequency",
+               "Index", "freq_start", "freq_end", "SEFD", "SEFD_freq", "Coarse_Channel_Number",
+               "Full_number_of_hits"]
+
+
+def write_dat_header(fh, file_id: str, source_name: str, tstart: float, ra_str: str, dec_str: str,
+                     tsamp: float, foff_mhz: float, max_drift_rate: float, obs_length: float,
+                     extra_columns: bool = False):
+    """ Write the turboSETI .dat header (shared with hyperseti.tsdat) """
+    fh.write("# -------------------------- o --------------------------\n")
+    fh.write(f"# File ID: {file_id} \n")
+    fh.write("# -------------------------- o --------------------------\n")
+    fh.write(f"# Source:{source_name}\n")
+    fh.write(f"# MJD: {tstart:18.12f}\tRA: {ra_str}\tDEC: {dec_str}\n")
+    fh.write(f"# DELTAT: {tsamp:10.6f}\tDELTAF(Hz): {foff_mhz * 1e6:10.6f}\t"
+             f"max_drift_rate: {max_drift_rate:10.6f}\tobs_length: {obs_length:10.6f}\n")
+    cols = DAT_COLUMNS + (["BlkSK", "SK"] if extra_columns else [])
+    fh.write("# --------------------------\n# " + " \t".join(cols) + " \t\n# --------------------------\n")
+
+
 def write_dat(hits: pd.DataFrame, filename: str, data, max_drift_rate: float=None,
-              extra_columns: bool=False):
+              extra_columns: bool=False, barycentric: bool=True, obs_length: float=None,
+              telescope=None):
     """ Write hits as a turboSETI-format .dat file
 
     Args:
@@ -88,10 +200,19 @@ def write_dat(hits: pd.DataFrame, filename: str, data, max_drift_rate: float=Non
         extra_columns (bool): append seticore2-style BlkSK and SK columns
                               (from blk_sk and hit_sk). Off by default, as turboSETI
                               tools expect exactly 12 columns.
+        barycentric (bool): write the barycentric frequency in Corrected_Frequency
+                            (needs the source position and a known telescope)
+        obs_length (float): observation length (s) for the header. Defaults to
+                            N_time * tsamp of the data.
+        telescope (str or int): telescope name or sigproc ID, overriding the file's
+                                telescope_id for the barycentric correction
 
     Notes:
-        Uncorrected_Frequency is the frequency at the first timestep (f_start);
-        freq_start / freq_end are the lowest / highest frequency on the drift path.
+        Uncorrected_Frequency is the frequency at the first timestep (f_start).
+        Corrected_Frequency is f_start / (1 + v_corr / c), with v_corr from
+        hyperseti.barycentric at the observation midpoint.
+        freq_start / freq_end are the lowest / highest channel-centre frequency the signal
+        occupies: the drift path plus extent_lower / extent_upper (signal_frequency_range).
         Index is the channel index within the coarse channel.
     """
     ds, owned = _as_data_array(data)
@@ -101,39 +222,30 @@ def write_dat(hits: pd.DataFrame, filename: str, data, max_drift_rate: float=Non
             max_drift_rate = float(np.abs(hits['drift_rate']).max()) if len(hits) else 0.0
         elif isinstance(max_drift_rate, u.Quantity):
             max_drift_rate = float(max_drift_rate.to('Hz/s').value)
-        obs_len = md['n_time'] * md['tsamp']
+        if obs_length is None:
+            obs_length = md['n_time'] * md['tsamp']
 
         sc = md['sky_coord']
         ra_str = sc.ra.to_string(unit=u.hour, sep='hms', precision=4) if sc is not None else '0.0'
         dec_str = sc.dec.to_string(unit=u.deg, sep='dms', precision=4) if sc is not None else '0.0'
 
         cc, idx = _coarse_index(hits, md['nfpc'])
-        f_start = hits['f_start'].to_numpy()
-        f_end = hits['f_end'].to_numpy() if 'f_end' in hits.columns else \
-            f_start + hits['drift_rate'].to_numpy() * obs_len / 1e6
+        f_start = hits['f_start'].to_numpy(dtype='float64')
+        f_lo, f_hi = signal_frequency_range(hits, md['n_time'], md['tsamp'], md['foff'])
+        f_corr, _ = dat_corrected_frequency(f_start, ds, barycentric=barycentric and len(hits) > 0,
+                                            telescope=telescope)
         n_per_cc = pd.Series(cc).map(pd.Series(cc).value_counts()).to_numpy()
 
         with open(filename, 'w') as fh:
-            fh.write("# -------------------------- o --------------------------\n")
-            fh.write(f"# File ID: {md['filename']} \n")
-            fh.write("# -------------------------- o --------------------------\n")
-            fh.write(f"# Source:{md['source_name']}\n")
-            fh.write(f"# MJD: {md['tstart']:18.12f}\tRA: {ra_str}\tDEC: {dec_str}\n")
-            fh.write(f"# DELTAT: {md['tsamp']:10.6f}\tDELTAF(Hz): {md['foff'] * 1e6:10.6f}\t"
-                     f"max_drift_rate: {max_drift_rate:10.6f}\tobs_length: {obs_len:10.6f}\n")
-            cols = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corrected_Frequency",
-                    "Index", "freq_start", "freq_end", "SEFD", "SEFD_freq", "Coarse_Channel_Number",
-                    "Full_number_of_hits"]
-            if extra_columns:
-                cols += ["BlkSK", "SK"]
-            fh.write("# --------------------------\n# " + " \t".join(cols) + " \t\n# --------------------------\n")
-
-            blk = hits['blk_sk'].to_numpy() if 'blk_sk' in hits.columns else np.zeros(len(hits))
-            hsk = hits['hit_sk'].to_numpy() if 'hit_sk' in hits.columns else np.zeros(len(hits))
-            for ii, row in enumerate(hits.itertuples(index=False)):
-                f0 = f_start[ii]
-                line = (f"{ii + 1:06d}\t{row.drift_rate:10.6f}\t{row.snr:10.6f}\t{f0:14.6f}\t{f0:14.6f}\t"
-                        f"{int(idx[ii])}\t{min(f0, f_end[ii]):14.6f}\t{max(f0, f_end[ii]):14.6f}\t"
+            write_dat_header(fh, md['filename'], md['source_name'], md['tstart'], ra_str, dec_str,
+                             md['tsamp'], md['foff'], max_drift_rate, obs_length, extra_columns)
+            blk = _col_or(hits, 'blk_sk', 0.0)
+            hsk = _col_or(hits, 'hit_sk', 0.0)
+            drift = hits['drift_rate'].to_numpy(dtype='float64')
+            snr = hits['snr'].to_numpy(dtype='float64')
+            for ii in range(len(hits)):
+                line = (f"{ii + 1:06d}\t{drift[ii]:10.6f}\t{snr[ii]:10.6f}\t{f_start[ii]:14.6f}\t"
+                        f"{f_corr[ii]:14.6f}\t{int(idx[ii])}\t{f_lo[ii]:14.6f}\t{f_hi[ii]:14.6f}\t"
                         f"0.0\t0.000000\t{int(cc[ii])}\t{int(n_per_cc[ii])}")
                 if extra_columns:
                     line += f"\t{blk[ii]:10.4f}\t{hsk[ii]:10.4f}"
@@ -142,6 +254,88 @@ def write_dat(hits: pd.DataFrame, filename: str, data, max_drift_rate: float=Non
         if owned:
             ds.close()
     logger.info(f"write_dat: wrote {len(hits)} hits to {filename}")
+
+
+def _read_channels(ds: DataArray, c_lo: int, c_hi: int) -> np.ndarray:
+    """ Raw data (time, beam, c_lo:c_hi) as float64 numpy, for h5py / numpy / cupy backed arrays """
+    return to_numpy(ds.data[:, :, c_lo:c_hi]).astype('float64')
+
+
+def incoherent_power(hits: pd.DataFrame, data, baseline_margin: int = 40) -> np.ndarray:
+    """ Incoherent sum over beams of the power along each hit's drift path
+
+    For each hit and each beam b of the input data:
+
+        P_b = (1 / N_t) sum_t (1 / sqrt(w)) sum_{k in W} [ raw[t, b, c(t) + k] - L_b ]
+
+    where c(t) = channel_idx + drift_offsets(shift, t, N_time) is the hit's drift path
+    (the dedoppler convention), W the boxcar window {-(w // 2), ..., w - 1 - w // 2} of
+    width w = boxcar_size, and L_b the median of beam b's raw data over the time steps and
+    channels within baseline_margin of the path, excluding the path +/- extent itself.
+    incoherentPower = sum_b P_b.
+
+    This is the same normalisation as the hit table's power column (rfi.hit_features:
+    snr * scale / sqrt(N_time), i.e. the mean raw power above the bandpass level per time
+    step, with the boxcar's 1/sqrt(w) weighting), so for the hit's own beam P_b ~ power;
+    only the bandpass level is estimated locally here, because the normalisation applied
+    in the pipeline is not stored per channel. Samples off the band edge are skipped.
+
+    Args:
+        hits (pd.DataFrame): hit table (channel_idx, f_start, drift_rate; uses f_end,
+                             boxcar_size, extent_lower/upper if present)
+        data (DataArray or str): raw input data (time, beam, frequency), or filename
+        baseline_margin (int): channels either side of the path used for the baseline
+
+    Returns:
+        incoherent_power (np.ndarray, float64)
+    """
+    ds, owned = _as_data_array(data)
+    try:
+        md = _obs_metadata(ds)
+        n_time, n_chan = md['n_time'], md['n_chan']
+        out = np.zeros(len(hits), dtype='float64')
+        if len(hits) == 0:
+            return out
+        shift = path_shift(hits, n_time, md['tsamp'], md['foff'])
+        lo_off, hi_off = signal_channel_range(hits, n_time, md['tsamp'], md['foff'])
+        ex_l = np.minimum(_col_or(hits, 'extent_lower', 0, 'int64'), 0)
+        ex_u = np.maximum(_col_or(hits, 'extent_upper', 0, 'int64'), 0)
+        box = np.maximum(_col_or(hits, 'boxcar_size', 1, 'int64'), 1)
+        chan = hits['channel_idx'].to_numpy(dtype='int64')
+        t = np.arange(n_time)
+        for ii in range(len(hits)):
+            w = int(box[ii])
+            k = np.arange(w) - w // 2
+            path = chan[ii] + drift_offsets(shift[ii], t, n_time)               # (T,)
+            # Region read from the file: signal +/- boxcar +/- baseline margin
+            c_lo = max(int(chan[ii] + lo_off[ii] + k[0] - baseline_margin), 0)
+            c_hi = min(int(chan[ii] + hi_off[ii] + k[-1] + baseline_margin) + 1, n_chan)
+            if c_hi <= c_lo:
+                continue
+            x = _read_channels(ds, c_lo, c_hi)                                   # (T, B, C)
+            cols = np.arange(c_lo, c_hi)
+
+            # Baseline: exclude the channels the signal occupies at each time step
+            ex_lo = path + ex_l[ii] + k[0]
+            ex_hi = path + ex_u[ii] + k[-1]
+            off_sig = (cols[None, :] < ex_lo[:, None]) | (cols[None, :] > ex_hi[:, None])   # (T, C)
+            if off_sig.sum() < 2:
+                off_sig = np.ones_like(off_sig)
+            level = np.median(np.moveaxis(x, 1, 0)[:, off_sig], axis=1)        # (B,)
+
+            # Power along the path (boxcar-weighted), mean over on-band time steps
+            pc = path[:, None] + k[None, :]                                      # (T, w)
+            on = (pc >= 0) & (pc < n_chan)
+            on_t = on.all(axis=1)
+            if not on_t.any():
+                continue
+            vals = x[t[:, None], :, np.clip(pc - c_lo, 0, c_hi - c_lo - 1)]      # (T, w, B)
+            excess = (vals - level[None, None, :]).sum(axis=1) / np.sqrt(w)     # (T, B)
+            out[ii] = excess[on_t].mean(axis=0).sum()
+        return out
+    finally:
+        if owned:
+            ds.close()
 
 
 def _load_capnp_schema():
@@ -168,6 +362,11 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=
         stamp_margin (int): extra channels either side of the drift path in each stamp
                             (seticore uses 40)
         include_data (bool): include the filterbank stamp (Filterbank.data)
+
+    Notes:
+        Signal.incoherentPower: for multi-beam data, the sum over beams of the power along
+        the hit's drift path (incoherent_power(), or the table's incoherent_power column if
+        present), normalised as Signal.power. For single-beam data it equals power.
     """
     hit_capnp = _load_capnp_schema()
     ds, owned = _as_data_array(data)
@@ -178,6 +377,12 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=
         dsteps = drift_steps(hits['drift_rate'].to_numpy(), md['n_time'], md['tsamp'], md['foff'])
         beams = hits['beam_idx'].to_numpy() if 'beam_idx' in hits.columns else np.zeros(len(hits), int)
         power = hits['power'].to_numpy() if 'power' in hits.columns else np.zeros(len(hits))
+        if 'incoherent_power' in hits.columns:
+            inc_power = _col_or(hits, 'incoherent_power', 0.0)
+        elif ds.shape[1] == 1 and 'power' in hits.columns:
+            inc_power = power
+        else:
+            inc_power = incoherent_power(hits, ds, baseline_margin=stamp_margin)
 
         with open(filename, 'wb') as fh:
             for ii, row in enumerate(hits.itertuples(index=False)):
@@ -192,7 +397,7 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str, data, stamp_margin: int=
                 sig.beam = int(beams[ii])
                 sig.numTimesteps = int(md['n_time'])
                 sig.power = float(power[ii])
-                sig.incoherentPower = 0.0
+                sig.incoherentPower = float(inc_power[ii])
 
                 # Stamp: drift path +/- margin, clipped to the coarse channel and total channels
                 c0 = int(cc[ii]) * nfpc

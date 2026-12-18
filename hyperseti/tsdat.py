@@ -1,23 +1,42 @@
-""" tsdat - Create a turbo_seti .dat file """
+""" tsdat - Create a turbo_seti .dat file from a hyperseti CSV hit table and its data file
+
+This is the original command-line converter; ``hsconvert`` does the same and more. Both
+write through hyperseti.io.hit_writers.write_dat, so the .dat columns are filled the
+same way:
+
+    Uncorrected_Frequency   f_start (MHz, first time step)
+    Corrected_Frequency     barycentric frequency (hyperseti.barycentric), if the file
+                            has the source position and a known telescope_id; otherwise
+                            equal to Uncorrected_Frequency, with a warning
+    freq_start / freq_end   lowest / highest frequency the signal occupies: its drift
+                            path plus extent_lower / extent_upper if the CSV has them
+    Index                   channel index within the coarse channel
+    Coarse_Channel_Number   coarse channel (needs nfpc in the header or a known
+                            channelisation; otherwise 0)
+    Full_number_of_hits     number of hits in the same coarse channel
+"""
 
 import sys
 import os
 from os.path import exists
 from argparse import ArgumentParser
 import pandas as pd
-from blimpy import Waterfall
+
+from .io.hit_writers import write_dat, write_dat_header
 
 DFCOLS = ["drift_rate", "f_start", "snr", "channel_idx"]
 
 
 def write_header_lines(fd, h5_file, header, max_drift_rate, obs_length):
     r"""
-    Write formatted header lines.
+    Write formatted header lines (as write_dat does).
 
     Parameters
     ----------
     fd : File Descriptor Object
         File writer handle.
+    h5_file : str
+        Input file name (its basename is written as the File ID).
     header : dict
         source_name : str
             Name of the source being observed.
@@ -33,95 +52,59 @@ def write_header_lines(fd, h5_file, header, max_drift_rate, obs_length):
             Fine channel bandwidth (MHz).
     max_drift_rate : float
         Maximum drift rate (Hz/s) for the entire observation.
-    obs_len : float
+    obs_length : float
         Total observation time (seconds).
     """
-    filename = h5_file.split("/")[-1]
-    fd.write("# -------------------------- o --------------------------\n")
-    fd.write(f"# File ID: {filename} \n")
-    fd.write("# -------------------------- o --------------------------\n")
-
-    info_str_1 = f"# Source:{header['source_name']}\n"
-    info_str_2 = f"# MJD: {header['tstart']:18.12f}\tRA: {str(header['src_raj'])}\tDEC: {str(header['src_dej'])}\n"
-    info_str_3a = f"# DELTAT: {header['tsamp']:10.6f}\tDELTAF(Hz): {header['foff'] * 1e6:10.6f}"
-    info_str_3b = f"\tmax_drift_rate: {max_drift_rate:10.6f}\tobs_length: {obs_length:10.6f}\n"
-
-    fd.write(info_str_1)
-    fd.write(info_str_2)
-    fd.write(info_str_3a + info_str_3b)
-    fd.write("# --------------------------\n")
-    info_str = "# Top_Hit_# \t"
-    info_str += "Drift_Rate \t"
-    info_str += "SNR \t"
-    info_str += "Uncorrected_Frequency \t"
-    info_str += "Corrected_Frequency \t"
-    info_str += "Index \t"
-    info_str += "freq_start \t"
-    info_str += "freq_end \t"
-    info_str += "SEFD \t"
-    info_str += "SEFD_freq \t"
-    info_str += "Coarse_Channel_Number \t"
-    info_str += "Full_number_of_hits \t"
-    info_str += "\n"
-    fd.write(info_str)
-    fd.write("# --------------------------\n")
+    write_dat_header(fd, os.path.basename(h5_file), header['source_name'], header['tstart'],
+                     str(header['src_raj']), str(header['src_dej']), header['tsamp'], header['foff'],
+                     max_drift_rate, obs_length)
 
 
-def write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr):
+def write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr,
+                      corr_freq=None, freq_start=None, freq_end=None,
+                      coarse_channel=0, n_hits=0):
     r"""
-    This function looks into the top hit in a region, basically finds the local maximum and saves that.
+    Write one hit line in the 12-column turboSETI layout.
 
     Parameters
     ----------
     fd : File Descriptor Object
         File writer handle.
-    tophits_count : int
-        Current count of the number of top hits.
+    tophit_count : int
+        Hit number (from 1).
     channel_idx : int
-    fftlen : int
-      Length of the fast fourier transform matrix.
+        Channel index within the coarse channel.
+    hit_freq : float
+        Uncorrected (topocentric) frequency at the first time step (MHz).
     drift_rate : float
     snr : float
-
-    Returns
-    -------
-    Nothing
-
+    corr_freq : float
+        Barycentric frequency (MHz); defaults to hit_freq.
+    freq_start, freq_end : float
+        Lowest / highest frequency the signal occupies (MHz); default to hit_freq.
+    coarse_channel, n_hits : int
+        Coarse channel number and number of hits in it.
     """
-
-    # TODO freq_start and freq_end:
-         # Are they used in turbo_seti?
-         # If so, an estimate is needed.
-    uncorr_freq = hit_freq
-    freq_end = freq_start = uncorr_freq
-
-    # As with turbo_seti, there is no frequency correction.
-    corr_freq = uncorr_freq
-
-    info_str  = f"{tophit_count:06d}"   # Top Hit number
-    info_str += f"\t{drift_rate:10.6f}"   # Drift Rate
-    info_str += f"\t{snr:10.6f}"          # SNR
-    info_str += f"\t{uncorr_freq:14.6f}"  # Uncorrected Frequency
-    info_str += f"\t{corr_freq:14.6f}"    # Corrected Frequency
-    info_str += f"\t{channel_idx:d}"    # Channel Index
-    info_str += f"\t{freq_start:14.6f}"   # turbo_seti find_doppler freq_start
-    info_str += f"\t{freq_end:14.6f}"     # turbo_seti find_doppler freq_end
-    info_str += "\t0.0\t0.000000\t0\t0\n"    # turbo_seti SEFD, SEFD_mid_freq,
-                                        #    coarse channel number,
-                                        #    total number of candidate hits
-    fd.write(info_str)
+    corr_freq = hit_freq if corr_freq is None else corr_freq
+    freq_start = hit_freq if freq_start is None else freq_start
+    freq_end = hit_freq if freq_end is None else freq_end
+    fd.write(f"{tophit_count:06d}\t{drift_rate:10.6f}\t{snr:10.6f}\t{hit_freq:14.6f}\t{corr_freq:14.6f}"
+             f"\t{int(channel_idx)}\t{freq_start:14.6f}\t{freq_end:14.6f}"
+             f"\t0.0\t0.000000\t{int(coarse_channel)}\t{int(n_hits)}\n")
 
 
 def cmd_tool(args=None):
-    r"""Coomand line parser"""
+    r"""Command line parser"""
     parser = ArgumentParser(description="Create a turbo_seti .dat file from the hyperseti output CSV and the HDF5 file.")
     parser.add_argument("csv_file", type=str, default=None, help="Input CSV file from hyperseti")
-    parser.add_argument("h5_file", type=str, default=None, help="Input HDF5 file")
-    parser.add_argument("--max_drift_rate", "-M", type=float, required=True,
-                        help="Maximum drift rate (Hz/s).  Required.")
-    parser.add_argument("--obs_len", "-l", type=float, required=True,
-                        help="Observation length (s).  Required.")
-    parser.add_argument("--outdir", "-o", type=str, default="./", help="Output DAT directry.  Default: ./")
+    parser.add_argument("h5_file", type=str, default=None, help="Input HDF5 (or filterbank) file")
+    parser.add_argument("--max_drift_rate", "-M", type=float, default=None,
+                        help="Maximum drift rate (Hz/s), for the header.  Default: largest |drift_rate| in the CSV.")
+    parser.add_argument("--obs_len", "-l", type=float, default=None,
+                        help="Observation length (s), for the header.  Default: from the data file.")
+    parser.add_argument("--outdir", "-o", type=str, default="./", help="Output DAT directory.  Default: ./")
+    parser.add_argument("--no-barycentric", action="store_true",
+                        help="Write Corrected_Frequency equal to Uncorrected_Frequency.")
 
     if args is None:
         args = parser.parse_args()
@@ -145,20 +128,12 @@ def cmd_tool(args=None):
     dat_filename = os.path.splitext(h5_filename)[0] + ".dat"
     path_dat_file = os.path.join(path_dat_dir, dat_filename)
 
-    with open(path_dat_file, mode="w", encoding="utf-8") as fd:
-        tophit_count = 0
-        h5 = Waterfall(path_h5_file, load_data=False)
-        df = pd.read_csv(path_csv_file, encoding="utf-8", engine="python")
-        df = df[DFCOLS]
-        nrows = len(df)
-        write_header_lines(fd, path_h5_file, h5.header, args.max_drift_rate, args.obs_len)
-        if nrows < 1:
-            print("*** Empty .dat file written !")
-            sys.exit(0)
-        for row in df.itertuples():
-            tophit_count += 1
-            drift_rate = float(row[1])
-            hit_freq = float(row[2])
-            snr = float(row[3])
-            channel_idx = int(row[4])
-            write_tophit_line(fd, tophit_count, channel_idx, hit_freq, drift_rate, snr)
+    df = pd.read_csv(path_csv_file, encoding="utf-8", engine="python")
+    missing = [c for c in DFCOLS if c not in df.columns]
+    if missing:
+        print(f"*** CSV file {args.csv_file} is missing columns {missing} !")
+        sys.exit(1)
+    write_dat(df, path_dat_file, path_h5_file, max_drift_rate=args.max_drift_rate,
+              obs_length=args.obs_len, barycentric=not args.no_barycentric)
+    if len(df) < 1:
+        print("*** Empty .dat file written !")

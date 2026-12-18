@@ -4,12 +4,13 @@ import html
 import os
 from copy import deepcopy
 
-import matplotlib.pyplot as plt
+from hyperseti._lazy import pyplot as plt   # imported on first use
 import numpy as np
 import pandas as pd
 from astropy import units as u
 
 from hyperseti.data_array import DataArray
+from hyperseti.dedoppler import calc_delta_dd, drift_offsets
 from hyperseti.dimension_scale import ArrayBasedDimensionScale
 from hyperseti.filter import apply_boxcar
 from hyperseti.gpu import HAS_CUPY, as_gpu, to_numpy
@@ -31,8 +32,7 @@ logger = get_logger('hyperseti.hit_browser')
 def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedoppler',
                          boxcar_size: int = 1):
     """Lightweight NumPy dedoppler for postage-stamp cutouts on CPU-only machines."""
-    obs_len = float(hit_darr.time.elapsed.to('s').value)
-    delta_dd = float(hit_darr.frequency.step.to('Hz').value) / obs_len
+    _, delta_dd = calc_delta_dd(hit_darr)
     n_time, n_beam, n_chan = hit_darr.shape
 
     abs_dd = abs(delta_dd)
@@ -70,8 +70,8 @@ def _dedoppler_stamp_cpu(hit_darr: DataArray, max_dd: float, kernel: str = 'dedo
     f = np.arange(n_chan, dtype='int64')[None, :]
 
     for d_idx, shift in enumerate(dd_shifts):
-        # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
-        chan = f + int(np.sign(shift)) * ((abs(int(shift)) * t + n_time // 2) // n_time)
+        # Same drift-path offsets as the dedoppler kernel
+        chan = f + drift_offsets(int(shift), t, n_time)
         valid = (chan >= 0) & (chan < n_chan)
         chan_c = np.clip(chan, 0, n_chan - 1)
         n_valid = valid.sum(axis=0, dtype='float64')
@@ -337,6 +337,12 @@ class HitBrowser(object):
             max_drift_rate=max_drift_rate, extra_columns=extra_columns,
         )
 
+    def to_stamps(self, filename, padding: int = 40, normalized: bool = False, all_beams: bool = True):
+        """Write a per-hit cutout ('stamps') HDF5 file; see hyperseti.io.stamps."""
+        from hyperseti.io.stamps import write_stamps
+        write_stamps(self.hit_table, self.data_array, os.fspath(filename), padding=padding,
+                     normalized=normalized, all_beams=all_beams)
+
     def to_hits(self, filename, stamp_margin: int = 40, include_data: bool = True):
         """Write hit_table and filterbank stamps as a seticore Cap'n Proto .hits file."""
         from hyperseti.io.hit_writers import write_hits_capnp
@@ -352,7 +358,7 @@ class HitBrowser(object):
             (chan0, chanX, gulp_chan0, gulp_chanX): data_array channel range [chan0, chanX)
             clamped to the band, and the same range in the hit's gulp coordinates.
         """
-        t_elapsed = float(self.data_array.time.elapsed.to('s').value)
+        t_elapsed, _ = calc_delta_dd(self.data_array)   # drift-path length, (N-1) * tsamp
         f_step = float(self.data_array.frequency.step.to('Hz').value)
 
         if 'channel_idx' in hit.index and pd.notna(hit['channel_idx']):
@@ -405,9 +411,17 @@ class HitBrowser(object):
         data_sel = self.data_array.sel({'frequency': slice(chan0, chanX)}, space=space)
 
         if apply_preprocessing:
+            beam_idx = int(hit['beam_idx']) if ('beam_idx' in hit.index and pd.notna(hit['beam_idx'])) else 0
+            spread_key = f'b{beam_idx}_bp_spread'
             pp_conf = (self.config or {}).get('preprocess', {})
             bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else pp_conf.get('bandpass', None)
-            if bp_mode == 'moving_average':
+            if (spread_key in hit.index and pd.notna(hit[spread_key])
+                    and 'bandpass_window' in hit.index and pd.notna(hit['bandpass_window'])):
+                # Same window, centre and spread as the search used for this hit's gulp
+                data_sel.data = self._moving_average_cutout(
+                    hit, beam_idx, chan0, chanX, chan0 - gulp_chan0, space)
+            elif bp_mode == 'moving_average':
+                # No stored bandpass statistics (older hit tables): re-normalise the cutout alone
                 from hyperseti.normalize import normalize
                 data_sel.data = data_sel.data.astype('float32', copy=True)
                 data_sel = normalize(
@@ -454,6 +468,37 @@ class HitBrowser(object):
 
         return data_sel
 
+    def _moving_average_cutout(self, hit, beam_idx: int, chan0: int, chanX: int, gulp_start: int, space: str):
+        """Normalise channels [chan0, chanX) as the pipeline's moving-average bandpass did.
+
+        The bandpass is re-estimated with the same window over the cutout widened by one
+        window on each side (clipped to the hit's gulp, whose edges the pipeline's filter
+        also saw), then the stored per-gulp centre and spread are applied. This reproduces
+        the search's S/N units except for the robust clipping and SK mask, which used
+        statistics from the whole gulp.
+        """
+        from hyperseti.normalize import moving_average_bandpass
+        window = int(hit['bandpass_window'])
+        gulp_size = int(hit['gulp_size']) if ('gulp_size' in hit.index and pd.notna(hit['gulp_size'])) \
+            else self.data_array.shape[2]
+        g_lo, g_hi = gulp_start, gulp_start + gulp_size
+        w0 = max(chan0 - window, g_lo, 0)
+        w1 = min(chanX + window, g_hi, self.data_array.shape[2])
+        wide = to_numpy(self.data_array.sel({'frequency': slice(w0, w1)}, space='cpu').data).astype('float32')
+        out = np.empty_like(wide)
+        for b in range(wide.shape[1]):
+            spec = wide[:, b].mean(axis=0)
+            bp = moving_average_bandpass(spec, int(min(max(window, 3), len(spec))))
+            bp = np.where(bp > 0, bp, np.nanmedian(bp[bp > 0]) if np.any(bp > 0) else 1.0).astype('float32')
+            ckey, skey = f'b{b}_bp_centre', f'b{b}_bp_spread'
+            if skey not in hit.index or pd.isna(hit[skey]):
+                ckey, skey = f'b{beam_idx}_bp_centre', f'b{beam_idx}_bp_spread'
+            centre = np.float32(hit[ckey])
+            spread = np.float32(hit[skey]) or np.float32(1.0)
+            out[:, b] = (wide[:, b] / bp[None, :] - 1.0 - centre) / spread
+        out = out[..., chan0 - w0:chanX - w0]
+        return as_gpu(out) if space == 'gpu' else out
+
     def hit_summary(self, hit_idx) -> pd.DataFrame:
         """Return a one-row summary DataFrame for a hit."""
         hit, _ = self._resolve_hit(hit_idx)
@@ -498,8 +543,7 @@ class HitBrowser(object):
         else:
             boxcar_val = max(1, int(boxcar_size))
 
-        obs_len = float(self.data_array.time.elapsed.to('s').value)
-        delta_dd = float(self.data_array.frequency.step.to('Hz').value) / obs_len
+        _, delta_dd = calc_delta_dd(self.data_array)   # search drift-grid step
 
         N_DD_MIN = 32
         max_dd = max(abs(float(hit['drift_rate'])) * 2.0, N_DD_MIN * abs(delta_dd))

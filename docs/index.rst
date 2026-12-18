@@ -31,6 +31,7 @@ quantify the prevalence of intelligent life within the Universe.
    usage/outputs
    usage/screening
    usage/cadence
+   usage/injection
 
 .. toctree::
    :maxdepth: 1

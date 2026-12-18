@@ -94,29 +94,23 @@ print(config)
 
 ```python
 config = {
+    # Options left out take the defaults (hyperseti.config.DEFAULT_CONFIG), so this only sets
+    # what differs from them. The defaults turn on SK flagging, normalisation with a
+    # moving-average bandpass, DC-spike removal and the doppler smearing correction.
     'preprocess': {
-        'dc_spike': True,                       # Replace coarse-channel DC spike
-        'sk_flag': True,                        # Apply spectral kurtosis flagging
-        'normalize': True,                      # Normalize data
-        'bandpass': 'moving_average',           # Flatten PFB roll-off before normalizing
-        'blank_edges': {'n_chan': 32},          # Blank edge channels
+        'blank_extrema': {'threshold': 10000},  # Blank ridiculously bright signals before search
     },
     'dedoppler': {
         'kernel': 'ddsk',                       # Doppler + kurtosis doppler (ddsk)
         'max_dd': 10.0,                         # Maximum drift rate, 10 Hz/s
-        'min_dd': None,                         # Minimum drift rate (None means -max_dd)
-        'apply_smearing_corr': True,            # Correct for smearing within dedoppler kernel
-                                                # Note: set to False if using multiple boxcars
         'plan': 'stepped'                       # Dedoppler trial spacing plan (stepped = less memory)
     },
     'hitsearch': {
         'threshold': 20,                        # SNR threshold above which to consider a hit
-        'min_fdistance': None                   # Automatic calculation of min. channel spacing between hits
     },
     'pipeline': {
-        'n_boxcar': 1,                          # Number of boxcar trials (N stages, up to 2^(N-1) channels)
-                                                # Use EITHER n_boxcar > 1 OR apply_smearing_corr, not both
-        'merge_boxcar_trials': True             # Merge hits at same frequency that are found in multiple boxcars
+        'n_boxcar': 1,                          # Number of boxcar trials (N stages, up to 2^(N-1) channels);
+                                                # combines with the smearing correction
     }
 }
 

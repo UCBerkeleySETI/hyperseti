@@ -2,7 +2,6 @@ from __future__ import annotations
 import numpy as np
 import os
 from typing import Any, Callable
-from astropy.coordinates import SkyCoord
 from astropy.units import Quantity
 import itertools
 from copy import deepcopy

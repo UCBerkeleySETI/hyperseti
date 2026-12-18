@@ -155,6 +155,9 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
     d_mean_ifs = xp.zeros(n_ifs)
     d_std_ifs = xp.zeros(n_ifs)
     flag_fraction_ifs = [float(mask_2d[ii].mean()) for ii in range(n_ifs)]
+    bp_window = None
+    bp_centre = np.zeros(n_ifs)
+    bp_spread = np.ones(n_ifs)
 
     use_poly = (poly_fit > 0 and bandpass != 'moving_average')
     if use_poly:
@@ -195,6 +198,9 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
             bp_out = xp.where(good_bp, bp, med_bp)
             level[ii] = bp_out * (1.0 + centre)
             scale[ii] = bp_out * spread
+            bp_window = window
+            bp_centre[ii] = float(centre)
+            bp_spread[ii] = float(spread)
             d_mean_ifs[ii] = xp.mean(bp_out)
             d_std_ifs[ii] = xp.mean(bp_out) * spread
             norm_b = (rel - centre) / spread
@@ -255,6 +261,11 @@ def normalize(data_array: DataArray, mask=None, poly_fit: int = 0,
         'bandpass': bandpass or 'poly',
         'noise': noise,
     }
+    if bandpass == 'moving_average':
+        # Enough to reproduce the normalisation of a cutout (HitBrowser.extract_hit)
+        pp_dict['bandpass_window'] = bp_window
+        pp_dict['bp_centre'] = bp_centre
+        pp_dict['bp_spread'] = bp_spread
     if use_poly:
         pp_dict['n_poly'] = poly_fit
         pp_dict['poly_coeffs'] = d_poly_ifs

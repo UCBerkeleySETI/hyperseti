@@ -3,76 +3,76 @@ import numpy as np
 
 from .kernel_manager import KernelManager
 from ..data_array import DataArray
+from ..filter import boxcar_smear_sumsq  # noqa: F401 (re-exported)
 
 # Threads per block along frequency
 SMEAR_BLOCK = 256
 # CUDA limit on gridDim.y / gridDim.z
 MAX_GRID_YZ = 65535
 
+# Widest filter (boxcar + smearing - 1) that uses the shared-memory tile path
+SMEM_MAX_WINDOW = 1024
+
 smear_corr_kernel = cp.RawKernel(r'''
 extern "C" __global__
 void smearCorrKernel(const float* __restrict__ idata, float* __restrict__ odata,
-                     const int* __restrict__ N_chan_smear, const int F, const int D, const int B)
+                     const int* __restrict__ N_chan_smear, const int boxcar,
+                     const int F, const int D, const int B)
 {
-    /* Apply boxcar smearing correction along frequency for each (drift trial, beam).
+    /* Matched filter along frequency for each (drift trial, beam) row of a dedoppler plane.
 
-     F: N_frequency channels
-     D: N_dedopp steps
-     B: N_beams
+     The filter is a `boxcar`-channel signal-width boxcar convolved with the row's
+     N_smear-channel smearing boxcar: a trapezoid of length L = boxcar + N_smear - 1 with
+     weights w_k = min(k + 1, boxcar, N_smear, L - k), starting boxcar/2 + N_smear/2
+     channels below f. The output is sum(w x) / sqrt(sum(w^2)) over the in-band part of
+     the window, so white noise keeps unit variance (also where the window is truncated
+     at the band edge) and S/N stays calibrated for any combination of the two.
 
-     *idata: Data array, (D x B x F) shape
-     *odata: Data array, (D x B x F) shape
-     *N_chan_smear: Number of channels smearing (one entry per drift trial, length D)
+     F: N_frequency channels, D: N_dedopp steps, B: N_beams
+     idata, odata: (D x B x F); N_chan_smear: per drift trial (length D), >= 1
 
-     Grid: x -> frequency tile, y -> dedoppler trial (grid-stride), z -> beam
+     Grid: x -> frequency tile of 256, y -> dedoppler trial (grid-stride), z -> beam
     */
     const int f = blockIdx.x * blockDim.x + threadIdx.x;
     const int b = blockIdx.z;
 
-    // Shared memory holds one block of SMEAR_BLOCK=256 channels plus up to SMEAR_BLOCK-1 halo
-    __shared__ float smem[2 * 256];
+    // One block of 256 channels plus a halo of up to 1023 (SMEM_MAX_WINDOW - 1)
+    __shared__ float smem[256 + 1023];
 
     for (int d = blockIdx.y; d < D; d += gridDim.y) {
-        const int N_smear = N_chan_smear[d];
+        const int S = max(N_chan_smear[d], 1);
+        const int L = boxcar + S - 1;
+        const int start = boxcar / 2 + S / 2;          // window covers [f - start, f - start + L)
         const long long row = ((long long)d * B + b) * F;
 
-        if (N_smear <= 1) {
-            if (f < F) {
-                odata[row + f] = idata[row + f];
-            }
-        } else if (N_smear <= 256) {
-            const int half = N_smear / 2;
-            const int tile_start = (int)blockIdx.x * 256 - half;
-            const int tile_len = 256 + N_smear - 1;
+        if (L <= 1) {
+            if (f < F) odata[row + f] = idata[row + f];
+            continue;
+        }
 
-            for (int i = threadIdx.x; i < tile_len; i += 256) {
+        const bool tiled = (L <= 1024);
+        const int tile_start = (int)blockIdx.x * 256 - start;
+        if (tiled) {
+            for (int i = threadIdx.x; i < 256 + L - 1; i += 256) {
                 const int c = tile_start + i;
                 smem[i] = (c >= 0 && c < F) ? idata[row + c] : 0.0f;
             }
             __syncthreads();
-
-            if (f < F) {
-                const int c_lo = max(0, f - half);
-                const int c_hi = min(F, f - half + N_smear);
-                float movsum = 0.0f;
-                for (int c = c_lo; c < c_hi; c++) {
-                    movsum += smem[c - tile_start];
-                }
-                odata[row + f] = movsum * rsqrtf((float)(c_hi - c_lo));
-            }
-            __syncthreads();
-        } else {
-            const int half = N_smear / 2;
-            if (f < F) {
-                const int c_lo = max(0, f - half);
-                const int c_hi = min(F, f - half + N_smear);
-                float movsum = 0.0f;
-                for (int c = c_lo; c < c_hi; c++) {
-                    movsum += idata[row + c];
-                }
-                odata[row + f] = movsum * rsqrtf((float)(c_hi - c_lo));
-            }
         }
+
+        if (f < F) {
+            float acc = 0.0f, wsq = 0.0f;
+            for (int k = 0; k < L; k++) {
+                const int c = f - start + k;
+                if (c < 0 || c >= F) continue;
+                const float w = (float)min(min(k + 1, L - k), min(boxcar, S));
+                const float x = tiled ? smem[c - tile_start] : idata[row + c];
+                acc += w * x;
+                wsq += w * w;
+            }
+            odata[row + f] = (wsq > 0.0f) ? acc * rsqrtf(wsq) : 0.0f;
+        }
+        if (tiled) __syncthreads();
     }
 }
 ''', 'smearCorrKernel')
@@ -117,14 +117,24 @@ class SmearCorrMan(KernelManager):
             self._grid = (int(F_grid), int(D_grid), int(N_beam))
             self._block = (SMEAR_BLOCK,)
 
-    def execute(self, dedopp_array: DataArray) -> DataArray:
-        """Execute kernel on dedoppler data array."""
-        drates = cp.asarray(np.asarray(dedopp_array.drift_rate))
-        df = float(dedopp_array.frequency.step.to('Hz').value)
-        dt = float(dedopp_array.attrs['integration_time'].to('s').value) / dedopp_array.attrs['n_integration']
-        smearing_nchan_gpu = cp.abs(dt * drates / df).astype(cp.int32)
+    def execute(self, dedopp_array: DataArray, boxcar_size: int = 1, smear: bool = True,
+                idata=None) -> DataArray:
+        """Apply the combined (boxcar_size, smearing) matched filter to a dedoppler array.
 
-        idata = cp.ascontiguousarray(dedopp_array.data, dtype=cp.float32)
+        Args:
+            dedopp_array (DataArray): dedoppler output (drift, beam, frequency), unit-noise rows
+            boxcar_size (int): signal-width boxcar (channels)
+            smear (bool): also apply the per-drift smearing boxcar
+            idata (cp.ndarray): optional input array to filter instead of dedopp_array.data
+
+        Returns:
+            DataArray: dedopp_array with .data set to the filtered workspace buffer.
+        """
+        n_smear = smearing_nchan(dedopp_array) if smear else np.ones(self.N_dedopp, dtype='int32')
+        smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
+
+        src = dedopp_array.data if idata is None else idata
+        idata = cp.ascontiguousarray(src, dtype=cp.float32)
         if idata.shape != (self.N_dedopp, self.N_beam, self.N_chan):
             raise RuntimeError(
                 f"SmearCorrMan: data shape {idata.shape} does not match init() "
@@ -140,6 +150,7 @@ class SmearCorrMan(KernelManager):
                 idata,
                 self.workspace['odata'],
                 smearing_nchan_gpu,
+                np.int32(max(int(boxcar_size), 1)),
                 np.int32(self.N_chan),
                 np.int32(self.N_dedopp),
                 np.int32(self.N_beam),
@@ -147,6 +158,14 @@ class SmearCorrMan(KernelManager):
         )
         dedopp_array.data = self.workspace['odata']
         return dedopp_array
+
+
+def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
+    """Channels a signal drifts during one time sample, per drift trial (int, >= 1)."""
+    drates = np.asarray(dedopp_array.drift_rate, dtype='float64')
+    df = float(dedopp_array.frequency.step.to('Hz').value)
+    dt = float(dedopp_array.attrs['integration_time'].to('s').value) / dedopp_array.attrs['n_integration']
+    return np.maximum(np.abs(dt * drates / df).astype('int32'), 1)
 
 
 def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan = None) -> DataArray:
@@ -168,4 +187,4 @@ def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan = None) -> DataAr
     else:
         sc = SmearCorrMan()
     sc.init(*dedopp_array.shape)
-    return sc.execute(dedopp_array)
+    return sc.execute(dedopp_array, boxcar_size=1, smear=True)

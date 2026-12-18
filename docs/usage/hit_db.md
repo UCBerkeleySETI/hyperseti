@@ -10,9 +10,12 @@ The simplest way to create a hit database is to give `find_et` an output file na
 hit_browser = find_et(voyager_h5, config, gulp_size=2**18, filename_out='voyager.hitdb')
 ```
 
-Note that `find_et` opens the output file in mode `'w'`, which overwrites any existing file and stores one
-observation, named after the input file. To collect several observations in one database, open it yourself
-and add each hit table:
+`find_et` opens the output file in append mode and stores the hits as one observation, named by its
+`obs_id` argument (default: the input file's basename), keeping any other observations already in the file.
+Searching the same file again replaces its observation (with a warning), unless `overwrite_obs=False`,
+which raises `FileExistsError` instead. To search many files into one database, use
+`hyperseti.survey.find_et_batch(files, config, filename_out='survey.hitdb', gpu_id=[0, 1])` or
+`findET *.h5 -o survey.hitdb`. You can also open a database yourself and add each hit table:
 
 ```python
 import os

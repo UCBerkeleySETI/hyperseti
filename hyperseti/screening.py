@@ -18,15 +18,28 @@ A rule set (YAML file or dict) has the form:
       - {name: x, f_lo: 1, f_hi: 2, telescope: GBT}   # regions may also restrict by telescope
                                                        # (omitting top-level telescope lets multi-telescope
                                                        # rule sets apply different regions per telescope)
+    multibeam:                  # optional, for multi-beam hit tables (see multibeam_coincidence)
+      min_beams: 3              #   reject if seen in >= min_beams beams at the same frequency/drift
+      freq_tol_hz: 10.0         #   |f_start difference| tolerance (Hz)
+      drift_tol: 0.05           #   |drift_rate difference| tolerance (Hz/s)
+      min_snr_contrast: null    #   reject if snr < min_snr_contrast * max S/N in another beam
+      group_by: null            #   column(s) separating observations in a combined table
 
 Matching regions override the defaults in file order, so list specific sub-ranges
 after the wider range they sit in. Rule sets shipped with hyperseti are in
-hyperseti/rules/ and can be given by name (e.g. 'gbt_seticore2').
+hyperseti/rules/ and can be given by name (e.g. 'gbt_seticore2'). A list of rule sets
+applies each one and combines their flags (e.g. ['gbt_seticore2', 'multibeam']).
+
+The multibeam checks look across hits rather than at one hit: a signal from a point on
+the sky is strongest in the beam pointing at it, while interference entering through
+the sidelobes appears in many beams at the same frequency and drift rate.
 
 screen_hits() adds:
     screen_pass (bool): hit passed every rule
     screen_flags (int32): bitmask of failed checks (see SCREEN_FLAGS)
+    mb_n_beams, mb_snr_contrast: only when the rule set has a multibeam section
 """
+import re
 import os
 import yaml
 import numpy as np
@@ -46,6 +59,16 @@ SCREEN_FLAGS = {
     'hit_sk':        8,      # SK along drift path >= hit_sk_limit
     'zero_drift':    16,     # |drift_rate| < zero_drift_tol (drop_zero_drift)
     'flag_frac':     32,     # fraction of path on flagged channels > max_flag_frac
+    'multibeam':     64,     # same frequency and drift detected in >= min_beams beams
+    'beam_contrast': 128,    # S/N not >= min_snr_contrast x S/N in every other beam
+}
+
+MULTIBEAM_DEFAULTS = {
+    'min_beams': None,
+    'freq_tol_hz': 10.0,
+    'drift_tol': 0.05,
+    'min_snr_contrast': None,
+    'group_by': None,
 }
 
 DEFAULT_PARAMS = {
@@ -74,6 +97,8 @@ def load_rules(rules) -> dict:
     """ Load a rule set from a dict, a YAML file path, or the name of a bundled rule set """
     if isinstance(rules, dict):
         return rules
+    if isinstance(rules, (list, tuple)):
+        return [load_rules(r) for r in rules]
     path = rules
     if not os.path.exists(path):
         path = os.path.join(RULES_DIR, rules if rules.endswith('.yaml') else rules + '.yaml')
@@ -166,6 +191,111 @@ def _applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -
     return tel_valid & np.isin(tel_ids_arr, allowed)
 
 
+_PATH_SNR_RE = re.compile(r'^b(\d+)_path_snr$')
+
+
+def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_tol: float = 0.05,
+                          group_by=None, chunk: int = 4096) -> (np.ndarray, np.ndarray):
+    """ Count the beams each hit is seen in, and its S/N contrast against the other beams
+
+    Two hits coincide if |f_start_i - f_start_j| <= freq_tol_hz and
+    |drift_rate_i - drift_rate_j| <= drift_tol (and they share the group_by values).
+
+    Args:
+        hits (pd.DataFrame): hit table with f_start (MHz), drift_rate, snr and beam_idx
+        freq_tol_hz (float): frequency tolerance (Hz)
+        drift_tol (float): drift rate tolerance (Hz/s)
+        group_by (str or list): columns that separate observations in a combined table
+        chunk (int): hits processed per batch (bounds memory)
+
+    Returns:
+        n_beams (np.ndarray of int): number of distinct beams (including the hit's own) with
+            a coinciding hit; 1 for a hit seen in one beam only
+        snr_contrast (np.ndarray of float): snr / (largest S/N of a coinciding hit in another
+            beam); inf if there is none. If the table has per-beam path S/N columns
+            b{k}_path_snr (S/N along the hit's drift path in beam k), those are used
+            instead: b{beam}_path_snr / max over k != beam of b{k}_path_snr.
+    """
+    n = len(hits)
+    n_beams = np.ones(n, dtype='int64')
+    contrast = np.full(n, np.inf)
+    if n == 0:
+        return n_beams, contrast
+    f = hits['f_start'].to_numpy(dtype='float64')
+    d = hits['drift_rate'].to_numpy(dtype='float64')
+    s = hits['snr'].to_numpy(dtype='float64')
+    b = hits['beam_idx'].to_numpy(dtype='int64') if 'beam_idx' in hits.columns else np.zeros(n, 'int64')
+    nb_key = int(b.max()) + 1 if n else 1
+    tol_mhz = float(freq_tol_hz) / 1e6
+
+    if group_by is None:
+        groups = [np.arange(n)]
+    else:
+        groups = list(hits.reset_index(drop=True).groupby(group_by, sort=False).indices.values())
+
+    for idx in groups:
+        order = idx[np.argsort(f[idx], kind='stable')]
+        fs = f[order]
+        lo = np.searchsorted(fs, fs - tol_mhz, side='left')
+        hi = np.searchsorted(fs, fs + tol_mhz, side='right')
+        for start in range(0, len(order), chunk):
+            stop = min(start + chunk, len(order))
+            cnt = hi[start:stop] - lo[start:stop]
+            ii = np.repeat(np.arange(start, stop), cnt)                 # positions in 'order'
+            first = np.repeat(np.cumsum(cnt) - cnt, cnt)
+            jj = np.arange(cnt.sum()) - first + np.repeat(lo[start:stop], cnt)
+            gi, gj = order[ii], order[jj]                                # rows in hits
+            keep = np.abs(d[gi] - d[gj]) <= drift_tol
+            gi, gj = gi[keep], gj[keep]
+            # Distinct beams per hit
+            pair = np.unique(gi * nb_key + b[gj])
+            n_beams[order[start:stop]] = 0
+            np.add.at(n_beams, pair // nb_key, 1)
+            # Strongest coinciding hit in another beam
+            other = b[gj] != b[gi]
+            best = np.zeros(n)
+            np.maximum.at(best, gi[other], s[gj[other]])
+            sel = order[start:stop]
+            has = best[sel] > 0
+            contrast[sel[has]] = s[sel[has]] / best[sel[has]]
+
+    # Per-beam path S/N columns, if the pipeline provided them, give a direct contrast
+    path_cols = {int(m.group(1)): c for c in hits.columns if (m := _PATH_SNR_RE.match(str(c)))}
+    if len(path_cols) > 1:
+        beams = sorted(path_cols)
+        p = np.stack([hits[path_cols[k]].to_numpy(dtype='float64') for k in beams], axis=1)   # (n, K)
+        col_of = {k: j for j, k in enumerate(beams)}
+        own_j = np.array([col_of.get(int(bb), -1) for bb in b])
+        ok = own_j >= 0
+        own = np.where(ok, p[np.arange(n), np.clip(own_j, 0, None)], s)
+        others = p.copy()
+        others[np.arange(n)[ok], own_j[ok]] = np.nan
+        with np.errstate(invalid='ignore', divide='ignore'):
+            mx = np.nanmax(np.where(np.isnan(others), -np.inf, others), axis=1)
+            contrast = np.where(ok & (mx > 0), own / mx, np.inf)
+    return n_beams, contrast
+
+
+def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray):
+    """ Multibeam checks from a rule set's multibeam section; adds mb_* columns """
+    cfg = dict(MULTIBEAM_DEFAULTS)
+    cfg.update(mb or {})
+    unknown = set(cfg) - set(MULTIBEAM_DEFAULTS)
+    if unknown:
+        raise ValueError(f"Unknown multibeam rule parameters {sorted(unknown)} "
+                         f"(known: {sorted(MULTIBEAM_DEFAULTS)})")
+    if cfg['min_beams'] is not None and int(cfg['min_beams']) < 2:
+        raise ValueError("multibeam min_beams must be >= 2")
+    n_beams, contrast = multibeam_coincidence(hits, float(cfg['freq_tol_hz']), float(cfg['drift_tol']),
+                                              group_by=cfg['group_by'])
+    hits['mb_n_beams'] = n_beams
+    hits['mb_snr_contrast'] = contrast
+    if cfg['min_beams'] is not None:
+        flags[n_beams >= int(cfg['min_beams'])] |= SCREEN_FLAGS['multibeam']
+    if cfg['min_snr_contrast'] is not None:
+        flags[contrast < float(cfg['min_snr_contrast'])] |= SCREEN_FLAGS['beam_contrast']
+
+
 def screen_hits(
     hits: pd.DataFrame,
     rules,
@@ -185,10 +315,27 @@ def screen_hits(
         reject_nan (bool): if True (default), treat NaN values in blk_sk, hit_sk, or
                            flag_frac as failing when a limit is configured.
 
+    Rules may be a list of rule sets: each is applied and the flags are combined.
+
     Returns:
         hits (pd.DataFrame): copy with screen_pass and screen_flags columns added
+                             (and mb_n_beams, mb_snr_contrast if a multibeam section is used)
     """
     rules = load_rules(rules)
+    if isinstance(rules, list):
+        out = hits.copy()
+        flags = np.zeros(len(out), dtype='int32')
+        for r in rules:
+            res = screen_hits(out, r, telescope=telescope, drop=False, reject_nan=reject_nan)
+            flags |= res['screen_flags'].to_numpy(dtype='int32')
+            for c in ('mb_n_beams', 'mb_snr_contrast'):
+                if c in res.columns:
+                    out[c] = res[c].to_numpy()
+        out['screen_pass'] = flags == 0
+        out['screen_flags'] = flags
+        if drop:
+            out = out[out['screen_pass']]
+        return out
     hits = hits.copy()
     n = len(hits)
     flags = np.zeros(n, dtype='int32')
@@ -288,6 +435,9 @@ def screen_hits(
         if reject_nan:
             bad |= has & np.isnan(ff)
         flags[bad] |= SCREEN_FLAGS['flag_frac']
+
+    if rules.get('multibeam', None) is not None and n > 0:
+        _apply_multibeam(hits, rules['multibeam'], flags)
 
     flags[~applies] = 0
     hits['screen_pass'] = flags == 0

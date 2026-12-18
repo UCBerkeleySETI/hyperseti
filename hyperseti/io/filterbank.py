@@ -1,7 +1,6 @@
 import os
 import numpy as np
 from astropy import units as u
-from astropy.coordinates import Angle, SkyCoord
 # Filterbank reading
 from hyperseti.thirdparty import sigproc
 from hyperseti.dimension_scale import TimeScale, DimensionScale
@@ -34,6 +33,7 @@ def from_fil(filename: str, mode: str='r') -> DataArray:
         (total beams, and which beam this file holds; e.g. ATA and Parkes write one
         beam per file with nbeams > 1) and are stored in attrs, not used for the shape.
     """
+    from astropy.coordinates import Angle, SkyCoord   # slow import, only when needed
     filename = os.fspath(filename)
     hdr    = sigproc.read_header(filename)
     hdrlen = sigproc.len_header(filename)

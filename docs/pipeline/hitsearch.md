@@ -44,20 +44,20 @@ recovers those hits.
 
 ## Boxcar trials and merging
 
-A signal that is wider than one channel, or that is smeared by a fast drift, has a lower S/N in any single
-channel. Boxcar trials recover some of that S/N by averaging adjacent channels before the dedoppler step.
-With `config['pipeline']['n_boxcar'] = N`, the pipeline repeats dedoppler and hitsearch `N` times, with
-boxcar widths of 1, 2, 4, ..., 2^(N-1) channels. The averaged data are scaled by √(width) so that the
-noise level, and therefore the threshold, stays the same.
+A signal that is wider than one channel has a lower S/N in any single channel. Boxcar trials recover that
+S/N by summing adjacent channels. With `config['pipeline']['n_boxcar'] = N`, the pipeline runs the dedoppler
+once per gulp, then filters the dedoppler plane and runs hitsearch for boxcar widths of 1, 2, 4, ...,
+2^(N-1) channels, so extra widths cost a filter pass each rather than a dedoppler. The filtered sums are
+scaled so the noise level, and therefore the threshold, stays the same.
 
 The same signal is often found in several boxcar trials. With `merge_boxcar_trials: True` (the default),
 the pipeline merges them: it takes hits in order of decreasing S/N and drops any other hit in the same beam
 whose drift-rate index and channel index are both within `w + 1` of it, where `w` is the larger of the two
 boxcar widths. Each hit records the width that found it as `boxcar_size`.
 
-Note that boxcar trials and the dedoppler smearing correction both compensate for smearing, and S/N values
-are not reliable if you use both. Use either `n_boxcar > 1` or
-[`apply_smearing_corr`](dedoppler.md#doppler-smearing), not both.
+Boxcar trials combine with the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction)
+(on by default): each trial applies the convolution of the width boxcar and the drift row's smearing boxcar,
+normalised so that S/N stays calibrated.
 
 ## Signal extent
 

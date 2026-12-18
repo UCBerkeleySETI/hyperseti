@@ -78,7 +78,13 @@ def test_with_voyager():
         # all hits are Voyager signals, within ~8100 channels of the carrier (in the third gulp)
         assert len(dframe) >= 1
         assert np.all(np.abs(dframe['channel_idx'] - VOYAGER_CARRIER_IDX) < 10000)
-        assert np.all(dframe['channel_idx'] - dframe['gulp_channel_idx'] == 2 * 2**18)
+        # Gulps now overlap, so each hit's offset is the start of the gulp that found it
+        from hyperseti.pipeline import plan_gulps
+        n_ov = hit_browser.config['pipeline']['n_overlap']
+        assert n_ov > 0
+        gulps = plan_gulps(2**20, 2**18, n_ov, nfpc=2**20)
+        starts = np.array([gulps[int(g) - 1].start for g in dframe['gulp_idx']])
+        assert np.all(dframe['channel_idx'] - dframe['gulp_channel_idx'] == starts)
 
         for drate in list_drate:
             print("Observed drift rate = {}, should be negative.".format(drate))

@@ -16,9 +16,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from ._lazy import pyplot as plt   # imported on first use
 
 from .data_array import DataArray
 from .gpu import to_numpy

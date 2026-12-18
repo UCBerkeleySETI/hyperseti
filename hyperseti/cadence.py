@@ -23,6 +23,7 @@ Bundled methods:
     'hdbscan': HDBSCAN track, comb, and property clustering with midpoint-frequency
                matching, see HDBSCANEventSearch.
 """
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
@@ -73,10 +74,21 @@ class Scan:
                    filename=ds._filename or ds.attrs.get('name', ''))
 
 
-class EventSearch(object):
-    """ Base class for cadence event search methods """
-    name = None
+class EventSearch(ABC):
+    """ Abstract base class for cadence event search methods
 
+    Contract for subclasses:
+        name (str): registry name (class attribute), used by find_et_cadence(method=...)
+        find_events(scans) -> DataFrame: pure function of the scans' hit tables and
+            metadata; it must not read data files, so methods run anywhere a hit table does.
+    The returned DataFrame has one row per (event, ON scan) and at least the columns in
+    EVENT_COLUMNS, plus the matched hit's columns; it is empty (with those columns) when
+    there are no events. empty_events() builds that.
+    """
+    name = None
+    EVENT_COLUMNS = ('event_id', 'scan_idx', 'filename')
+
+    @abstractmethod
     def find_events(self, scans: list) -> pd.DataFrame:
         """ Find events in a cadence
 
@@ -88,7 +100,12 @@ class EventSearch(object):
                 event_id, scan_idx, filename, plus the matched hit's columns.
                 Empty DataFrame if no events.
         """
-        raise NotImplementedError
+
+    @classmethod
+    def empty_events(cls, extra_columns=()) -> pd.DataFrame:
+        """ Empty events table with the required columns """
+        return pd.DataFrame({c: pd.Series([], dtype='int64' if c != 'filename' else 'object')
+                             for c in tuple(cls.EVENT_COLUMNS) + tuple(extra_columns)})
 
 
 def register_event_search(cls):

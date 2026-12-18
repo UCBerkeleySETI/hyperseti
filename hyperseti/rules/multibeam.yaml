@@ -1,0 +1,17 @@
+# Generic multi-beam coincidence rules (any telescope), for hit tables that hold hits
+# from several beams of one observation (e.g. Parkes multibeam, MeerKAT tied-array beams).
+#
+# A signal from a point on the sky is strongest in the beam pointing at it; interference
+# entering through the sidelobes is seen in many beams at once. A hit is flagged
+# 'multibeam' when hits within freq_tol_hz and drift_tol (Hz/s) are found in at least
+# min_beams distinct beams (counting its own). Set min_beams above the number of beams a
+# real source can illuminate (adjacent beams that overlap at half power: 2-3).
+#
+# Combine with telescope rules: screening: {rules: [gbt_seticore2, multibeam]}
+name: multibeam
+multibeam:
+  min_beams: 3
+  freq_tol_hz: 10.0
+  drift_tol: 0.05
+  min_snr_contrast: null    # e.g. 1.5: also flag hits not 1.5x stronger than in any other beam
+  group_by: null            # e.g. obs_id, if the table combines several observations

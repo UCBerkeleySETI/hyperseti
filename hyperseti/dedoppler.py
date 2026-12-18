@@ -12,6 +12,42 @@ from .log import get_logger
 logger = get_logger('hyperseti.dedoppler')
 
 
+def drift_denominator(n_time: int) -> int:
+    """Number of sample intervals a drift path spans: max(n_time - 1, 1).
+
+    hyperseti defines a drift path by its total channel shift between the centres of the
+    first and last time samples, which are (n_time - 1) * tsamp apart. The drift-rate grid
+    step is therefore foff / ((n_time - 1) * tsamp), as in bliss and the Taylor-tree codes
+    (which use their padded length). Every integer shift then ends on a distinct channel,
+    and the reported drift rate is the slope of the path that was summed.
+    """
+    return max(int(n_time) - 1, 1)
+
+
+def drift_offsets(shift, t, n_time: int, xp=np):
+    """Channel offset of a drift path at timestep(s) t: round(shift * t / (n_time - 1)).
+
+    Rounded half away from zero, so paths are symmetric in the sign of the shift. This is
+    the single definition used by the dedoppler, blanking and hit-feature kernels.
+
+    Args:
+        shift (int or array): total channel shift between first and last time samples
+        t (int or array): timestep index(es)
+        n_time (int): number of timesteps
+        xp: array module (numpy or cupy)
+    """
+    den = drift_denominator(n_time)
+    shift = xp.asarray(shift, dtype='int64')
+    t = xp.asarray(t, dtype='int64')
+    return xp.sign(shift) * ((xp.abs(shift) * t + den // 2) // den)
+
+
+def drift_to_shift(drift_rate, n_time: int, tsamp_s: float, foff_hz: float):
+    """Convert drift rate(s) in Hz/s to total channel shift(s) over the drift path."""
+    return np.round(np.asarray(drift_rate, dtype='float64') * drift_denominator(n_time) * tsamp_s / foff_hz
+                    ).astype('int64')
+
+
 def calc_delta_dd(data_array: DataArray) -> tuple[float, float]:
     """Compute minimum dedoppler drift delta (step size) for a given array.
 
@@ -19,12 +55,13 @@ def calc_delta_dd(data_array: DataArray) -> tuple[float, float]:
         data_array (DataArray): Data array with (time, beam_id, frequency) axes
 
     Returns:
-        obs_len  (float): Observation length in seconds
-        delta_dd (float): Minimum step size in dedoppler space (Hz/s)
+        path_len (float): Time between first and last sample centres, (N - 1) * tsamp, in s
+        delta_dd (float): Minimum step size in dedoppler space (Hz/s): foff / path_len
     """
-    obs_len = data_array.time.elapsed.to('s').value
-    delta_dd = data_array.frequency.step.to('Hz').value / obs_len
-    return obs_len, delta_dd
+    n_time = data_array.shape[data_array.dims.index('time')] if 'time' in data_array.dims else data_array.shape[0]
+    path_len = drift_denominator(n_time) * data_array.time.step.to('s').value
+    delta_dd = data_array.frequency.step.to('Hz').value / path_len
+    return path_len, delta_dd
 
 
 def calc_ndrift(data_array: DataArray, max_dd: u.Quantity) -> int:
@@ -40,12 +77,16 @@ def calc_ndrift(data_array: DataArray, max_dd: u.Quantity) -> int:
     deltaf = data_array.frequency.step.to('Hz').value
     deltat = data_array.time.step.to('s').value
     max_dd = max_dd.to('Hz/s').value if isinstance(max_dd, u.Quantity) else max_dd
-    n_int = data_array.shape[0]
-    return int(np.abs(deltat * n_int * max_dd / deltaf))
+    n_int = drift_denominator(data_array.shape[0])
+    return int(np.ceil(np.abs(deltat * n_int * max_dd / deltaf)))
 
 
 def apply_boxcar_drift(data_array: DataArray) -> DataArray:
-    """Apply boxcar filter to compensate for doppler smearing."""
+    """Apply boxcar filter to compensate for doppler smearing (reference implementation).
+
+    The pipeline uses the SmearCorrMan kernel via apply_matched_filter(); this slower
+    version is kept for tests and for comparison.
+    """
     cupy = require_cupy("apply_boxcar_drift")
 
     logger.debug("apply_boxcar_drift: Applying moving average based on drift rate.")
@@ -64,6 +105,48 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
                 data_array.data[idxs], boxcar_size=boxcar_size, axis=2, mode='gaussian'
             )
     return data_array
+
+
+def apply_matched_filter(dedopp_array: DataArray, boxcar_size: int = 1, smear: bool = False,
+                         mm_sc=None) -> DataArray:
+    """Filter a dedoppler plane along frequency for signal width and doppler smearing.
+
+    Boxcar filtering along frequency commutes with the dedoppler shift-and-sum, so a
+    signal-width boxcar applied to the dedoppler output gives the same result as one
+    applied to the input, without rerunning the dedoppler for every width. The width
+    boxcar (B channels) and the per-drift smearing boxcar (S channels) are applied as
+    one filter, their convolution, normalised by sqrt(sum of squared weights) so that
+    noise stays at unit variance and S/N stays calibrated (see boxcar_smear_sumsq).
+
+    Args:
+        dedopp_array (DataArray): Unfiltered dedoppler output (drift_rate, beam_id, frequency).
+                                  It is not modified.
+        boxcar_size (int): Signal-width boxcar in channels (1 = none).
+        smear (bool): Apply the smearing correction.
+        mm_sc (SmearCorrMan): Optional kernel manager (its workspace holds the output).
+
+    Returns:
+        DataArray: Filtered array. When boxcar_size <= 1 and smear is False this is
+        dedopp_array itself.
+    """
+    boxcar_size = int(boxcar_size or 1)
+    if boxcar_size <= 1 and not smear:
+        return dedopp_array
+
+    require_cupy("apply_matched_filter")
+    from .kernels.smear_corr import SmearCorrMan
+
+    attrs = dict(dedopp_array.attrs)
+    attrs['boxcar_size'] = boxcar_size
+    attrs['smearing_corr'] = bool(smear)
+    out = DataArray(
+        dedopp_array.data, dedopp_array.dims, dedopp_array.scales, attrs,
+        units=dedopp_array.units, slice_info=dedopp_array.slice_info,
+        parent_shape=dedopp_array.parent_shape,
+    )
+    scman = mm_sc if isinstance(mm_sc, SmearCorrMan) else SmearCorrMan()
+    scman.init(*dedopp_array.shape)
+    return scman.execute(out, boxcar_size=boxcar_size, smear=smear)
 
 
 def plan_stepped(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarray:
@@ -104,7 +187,9 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
         data_array (DataArray): DataArray with shape (N_timestep, N_beam, N_channel)
         max_dd (astropy.Quantity or float): Maximum doppler drift in Hz/s to search out to.
         min_dd (astropy.Quantity or float): Minimum doppler drift to search (default -|max_dd|).
-        boxcar_size (int): Boxcar width applied along frequency before dedoppler.
+        boxcar_size (int): Signal-width boxcar (channels), applied to the dedoppler output
+                           together with any smearing correction (see apply_matched_filter).
+                           The DDSK / kurtosis output is always unfiltered.
         kernel (str): 'dedoppler', 'kurtosis', or 'ddsk'.
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
         plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
@@ -113,7 +198,6 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
     """
     cupy = require_cupy("dedoppler")
     from .kernels.dedoppler import DedopplerMan
-    from .kernels.smear_corr import SmearCorrMan
 
     plans = {'optimal': plan_optimal, 'stepped': plan_stepped}
     if plan not in plans:
@@ -164,11 +248,11 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
 
     if kernel == 'ddsk':
         dedopp_gpu, dedopp_sk_gpu = ddman.execute(
-            data_array, dd_shifts_gpu, boxcar_size, blank_mask=blank_mask, min_valid=min_valid
+            data_array, dd_shifts_gpu, 1, blank_mask=blank_mask, min_valid=min_valid
         )
     else:
         dedopp_gpu = ddman.execute(
-            data_array, dd_shifts_gpu, boxcar_size, blank_mask=blank_mask, min_valid=min_valid
+            data_array, dd_shifts_gpu, 1, blank_mask=blank_mask, min_valid=min_valid
         )
 
     output_dims = ('drift_rate', 'beam_id', 'frequency')
@@ -181,7 +265,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
 
     # Exclude large GPU preprocess arrays when copying metadata to dedoppler output
     output_attrs = {k: deepcopy(v) for k, v in data_array.attrs.items() if k != 'preprocess'}
-    output_attrs['boxcar_size'] = boxcar_size
+    output_attrs['boxcar_size'] = 1
+    output_attrs['smearing_corr'] = False
     output_attrs['n_integration'] = N_time
     output_attrs['integration_time'] = data_array.time.elapsed
     output_attrs['time_start'] = data_array.time.time_start
@@ -193,11 +278,11 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity, min_dd: u.Quantity = No
         units=output_units, slice_info=slice_info, parent_shape=parent_shape,
     )
 
-    if apply_smearing_corr:
-        logger.debug("dedoppler: Applying smearing correction")
-        scman = mm_sc if isinstance(mm_sc, SmearCorrMan) else SmearCorrMan()
-        scman.init(*dedopp_array.shape)
-        dedopp_array = scman.execute(dedopp_array)
+    if kernel == 'kurtosis' and (boxcar_size > 1 or apply_smearing_corr):
+        logger.warning("dedoppler: boxcar / smearing filters do not apply to the 'kurtosis' kernel output; skipping")
+    elif boxcar_size > 1 or apply_smearing_corr:
+        logger.debug(f"dedoppler: Applying matched filter (boxcar={boxcar_size}, smear={apply_smearing_corr})")
+        dedopp_array = apply_matched_filter(dedopp_array, boxcar_size, apply_smearing_corr, mm_sc=mm_sc)
 
     if kernel == 'ddsk':
         dedopp_sk_array = DataArray(
@@ -214,12 +299,13 @@ def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity) -> DataArray
     deltat = float(data_array.time.step.to('s').value)
     dr_val = float(drift_rate.to('Hz/s').value) if isinstance(drift_rate, u.Quantity) else float(drift_rate)
     n_t, _, n_f = data_array.data.shape
-    n_drift = int(round(deltat * n_t * dr_val / deltaf))
+    n_drift = int(drift_to_shift(dr_val, n_t, deltat, deltaf))
 
     xp = cp if is_cupy_array(data_array.data) else np
     out = xp.zeros_like(data_array.data)
     for ii in range(n_t):
-        n_roll = int(round((ii / n_t) * n_drift))
+        # Exact physical offset at this timestep (not snapped to the drift grid)
+        n_roll = int(np.round(dr_val * ii * deltat / deltaf))
         shift = -(n_roll - n_drift // 2)
         if shift == 0:
             out[ii] = data_array.data[ii]

@@ -16,6 +16,7 @@ import pandas as pd
 
 from .data_array import DataArray
 from .gpu import cp, require_cupy
+from .dedoppler import drift_offsets, drift_to_shift
 from .log import get_logger
 
 logger = get_logger('hyperseti.rfi')
@@ -123,7 +124,7 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
 
     chan0_all = hits['gulp_channel_idx'].to_numpy(dtype='int64')
     beam_all = hits['beam_idx'].to_numpy(dtype='int64')
-    shift_all = np.round(hits['drift_rate'].to_numpy() * n_time * dt / df).astype('int64')
+    shift_all = drift_to_shift(hits['drift_rate'].to_numpy(), n_time, dt, df)
     n_hits = len(hits)
     boxcar_all = (
         np.maximum(hits['boxcar_size'].to_numpy(dtype='float64'), 1.0)
@@ -145,9 +146,8 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
         beam = cupy.asarray(beam_all[start:stop])
         shift = cupy.asarray(shift_all[start:stop])
 
-        # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
-        off = (cupy.abs(shift)[:, None] * t[None, :] + n_time // 2) // n_time
-        chan = chan0[:, None] + cupy.sign(shift)[:, None] * off
+        # Same drift-path offsets as the dedoppler kernel
+        chan = chan0[:, None] + drift_offsets(shift[:, None], t[None, :], n_time, xp=cupy)
         on_band = (chan >= 0) & (chan < n_chan)
         chan_c = cupy.clip(chan, 0, n_chan - 1)
         bb = cupy.broadcast_to(beam[:, None], chan.shape)

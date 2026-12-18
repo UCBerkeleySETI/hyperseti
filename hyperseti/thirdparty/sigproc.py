@@ -4,7 +4,7 @@
 import struct
 import numpy as np
 from astropy import units as u
-from astropy.coordinates import Angle
+# astropy.coordinates.Angle is imported where used (slow import)
 import os
 
 ###
@@ -134,6 +134,7 @@ def read_next_header_keyword(fh):
         str_len = np.frombuffer(raw_slen, dtype='uint32')[0]
         val = fh.read(str_len).decode('ascii')
     if dtype == 'angle':
+        from astropy.coordinates import Angle
         val = struct.unpack('<d', fh.read(8))[0]
         val = fil_double_to_angle(val)
         if keyword == 'src_raj':
@@ -318,6 +319,7 @@ def generate_sigproc_header(f):
 
 def to_sigproc_angle(angle_val):
     """ Convert an astropy.Angle to the ridiculous sigproc angle format double. """
+    from astropy.coordinates import Angle   # slow import, only when needed
     if isinstance(angle_val, Angle):
         target_unit = u.hourangle if angle_val.unit in (u.hourangle, u.hour) else u.deg
         val = float(angle_val.to_value(target_unit))

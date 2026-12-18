@@ -24,7 +24,8 @@ MAX_GRID_YZ = 65535
 #               z -> beam
 #
 # The drift path for trial d starts at channel f and is offset by
-# round(shift[d] * t / T) channels at timestep t (rounded half away from zero, so
+# round(shift[d] * t / (T - 1)) channels at timestep t, so shift[d] is the total shift between
+# the first and last samples (see hyperseti.dedoppler.drift_offsets) (rounded half away from zero, so
 # paths are symmetric in the sign of the shift). Rounding, not truncation: with
 # truncation the offset trails the drift line by up to a channel, and shifts of
 # +-1 never move at all (trunc(t / T) = 0 for t < T), so they duplicate shift 0
@@ -59,6 +60,7 @@ void {name}(const float* __restrict__ data,
 
     for (int d0 = blockIdx.y * 4; d0 < D; d0 += d_stride) {{
         const int n_rem = min(4, D - d0);
+        const int Tm = (T > 1) ? (T - 1) : 1;   // sample intervals spanned by the path
         int sgn[4], q_step[4], r_step[4], q[4], r[4], n_valid[4];
         float S1[4];
         {decl_sk}
@@ -69,12 +71,12 @@ void {name}(const float* __restrict__ data,
                 const int s = shift[d0 + k];
                 sgn[k] = (s < 0) ? -1 : 1;
                 const int as = (s < 0) ? -s : s;
-                q_step[k] = as / T;
-                r_step[k] = as % T;
-                // Offset round(|s| * t / T) = floor((|s| * t + T/2) / T): q and r are the
-                // quotient and remainder of (|s| * t + T/2) / T, here at t = 1
-                q[k] = (as + T / 2) / T;
-                r[k] = (as + T / 2) % T;
+                q_step[k] = as / Tm;
+                r_step[k] = as % Tm;
+                // Offset round(|s| * t / Tm) = floor((|s| * t + Tm/2) / Tm): q and r are the
+                // quotient and remainder of (|s| * t + Tm/2) / Tm, here at t = 1
+                q[k] = (as + Tm / 2) / Tm;
+                r[k] = (as + Tm / 2) % Tm;
             }} else {{
                 sgn[k] = 1;
                 q_step[k] = 0;
@@ -103,7 +105,7 @@ void {name}(const float* __restrict__ data,
                     }}
                     q[k] += q_step[k];
                     r[k] += r_step[k];
-                    if (r[k] >= T) {{ r[k] -= T; q[k] += 1; }}
+                    if (r[k] >= Tm) {{ r[k] -= Tm; q[k] += 1; }}
                 }}
             }}
         }}
@@ -239,7 +241,9 @@ class DedopplerMan(KernelManager):
         Args:
             data_array (DataArray): Input data, shape (N_time, N_beam, N_chan)
             dd_shifts_gpu (cp.ndarray): Total channel shift at t=T for each trial, int32, length N_dopp
-            boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none)
+            boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none).
+                               The pipeline no longer uses this: it filters the dedoppler
+                               output instead (hyperseti.dedoppler.apply_matched_filter).
             blank_mask (cp.ndarray): Optional boolean mask (N_time, N_beam, N_chan) of blanked pixels
             min_valid (int): Minimum valid samples along path before normalizing S/N
 

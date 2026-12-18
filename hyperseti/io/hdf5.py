@@ -1,6 +1,5 @@
 import os
 import numpy as np
-from astropy.coordinates import SkyCoord
 
 from hyperseti.dimension_scale import TimeScale, DimensionScale
 from hyperseti.data_array import DataArray
@@ -29,6 +28,7 @@ def from_h5(filename: str) -> DataArray:
     attrs = {'name': os.path.basename(filename),
              'source': source}
     if 'src_raj' in hdr and 'src_dej' in hdr:
+        from astropy.coordinates import SkyCoord   # slow import, only when needed
         attrs['sky_coord'] = SkyCoord(hdr['src_raj'], hdr['src_dej'], unit=('hourangle', 'deg'))
     # Optional header values used for coarse channel / telescope-specific processing
     for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):

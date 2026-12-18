@@ -2,13 +2,13 @@
 
 Preprocessing converts the raw power in each gulp into units of signal-to-noise ratio (S/N), so that one
 detection threshold applies across the whole band. `GulpPipeline.preprocess()` runs the following steps,
-in this order, each switched on by a key in `config['preprocess']`:
+in this order, each switched on by a key in `config['preprocess']` (steps 1, 2 and 3 are on by default):
 
 1. Replace the DC spike at the centre of each coarse channel (`dc_spike`).
 2. Flag channels that are not noise-like, using spectral kurtosis (`sk_flag`).
 3. Remove the bandpass and normalize the data to S/N (`normalize`).
 4. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
-5. Zero the channels at each edge of the gulp (`blank_edges`).
+5. Zero the channels at each coarse-channel edge (`blank_edges`).
 6. Zero any extremely bright values (`blank_extrema`).
 
 Steps 2 and 4 run only when `normalize` is `True`, because both depend on the normalization statistics.
@@ -17,7 +17,7 @@ The [preprocessing options](../usage/config.md#preprocessing-options) table list
 ## DC spike removal
 
 FFT-based fine channelization, as in `rawspec`, leaves a spike in the centre bin of every coarse channel.
-With `dc_spike` enabled, hyperseti replaces the `n_chan` bins centred on each DC bin with the mean of the
+With `dc_spike` enabled (the default, `'auto'`), hyperseti replaces the `n_chan` bins centred on each DC bin with the mean of the
 `n_avg` bins either side, separately for every time step and beam. The defaults are `n_chan = 1` and
 `n_avg = 4`; seticore2 replaces 31 bins.
 
@@ -111,8 +111,8 @@ estimator. Both ignore flagged channels.
 
 The two bandpass models are:
 
-* `None` or `'poly'` (default): fit a polynomial of degree `poly_fit` to the time-averaged spectrum and subtract it, then subtract the mean and divide by the noise. With `poly_fit = 0`, the default, no polynomial is fitted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
-* `'moving_average'`: divide by a robust moving average of the time-averaged spectrum, then normalize by the noise of the flattened data. The moving average is recomputed three times, each time masking points more than 5 standard deviations from it, so narrowband signals do not pull it up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
+* `None` or `'poly'`: fit a polynomial of degree `poly_fit` to the time-averaged spectrum and subtract it, then subtract the mean and divide by the noise. With `poly_fit = 0` no polynomial is fitted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
+* `'moving_average'` (default): divide by a robust moving average of the time-averaged spectrum, then normalize by the noise of the flattened data. The moving average is recomputed three times, each time masking points more than 5 standard deviations from it, so narrowband signals do not pull it up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
 a gulp adds up along high-drift paths and produces many false hits. For example, the YAML example in the
@@ -126,8 +126,15 @@ window in channels directly.
 
 Because this moving-mean bandpass fits the local continuum over `window` channels, it may follow and remove
 broadband signals (or fast-drifting signals whose power is spread across a large fraction of the window).
-Use care when running a wideband search: ensure `bandpass_window` (or `bandpass_n_points`) is much wider
-than the widest signal you want to detect, or use the polynomial (`'poly'`) bandpass model instead.
+That doesn't matter for a narrowband search. For a wideband search, make `bandpass_window` (or
+`bandpass_n_points`) much wider than the widest signal you want to detect, or use the polynomial
+(`'poly'`) bandpass model.
+
+Each hit also stores the moving-average window and the per-gulp centre and spread of the flattened data
+(`bandpass_window`, `b0_bp_centre`, `b0_bp_spread`), so `HitBrowser.extract_hit()` and `view_hit()` can
+re-normalise a cutout the same way. The cutout's bandpass is re-estimated over the cutout widened by one
+window on each side, so it matches the search's S/N units except for the robust clipping and SK mask,
+which used statistics from the whole gulp.
 
 The two noise estimators are:
 
@@ -142,10 +149,12 @@ coefficients (`b0_gulp_poly_c0`, ...).
 
 ### Choosing a gulp size
 
-Bandpass removal works best when each gulp is much smaller than a coarse channel and divides it exactly,
-so that no gulp straddles the steep edge between two coarse channels. Set this with the `gulp_size`
-argument of `find_et`. For the Voyager file, which has 1 048 576 channels per coarse channel, `2**18` or
-`2**19` are good choices. When `nfpc` is known, `find_et` warns you if `gulp_size` does not divide it.
+Bandpass removal works best when each gulp is much smaller than a coarse channel. `find_et` never lets a
+gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
+(`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
+gulp edge (see [gulps and GPUs](../usage/config.md#gulps-and-gpus)). Set the size with the `gulp_size`
+argument of `find_et` (default `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
+channel, `2**18` or `2**19` are good choices.
 
 ## Block spectral kurtosis and broadband interference
 
@@ -171,5 +180,5 @@ which [screening](../usage/screening.md) rules use to reject interference.
 
 SK flagging does not blank data (i.e. set it to zero), but two other options do:
 
-1. `config['preprocess']['blank_edges'] = {'n_chan': N}` zeroes `N` channels at each edge of the gulp. This helps where the bandpass falls off steeply at the edges, and where a polynomial bandpass fit is poor near the edges.
+1. `config['preprocess']['blank_edges'] = N` (or `{'n_chan': N}`) zeroes `N` channels at each edge of every coarse channel, located by absolute channel index, so gulps inside a coarse channel are not touched. This helps where the bandpass falls off steeply at the coarse-channel edges. When the channelisation is unknown, only the two outer edges of the file are blanked. `{'n_chan': N, 'mode': 'gulp'}` blanks the edges of every gulp instead, as older versions did.
 2. `config['preprocess']['blank_extrema'] = {'threshold': X}` zeroes every value above `X` after normalization, so it removes signals brighter than S/N `X` before the search. Add `'do_neg': True` to zero values below `-X` as well.

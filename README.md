@@ -66,7 +66,7 @@ the unit tests use the same file.
 import hyperseti
 from hyperseti.test_data import voyager_h5
 
-# Use a built-in preset (or customize with hyperseti.default_config)
+# Use a built-in preset (or a dict: keys you leave out take the defaults in hyperseti.DEFAULT_CONFIG)
 with hyperseti.find_et(voyager_h5, 'wideband', max_dd=5.0, threshold=15.0) as hb:
     print(hb.summary())
     print(hb.hit_table[['f_start', 'drift_rate', 'snr', 'boxcar_size', 'ddsk']])

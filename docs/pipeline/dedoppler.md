@@ -53,26 +53,44 @@ Smearing reduces the S/N of a single channel by a factor of about N. In incohere
 summing N neighbouring channels recovers a factor of √N of that loss.
 
 The `apply_smearing_corr=True` argument of `dedoppler()` applies this correction: for every drift-rate trial,
-it averages the number of channels that a signal at that drift rate smears across, scaled to keep the noise
-constant. The pipeline uses a GPU kernel (`kernels.smear_corr`); `dedoppler.apply_boxcar_drift` is the
-equivalent Python version:
+it sums the N channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
+variance. It is on by default. On the Voyager 1 test file it raises the carrier from S/N 788 to 1064,
+close to the ideal matched-filter value of about 1053.
 
-```python
-    # Apply boxcar filter to compensate for smearing
-    boxcars = map(int, list(cp.asnumpy(cp.unique(smearing_nchan))))
-    for boxcar_size in boxcars:
-        idxs = cp.where(smearing_nchan == boxcar_size)
-        # 1. uniform_filter1d computes mean. We want sum, so *= boxcar_size
-        # 2. we want noise to stay the same, so divide by sqrt(boxcar_size)
-        if boxcar_size > 1:
-            data_array.data[idxs] = uniform_filter1d(data_array.data[idxs], size=boxcar_size, axis=2) * np.sqrt(boxcar_size)
+## Boxcar trials and the smearing correction
+
+[Boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`config['pipeline']['n_boxcar'] > 1`) look for
+signals wider than one channel. A boxcar along frequency commutes with the dedoppler shift-and-sum, so the
+pipeline runs the dedoppler once per gulp and applies each boxcar to the dedoppler output, rather than
+rerunning the dedoppler for every width. The width boxcar (B channels) and the smearing boxcar (S channels
+for that drift row) are applied as one filter, their convolution: a trapezoid with weights
+min(k + 1, B, S, L - k) over L = B + S - 1 channels. The filtered sum is divided by the square root of the
+sum of squared weights, so white noise keeps unit variance and S/N stays calibrated for any combination of
+boxcar width and smearing (near band edges, only the in-band weights count). A single CUDA kernel
+(`kernels.smear_corr`) does this; `dedoppler.apply_matched_filter()` is the entry point and
+`filter.boxcar_smear_sumsq()` gives the normalisation.
+
+The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
+`dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
+comparison.
+
+## Drift-rate grid
+
+A drift path is defined by its total channel shift `s` between the centres of the first and last time
+samples, which are `(N_time - 1) * t` apart. At timestep `i` the path is offset by
+`round(s * i / (N_time - 1))` channels, rounded half away from zero, so every integer `s` ends on a distinct
+channel and the reported drift rate is the slope of the path that was summed. The drift-rate step is
+therefore
+
+```
+dd = df / ((N_time - 1) * t)
 ```
 
-To enable smearing correction in the pipeline, set `config['dedoppler']['apply_smearing_corr'] = True`.
-
-Note that [boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`config['pipeline']['n_boxcar'] > 1`) also
-compensate for smearing, and S/N values are not reliable if you use both. Use one approach or the other;
-smearing correction is generally faster, because it needs only one dedoppler pass per gulp.
+as in bliss (the Taylor-tree codes use their padded time length instead). One helper,
+`dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and plotting code.
+Time is not padded to a power of two: that is a Taylor-tree requirement, and a brute-force search doesn't
+need it. Drift rates are still quantised to the grid: on Voyager 1 the carrier is reported at
+-0.3674 Hz/s (bliss: -0.3674; a fit to the data gives -0.372).
 
 ## Drift rate plans
 
@@ -80,13 +98,13 @@ The brute-force dedoppler kernel used in hyperseti allows for any set of drift r
 
 ### Optimal plan
 
-In the optimal plan, the drift rate step is set to the dedoppler resolution. The smallest step possible in the dedoppler search is for a signal that drifts across one channel over the full observation; that is:
+In the optimal plan, the drift rate step is set to the dedoppler resolution. The smallest step possible in the dedoppler search is for a signal that drifts across one channel between the first and last time samples; that is:
 
 ```
-dd = df / t_obs
+dd = df / ((N_time - 1) * t)
 ```
 
-where `dd` is the dedoppler resolution in Hz/s, `df` is the frequency resolution in Hz, and `t_obs` is the total observation time. For example, for a 5-minute (300 s) observation with 3 Hz channel resolution, the dedoppler resolution is 0.01 Hz/s. 
+where `dd` is the dedoppler resolution in Hz/s, `df` is the frequency resolution in Hz, and `(N_time - 1) * t` is the time between the first and last samples (see [drift-rate grid](#drift-rate-grid)). For example, for a 5-minute (300 s) observation with 3 Hz channel resolution, the dedoppler resolution is about 0.01 Hz/s. 
 
 The optimal plan searches every possible dedoppler trial up to `max_dd` (in Hz/s), so the number of trials required (`N_dd`) is:
 
@@ -105,7 +123,8 @@ The stepped plan is conceptually similar to searching your data up to `T` drift 
 
 ![optimal-vs-stepped](https://user-images.githubusercontent.com/713251/227719265-2553f687-aebc-4c83-a923-5e304fec601b.png)
 
-Note that `plan_stepped()` filters the stepped grid to `[lo, hi]` so all trial drift rates remain within `[min_dd, max_dd]`.
+The stepped plan is cut at `max_dd` (and `min_dd`), like the optimal plan, so no hit lies outside the
+requested drift-rate range.
 
 ## Comparison to turboSETI
 

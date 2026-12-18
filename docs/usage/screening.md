@@ -11,7 +11,7 @@ and can treat known interference bands differently from the rest of the spectrum
 To screen hits in `find_et`, add a `screening` section to the pipeline config:
 
 ```python
-config['screening'] = {'rules': 'gbt_seticore2',   # bundled rule set, YAML file path, or dict
+config['screening'] = {'rules': 'gbt_seticore2',   # bundled rule set, YAML file path, dict, or a list of these
                        'drop': False}              # True: remove hits that fail
 ```
 
@@ -46,6 +46,8 @@ A hit fails a check, and gets the matching bit in `screen_flags`, when:
 | `hit_sk` | 8 | `hit_sk >= hit_sk_limit` (or `NaN` when `reject_nan=True`). |
 | `zero_drift` | 16 | `drop_zero_drift` is set and `abs(drift_rate) < zero_drift_tol` (default 1e-6 Hz/s). |
 | `flag_frac` | 32 | `flag_frac > max_flag_frac` (or `NaN` when `reject_nan=True`). |
+| `multibeam` | 64 | The same frequency and drift rate is detected in at least `min_beams` beams (see [multi-beam checks](#multi-beam-checks)). |
+| `beam_contrast` | 128 | The hit's S/N is less than `min_snr_contrast` times its S/N in another beam. |
 
 A limit left out of the rule set, or set to `null`, switches its check off. To decode a `screen_flags` value,
 use `describe_flags`:
@@ -60,9 +62,57 @@ from another telescope, or its telescope is unknown, every hit passes and hypers
 GBT rule set is never applied to Parkes data by mistake. Regions may also restrict by `telescope`; omit top-level
 `telescope` (or pass a list such as `[GBT, ATA]`) if a single rule file defines regions for multiple telescopes.
 
+## Multi-beam checks
+
+Receivers with several beams, such as the Parkes multibeam receiver or MeerKAT's tied-array beams, observe
+several positions on the sky at once. A signal from a point on the sky is strongest in the beam that points
+at it, and appears in at most a few neighbouring beams that overlap it. Interference instead enters through
+the sidelobes, so it appears in many beams at the same frequency and drift rate. The multi-beam checks use
+this difference. Unlike the other checks, they compare each hit with the other hits in the table, so the
+hit table must hold the hits from every beam of the observation, as `find_et` returns for multi-beam files.
+
+Add a `multibeam` section to a rule set:
+
+```yaml
+multibeam:
+  min_beams: 3              # flag if seen in >= 3 beams (counting the hit's own)
+  freq_tol_hz: 10.0         # hits coincide if f_start differs by <= 10 Hz
+  drift_tol: 0.05           #   and drift_rate by <= 0.05 Hz/s
+  min_snr_contrast: null    # e.g. 1.5: flag hits not 1.5 times stronger than in every other beam
+  group_by: null            # column(s) that separate observations, e.g. obs_id
+```
+
+Two hits coincide when their `f_start` values differ by at most `freq_tol_hz` and their drift rates by at
+most `drift_tol`. Hyperseti compares each pair of hits directly, so coincidence is not transitive. For each
+hit, screening counts the distinct beams with a coinciding hit, including the hit's own beam. Repeated hits
+in one beam, such as those from overlapping gulps, count once. A hit fails the `multibeam` check when this
+count reaches `min_beams`. Set `min_beams` above the number of beams that one source can appear in: 2 or 3
+for beams that overlap at their half-power points.
+
+The `beam_contrast` check is off by default. It compares the hit's S/N with the highest S/N among
+coinciding hits in other beams. A hit with no coinciding hit in another beam always passes. A source
+between two beams gives two hits of similar S/N, so this check would reject both. Use it only where beams
+do not overlap, or with a low `min_snr_contrast`. If the hit table has per-beam S/N columns
+`b{k}_path_snr` (the S/N along the hit's drift path in beam k), the contrast uses those instead:
+`b{beam}_path_snr` divided by the largest of the other beams' values.
+
+With a `multibeam` section, screening adds two columns: `mb_n_beams` (the beam count) and
+`mb_snr_contrast` (the contrast, which is infinite with no other beam). The section applies to the whole
+table, not per region. If the rule set names a `telescope`, the checks apply only to that telescope's hits,
+as for the other checks. You can also call `multibeam_coincidence(hits, freq_tol_hz, drift_tol)` from
+`hyperseti.screening` directly. For a single-beam table, every hit is in one beam and passes.
+
+Hyperseti includes a generic `multibeam` rule set (`min_beams: 3`, `freq_tol_hz: 10`, `drift_tol: 0.05`)
+with no telescope and no other checks. To combine it with a telescope's rules, give a list of rule sets.
+Hyperseti applies each rule set and combines the flags:
+
+```python
+config['screening'] = {'rules': ['gbt_seticore2', 'multibeam']}
+```
+
 ## The GBT rule set
 
-Hyperseti includes one rule set, `gbt_seticore2`, which reproduces the hit screener in seticore2 for the Green
+The `gbt_seticore2` rule set reproduces the hit screener in seticore2 for the Green
 Bank Telescope. Its defaults reject hits with `blk_sk >= 2.0` or `hit_sk >= 15.0`, and hits drifting at
 less than 0.1 Hz/s in either direction where they lie in a broadband segment or a listed region. Its 28 regions tighten
 or loosen these limits in known interference bands; for example, the 1525–1585 MHz band around the L1 signals of the
@@ -97,6 +147,10 @@ regions:                    # frequency ranges (MHz, inclusive, on lowest hit fr
   - {name: band_a, f_lo: 790, f_hi: 880, hit_sk_limit: 3.0}
   - {name: bad, f_lo: 2245, f_hi: 2255, reject: true}
   - {name: x, f_lo: 1, f_hi: 2, telescope: GBT}   # regions may also restrict by telescope
+multibeam:                  # optional: multi-beam checks (see above)
+  min_beams: 3
+  freq_tol_hz: 10.0
+  drift_tol: 0.05
 ```
 
 Give the file path as `rules`, or put the file in `hyperseti/rules/` to use it by name. The telescope can be

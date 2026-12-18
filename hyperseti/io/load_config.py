@@ -5,114 +5,11 @@ import os
 import yaml
 
 
-CONFIG_PRESETS = {
-    'standard': {
-        'preprocess': {
-            'dc_spike': True,
-            'sk_flag': True,
-            'normalize': True,
-            'bandpass': 'moving_average',
-            'blank_edges': {'n_chan': 32},
-        },
-        'dedoppler': {
-            'kernel': 'ddsk',
-            'max_dd': 10.0,
-            'min_dd': None,
-            'apply_smearing_corr': True,
-            'plan': 'stepped',
-        },
-        'hitsearch': {
-            'threshold': 20.0,
-            'min_fdistance': None,
-        },
-        'pipeline': {
-            'n_boxcar': 1,
-            'merge_boxcar_trials': True,
-            'blank_hits': {'n_blank': 4, 'padding': 16},
-        },
-    },
-    'cadence': {
-        'preprocess': {
-            'dc_spike': True,
-            'sk_flag': True,
-            'normalize': True,
-            'bandpass': 'moving_average',
-            'blk_sk': True,
-            'blank_edges': {'n_chan': 32},
-        },
-        'dedoppler': {
-            'kernel': 'ddsk',
-            'max_dd': 10.0,
-            'min_dd': None,
-            'apply_smearing_corr': True,
-            'plan': 'optimal',
-        },
-        'hitsearch': {
-            'threshold': 20.0,
-            'min_fdistance': None,
-        },
-        'pipeline': {
-            'n_boxcar': 1,
-            'merge_boxcar_trials': True,
-            'blank_hits': {'n_blank': 4, 'padding': 16},
-        },
-    },
-    'gbt': {
-        'preprocess': {
-            'dc_spike': True,
-            'sk_flag': True,
-            'normalize': True,
-            'bandpass': 'moving_average',
-            'blk_sk': True,
-            'blank_edges': {'n_chan': 32},
-        },
-        'dedoppler': {
-            'kernel': 'ddsk',
-            'max_dd': 10.0,
-            'min_dd': None,
-            'apply_smearing_corr': True,
-            'plan': 'optimal',
-        },
-        'hitsearch': {
-            'threshold': 20.0,
-            'min_fdistance': None,
-        },
-        'pipeline': {
-            'n_boxcar': 1,
-            'merge_boxcar_trials': True,
-            'blank_hits': {'n_blank': 4, 'padding': 16},
-        },
-        'screening': {
-            'rules': 'gbt_seticore2',
-            'drop': False,
-        },
-    },
-    'wideband': {
-        'preprocess': {
-            'dc_spike': True,
-            'sk_flag': True,
-            'normalize': True,
-            'bandpass': 'moving_average',
-            'blank_edges': {'n_chan': 32},
-        },
-        'dedoppler': {
-            'kernel': 'ddsk',
-            'max_dd': 10.0,
-            'min_dd': None,
-            'apply_smearing_corr': False,
-            'plan': 'stepped',
-        },
-        'hitsearch': {
-            'threshold': 20.0,
-            'min_fdistance': None,
-        },
-        'pipeline': {
-            'n_boxcar': 10,
-            'merge_boxcar_trials': True,
-            'blank_hits': {'n_blank': 4, 'padding': 16},
-        },
-    },
-}
+from ..config import PRESET_CHANGES, merge_config, preset_config
+
+# Full config for each named preset. 'standard' is hyperseti.config.DEFAULT_CONFIG.
+CONFIG_PRESETS = {name: preset_config(name) for name in PRESET_CHANGES}
+
 
 _OVERRIDE_PATHS = {
     'max_dd': ('dedoppler', 'max_dd'),
@@ -171,11 +68,11 @@ def default_config(preset: str = 'standard', **overrides) -> dict:
     """Return a ready-to-use pipeline configuration dictionary from a named preset.
 
     Args:
-        preset (str): Preset name: ``'standard'`` (moving-average bandpass, DC-spike
-            removal, SK flagging, DDSK dedoppler with smearing correction and stepped
-            plan), ``'cadence'`` (``plan='optimal'`` and ``blk_sk=True`` for multi-scan
-            cadences), ``'gbt'`` (adds ``gbt_seticore2`` screening rules), or
-            ``'wideband'`` (disables smearing correction and enables ``n_boxcar=10``).
+        preset (str): Preset name: ``'standard'`` (hyperseti.config.DEFAULT_CONFIG:
+            moving-average bandpass, DC-spike removal, SK flagging, DDSK dedoppler with
+            smearing correction and stepped plan), ``'cadence'`` (``plan='optimal'`` and
+            ``blk_sk=True`` for multi-scan cadences), ``'gbt'`` (adds ``gbt_seticore2``
+            screening rules), or ``'wideband'`` (boxcar trials, ``n_boxcar=10``).
         **overrides: Optional flat overrides such as ``max_dd``, ``min_dd``, ``threshold``,
             ``plan``, ``kernel``, ``apply_smearing_corr``, ``n_boxcar``, ``n_blank``,
             ``bandpass``, ``poly_fit``, ``dc_spike``, ``sk_flag``, ``blk_sk``,
@@ -220,6 +117,7 @@ def resolve_config(config=None, preset: str = 'standard', **overrides) -> dict:
     if config is None:
         cfg = default_config(preset)
     elif isinstance(config, dict):
+        # Keys the dict leaves out take the defaults (merge_config below)
         cfg = deepcopy(config)
     elif isinstance(config, (str, os.PathLike)):
         s = os.fspath(config)
@@ -237,4 +135,4 @@ def resolve_config(config=None, preset: str = 'standard', **overrides) -> dict:
     clean_overrides = {k: v for k, v in overrides.items() if v is not None}
     if clean_overrides:
         cfg = _apply_overrides(cfg, clean_overrides)
-    return cfg
+    return merge_config(cfg)

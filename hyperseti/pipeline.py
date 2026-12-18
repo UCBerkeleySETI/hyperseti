@@ -1,6 +1,8 @@
 import os
 import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
+from typing import NamedTuple
 
 from .gpu import cp, require_cupy
 import logbook
@@ -10,7 +12,8 @@ import pandas as pd
 from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
-from .dedoppler import calc_delta_dd, calc_ndrift, dedoppler
+from .config import max_boxcar, merge_config
+from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_to_shift
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
 from .io import load_data, resolve_config
@@ -44,7 +47,7 @@ class GulpPipeline(object):
         """Initialize GulpPipeline for a DataArray gulp."""
         require_cupy("GulpPipeline")
         self.data_array = data_array
-        self.config = deepcopy(config)
+        self.config = merge_config(config)
         self._called_count = 0
 
         if not isinstance(self.data_array.data, cp.ndarray):
@@ -78,14 +81,6 @@ class GulpPipeline(object):
             hs_conf['min_fdistance'] = min_fdistance
             logger.info(f"GulpPipeline: min_fdistance calculated to be {min_fdistance} bins")
 
-        n_boxcar = pl_conf.get('n_boxcar', 1)
-        n_boxcar = 1 if n_boxcar is None else n_boxcar
-        if dd_conf.get('apply_smearing_corr', False) and n_boxcar > 1:
-            logger.warning(
-                "GulpPipeline: combining apply_smearing_corr=True with n_boxcar > 1 applies "
-                "boxcar smoothing twice; set one or the other for calibrated S/N."
-            )
-
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
 
         self.mask = None
@@ -103,6 +98,9 @@ class GulpPipeline(object):
         pp_conf = self.config.get('preprocess', {})
 
         dc_conf = pp_conf.get('dc_spike', False)
+        if dc_conf == 'auto':
+            # Default: replace the DC spike when the channelisation is known, else skip quietly
+            dc_conf = get_nfpc(self.data_array) is not None
         if dc_conf:
             dc_opts = dc_conf if isinstance(dc_conf, dict) else {}
             logger.info("GulpPipeline.preprocess: Removing DC spikes")
@@ -111,7 +109,11 @@ class GulpPipeline(object):
         be_conf = pp_conf.get('blank_edges', 0)
         be_kwargs = None
         if be_conf:
-            be_kwargs = be_conf if isinstance(be_conf, dict) else {'n_chan': int(be_conf)}
+            be_kwargs = dict(be_conf) if isinstance(be_conf, dict) else {'n_chan': int(be_conf)}
+            # Coarse-channel edges by default ('mode': 'gulp' or 'coarse_only': False for gulp edges)
+            mode = be_kwargs.pop('mode', None)
+            if 'coarse_only' not in be_kwargs:
+                be_kwargs['coarse_only'] = (mode != 'gulp')
         bx_conf = pp_conf.get('blank_extrema', False)
 
         if pp_conf.get('normalize', False):
@@ -182,27 +184,38 @@ class GulpPipeline(object):
                     self.data_array = blank_extrema(self.data_array, float(bx_conf))
 
     def dedoppler(self):
-        """Apply dedoppler transform to gulp."""
-        dd_conf = self.config.get('dedoppler', {})
+        """Apply the dedoppler transform to the gulp (unfiltered; see filter_dedoppler)."""
+        dd_conf = dict(self.config.get('dedoppler', {}))
         kernel = dd_conf.get('kernel', 'dedoppler')
+        dd_conf['boxcar_size'] = 1
+        dd_conf['apply_smearing_corr'] = False
 
         if kernel == 'ddsk':
             logger.info("GulpPipeline.dedoppler: Running DDSK dedoppler kernel")
-            self.dedopp, self.dedopp_sk = dedoppler(
-                self.data_array, **dd_conf,
-                mm=self.kernel_managers['dedoppler'],
-                mm_sc=self.kernel_managers['smear_corr'],
+            self.dedopp_raw, self.dedopp_sk = dedoppler(
+                self.data_array, **dd_conf, mm=self.kernel_managers['dedoppler'],
                 blank_mask=self._blank_mask,
             )
         else:
             logger.info("GulpPipeline.dedoppler: Running standard dedoppler kernel")
-            self.dedopp = dedoppler(
-                self.data_array, **dd_conf,
-                mm=self.kernel_managers['dedoppler'],
-                mm_sc=self.kernel_managers['smear_corr'],
+            self.dedopp_raw = dedoppler(
+                self.data_array, **dd_conf, mm=self.kernel_managers['dedoppler'],
                 blank_mask=self._blank_mask,
             )
             self.dedopp_sk = None
+        self.dedopp = self.dedopp_raw
+
+    def filter_dedoppler(self, boxcar_size: int = 1):
+        """Apply the signal-width boxcar and smearing correction to the dedoppler plane.
+
+        Both are one normalised filter applied to the dedoppler output (apply_matched_filter),
+        so each boxcar trial costs a filter pass rather than a full dedoppler, and S/N stays
+        calibrated when boxcar trials and the smearing correction are combined.
+        """
+        smear = bool(self.config.get('dedoppler', {}).get('apply_smearing_corr', False))
+        self.dedopp = apply_matched_filter(
+            self.dedopp_raw, boxcar_size=boxcar_size, smear=smear, mm_sc=self.kernel_managers['smear_corr'],
+        )
 
     def hitsearch(self):
         """Run search for hits above threshold in dedoppler space."""
@@ -258,8 +271,9 @@ class GulpPipeline(object):
                 logger.debug(
                     f"GulpPipeline.run: boxcar_size {boxcar_size}, ({boxcar_idx + 1} / {len(boxcar_trials)})"
                 )
-                self.config['dedoppler']['boxcar_size'] = boxcar_size
-                self.dedoppler()
+                if boxcar_idx == 0:
+                    self.dedoppler()
+                self.filter_dedoppler(boxcar_size)
                 self.hitsearch()
 
                 if self._peaks_last_iter is not None:
@@ -325,17 +339,259 @@ def create_kernel_managers() -> dict:
     }
 
 
+class Gulp(NamedTuple):
+    """One frequency gulp: channels [start, stop) are searched, and hits whose drift-path
+    midpoint lies in [own_lo, own_hi) are kept (absolute channel indexes)."""
+    start: int
+    stop: int
+    own_lo: float
+    own_hi: float
+
+
+def auto_overlap(data_array: DataArray, config: dict) -> int:
+    """Gulp overlap (channels) so every signal within the drift range lies wholly in one gulp.
+
+    Hits are owned by the gulp holding the midpoint of their drift path, which must sit at
+    least half a drift span (plus the widest filter and some margin) from the gulp edge, so
+    the overlap is twice that: 2 * (ndrift / 2 + max_boxcar + n_smear + 16), rounded up to a
+    multiple of 64.
+    """
+    dd_conf = config.get('dedoppler', {})
+    max_dd = abs(float(dd_conf.get('max_dd', 0.0) or 0.0))
+    min_dd = dd_conf.get('min_dd', None)
+    dd_abs = max(max_dd, abs(float(min_dd)) if min_dd is not None else 0.0)
+    ndrift = calc_ndrift(data_array, dd_abs)
+    df = abs(float(data_array.frequency.step.to('Hz').value))
+    dt = float(data_array.time.step.to('s').value)
+    n_smear = int(np.ceil(dd_abs * dt / df)) if dd_conf.get('apply_smearing_corr', False) else 0
+    half = int(np.ceil(ndrift / 2)) + max_boxcar(config) + n_smear + 16
+    return int(-(-2 * half // 64) * 64)
+
+
+def plan_gulps(n_chan: int, gulp_size: int, n_overlap: int = 0, nfpc: int = None) -> list:
+    """Split n_chan channels into gulps of gulp_size channels.
+
+    Gulps never straddle a coarse-channel edge (bandpass removal needs the coarse-channel
+    shape), so when nfpc is known each coarse channel is planned on its own; a gulp_size of
+    nfpc or more is rounded down to whole coarse channels and needs no overlap. Inside a
+    coarse channel, consecutive gulps overlap by at least n_overlap channels and every gulp
+    is full size (the last one is shifted back), so kernels are never re-initialised. The
+    ownership boundary between two gulps is the middle of their overlap; the first and last
+    gulps of each coarse channel own everything beyond their outer edges.
+    """
+    gulp_size = int(gulp_size)
+    if nfpc is None or nfpc <= 0 or nfpc > n_chan:
+        nfpc = n_chan
+    if gulp_size >= nfpc:
+        n_cc = max(gulp_size // nfpc, 1)
+        size = n_cc * nfpc
+        gulps = []
+        for start in range(0, n_chan, size):
+            stop = min(start + size, n_chan)
+            gulps.append(Gulp(start, stop, -np.inf, np.inf))
+        return gulps
+
+    n_overlap = int(max(n_overlap, 0))
+    if n_overlap >= gulp_size:
+        raise ValueError(f"plan_gulps: n_overlap ({n_overlap}) must be smaller than gulp_size ({gulp_size})")
+    stride = gulp_size - n_overlap
+    gulps = []
+    for c0 in range(0, n_chan, nfpc):
+        c1 = min(c0 + nfpc, n_chan)
+        width = c1 - c0
+        if width <= gulp_size:
+            gulps.append(Gulp(c0, c1, -np.inf, np.inf))
+            continue
+        starts = sorted(set(list(range(c0, c1 - gulp_size, stride)) + [c1 - gulp_size]))
+        for ii, st in enumerate(starts):
+            own_lo = -np.inf if ii == 0 else (st + starts[ii - 1] + gulp_size) / 2.0
+            own_hi = np.inf if ii == len(starts) - 1 else (starts[ii + 1] + st + gulp_size) / 2.0
+            gulps.append(Gulp(st, st + gulp_size, own_lo, own_hi))
+    return gulps
+
+
+def _owned(hits: pd.DataFrame, gulp: Gulp, n_time: int, tsamp: float, foff_hz: float) -> np.ndarray:
+    """Boolean mask of hits whose drift-path midpoint lies in the gulp's ownership range."""
+    if len(hits) == 0 or (np.isinf(gulp.own_lo) and np.isinf(gulp.own_hi)):
+        return np.ones(len(hits), dtype=bool)
+    shift = drift_to_shift(hits['drift_rate'].to_numpy(), n_time, tsamp, foff_hz)
+    mid = hits['channel_idx'].to_numpy(dtype='float64') + shift / 2.0
+    return (mid >= gulp.own_lo) & (mid < gulp.own_hi)
+
+
+def _annotate_gulp_hits(hits: pd.DataFrame, d_arr: DataArray, gulp_idx: int, gulp_size: int) -> pd.DataFrame:
+    """Add per-gulp normalisation columns used to re-normalise cutouts (HitBrowser)."""
+    hits['gulp_idx'] = gulp_idx
+    hits['gulp_size'] = gulp_size
+    hits['hits_in_gulp'] = len(hits)
+    if 'preprocess' not in d_arr.attrs:
+        return hits
+    pp_attrs = d_arr.attrs['preprocess']
+    hits['bandpass'] = pp_attrs.get('bandpass', 'poly')
+    ff_beams = pp_attrs.get('flagged_fraction_per_beam')
+    for beam_idx in range(d_arr.shape[1]):
+        hits[f'b{beam_idx}_gulp_mean'] = cp.asnumpy(pp_attrs['mean'][beam_idx])
+        hits[f'b{beam_idx}_gulp_std'] = cp.asnumpy(pp_attrs['std'][beam_idx])
+        hits[f'b{beam_idx}_gulp_flag_frac'] = (
+            ff_beams[beam_idx] if ff_beams is not None else pp_attrs.get('flagged_fraction', 0.0)
+        )
+    if pp_attrs.get('n_poly', 0) >= 1:
+        n_poly = pp_attrs['n_poly']
+        hits['n_poly'] = n_poly
+        for beam_idx in range(d_arr.shape[1]):
+            for pp in range(int(n_poly + 1)):
+                hits[f'b{beam_idx}_gulp_poly_c{pp}'] = cp.asnumpy(pp_attrs['poly_coeffs'][beam_idx, pp])
+    if pp_attrs.get('bandpass') == 'moving_average' and pp_attrs.get('bandpass_window'):
+        hits['bandpass_window'] = int(pp_attrs['bandpass_window'])
+        for beam_idx in range(d_arr.shape[1]):
+            hits[f'b{beam_idx}_bp_centre'] = float(pp_attrs['bp_centre'][beam_idx])
+            hits[f'b{beam_idx}_bp_spread'] = float(pp_attrs['bp_spread'][beam_idx])
+    return hits
+
+
+def _read_gulp(ds: DataArray, gulp: Gulp) -> DataArray:
+    """Read one gulp into host memory as contiguous float32 (runs in the prefetch thread)."""
+    d_arr = ds.sel({'frequency': slice(gulp.start, gulp.stop)}, space='cpu')
+    d_arr.data = np.ascontiguousarray(d_arr.data, dtype=np.float32)
+    return d_arr
+
+
+def search_gulps(ds: DataArray, gulps: list, config: dict, gpu_id: int = 0, prefetch: bool = True,
+                 gulp_offset: int = 0, n_gulps_total: int = None) -> list:
+    """Run GulpPipeline over a list of gulps on one GPU, returning a list of hit DataFrames.
+
+    With prefetch=True (and file- or host-memory-backed data), the next gulp is read from
+    disk in a background thread while the GPU searches the current one.
+    """
+    require_cupy("search_gulps")
+    attach_gpu_device(gpu_id)
+    kernel_managers = create_kernel_managers()
+    n_time = ds.shape[0]
+    tsamp = float(ds.time.step.to('s').value)
+    foff_hz = float(ds.frequency.step.to('Hz').value)
+    n_gulps_total = n_gulps_total or len(gulps)
+
+    on_gpu = isinstance(ds.data, cp.ndarray)
+    pool = ThreadPoolExecutor(max_workers=1) if (prefetch and not on_gpu and len(gulps) > 1) else None
+
+    def _load(g):
+        if on_gpu:
+            return ds.sel({'frequency': slice(g.start, g.stop)}, space='gpu')
+        return _read_gulp(ds, g)
+
+    out = []
+    try:
+        pending = pool.submit(_load, gulps[0]) if pool else None
+        for ii, gulp in enumerate(gulps):
+            gulp_idx = gulp_offset + ii + 1
+            proglog.info(f"Progress {gulp_idx}/{n_gulps_total}")
+            d_arr = pending.result() if pool else _load(gulp)
+            if pool and ii + 1 < len(gulps):
+                pending = pool.submit(_load, gulps[ii + 1])
+            d_arr.data = cp.asarray(d_arr.data)
+
+            pipeline = GulpPipeline(d_arr, config, gpu_id=gpu_id, kernel_managers=kernel_managers)
+            hits = pipeline.run()
+            if len(hits) == 0:
+                continue
+            keep = _owned(hits, gulp, n_time, tsamp, foff_hz)
+            if not keep.all():
+                logger.debug(f"search_gulps: gulp {gulp_idx} drops {int((~keep).sum())} hits owned by a neighbour")
+                hits = hits[keep].reset_index(drop=True)
+            if len(hits) > 0:
+                out.append(_annotate_gulp_hits(hits, d_arr, gulp_idx, gulp.stop - gulp.start))
+    finally:
+        if pool:
+            pool.shutdown(wait=True)
+    return out
+
+
+def _gulp_worker(filename: str, config: dict, gulps: list, gpu_id: int, prefetch: bool,
+                 gulp_offset: int, n_gulps_total: int, log_level: int) -> pd.DataFrame:
+    """Process-pool worker: search a share of the gulps of one file on one GPU."""
+    proglog.level = log_level
+    ds = load_data(filename)
+    try:
+        out = search_gulps(ds, gulps, config, gpu_id=gpu_id, prefetch=prefetch,
+                           gulp_offset=gulp_offset, n_gulps_total=n_gulps_total)
+    finally:
+        ds.close()
+    return pd.concat(out, ignore_index=True) if out else create_empty_hits_table()
+
+
+def as_gpu_list(gpu_id) -> list:
+    """Normalise a GPU spec (int, list, or '0,1' string) to a list of ints."""
+    if gpu_id is None:
+        return [0]
+    if isinstance(gpu_id, (list, tuple)):
+        return [int(g) for g in gpu_id]
+    if isinstance(gpu_id, str):
+        return [int(g) for g in gpu_id.split(',') if g.strip() != '']
+    return [int(gpu_id)]
+
+
+def write_hit_output(dframe: pd.DataFrame, filename_out: str, ds: DataArray, config: dict,
+                     filetype_out: str = None, obs_id: str = None, input_filename: str = None,
+                     overwrite_obs: bool = True) -> str:
+    """Write a hit table as csv, dat, hits (capnp) or a hit database.
+
+    Hit databases are opened in append mode: the hits are stored under obs_id (default:
+    the input file's basename) and other observations in the file are kept. An existing
+    entry for the same obs_id is replaced (with a warning) when overwrite_obs is True,
+    and raises FileExistsError otherwise.
+
+    Returns:
+        str: the output type written.
+    """
+    out_conf = config.get('output', {}) or {}
+    if filetype_out is None:
+        lower = os.fspath(filename_out).lower()
+        ext = os.path.splitext(lower)[1].lstrip('.')
+        if lower.endswith('.stamps.h5') or ext == 'stamps':
+            filetype_out = 'stamps'
+        else:
+            filetype_out = ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
+    ftype = filetype_out.lower()
+    if ftype == 'csv':
+        dframe.to_csv(filename_out, index=False)
+    elif ftype in ('h5', 'db', 'hitdb', 'hdf5'):
+        name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
+        obs_id = obs_id or os.path.basename(str(name))
+        with HitDatabase(filename_out, mode='a') as db:
+            if obs_id in db.list_obs():
+                if not overwrite_obs:
+                    raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
+                logger.warning(f"write_hit_output: replacing observation '{obs_id}' in {filename_out}")
+            db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
+    elif ftype == 'dat':
+        write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
+                  barycentric=out_conf.get('barycentric', True), telescope=out_conf.get('telescope'))
+    elif ftype == 'stamps':
+        from .io.stamps import write_stamps
+        stamp_conf = out_conf.get('stamps', {}) or {}
+        write_stamps(dframe, ds, filename_out, padding=stamp_conf.get('padding', 40),
+                     normalized=stamp_conf.get('normalized', False))
+    elif ftype == 'hits':
+        write_hits_capnp(dframe, filename_out, ds)
+    else:
+        raise ValueError(f"Unknown filetype_out '{filetype_out}'")
+    return ftype
+
+
 @timeme
 def find_et(filename: str,
             pipeline_config: dict | str = None,
             filename_out: str = None,
             filetype_out: str = None,
             gulp_size: int | str = 'auto',
-            n_overlap: int = 0,
+            n_overlap='auto',
             sort_hits: bool = True,
             log_config: bool = False,
             log_output: bool = False,
-            gpu_id: int = 0,
+            gpu_id=0,
+            prefetch: bool = True,
+            obs_id: str = None,
+            overwrite_obs: bool = True,
             max_dd: float = None,
             threshold: float = None,
             plan: str = None,
@@ -346,22 +602,29 @@ def find_et(filename: str,
     """Find ET across all frequency gulps in an input observation.
 
     Args:
-        filename (str or DataArray): Input HDF5/filterbank file, DataArray, or setigen Frame.
-        pipeline_config (dict, str, or None): Config dictionary, YAML file path, preset name
-            (``'standard'``, ``'cadence'``, ``'gbt'``, ``'wideband'``), or ``None`` for
-            ``default_config('standard')``.
-        filename_out (str, optional): Output path (``.csv``, ``.dat``, ``.hits``, or ``.hitdb``).
-        filetype_out (str, optional): Override output format.
-        gulp_size (int or 'auto'): Fine channels per gulp. ``'auto'`` picks
-            ``min(nfpc // 4, 2**18)`` when coarse-channel info is known, else ``2**18``.
-        n_overlap (int): Channel overlap between consecutive gulps.
-        sort_hits (bool): Sort returned hits by descending S/N.
-        log_config (bool): Save resolved YAML config alongside ``filename_out``.
-        log_output (bool or str): Log output to file alongside ``filename_out`` or path.
-        gpu_id (int): CUDA device ID.
-        max_dd, threshold, plan, n_boxcar, screening: Optional convenience overrides
-            applied on top of ``pipeline_config``.
-        verbose (bool): Emit per-gulp progress logs (set ``False`` for quiet runs).
+        filename (str, DataArray or setigen.Frame): input data.
+        pipeline_config (dict, str or None): search options: a dict, a YAML file path, or a
+            preset name ('standard', 'cadence', 'gbt', 'wideband'). Missing keys take the
+            defaults in hyperseti.config.DEFAULT_CONFIG (the 'standard' preset).
+        filename_out (str): optional output file (.csv, .dat, .hits, .stamps.h5, else a hit database).
+        filetype_out (str): override the output type ('csv', 'dat', 'hits', 'stamps', 'hitdb').
+        gulp_size (int or 'auto'): channels per gulp. 'auto' picks min(nfpc // 4, 2**18) when the
+            coarse-channel width is known, else 2**18. Gulps never straddle a coarse channel.
+        n_overlap (int or 'auto'): channels of overlap between gulps inside a coarse channel.
+            'auto' (default, or pipeline.n_overlap in the config) is enough for any signal
+            within the drift range to lie wholly inside one gulp; hits are kept only by the
+            gulp holding the midpoint of their drift path.
+        sort_hits (bool): sort hits by descending S/N.
+        log_config (bool): save the resolved config next to filename_out (.yaml).
+        log_output (bool or str): log to a file (path, or next to filename_out).
+        gpu_id (int, list of int, or 'a,b'): GPU(s). With several GPUs, gulps are split
+            between one worker process per GPU (input must be a file path).
+        prefetch (bool): read the next gulp in a background thread while searching.
+        obs_id (str): observation name when writing a hit database (default: file basename).
+        overwrite_obs (bool): replace an existing obs_id in a hit database.
+        max_dd, threshold, plan, n_boxcar, screening: optional overrides applied on top of
+            pipeline_config.
+        verbose (bool): emit per-gulp progress logs (False for quiet runs).
 
     Returns:
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
@@ -396,96 +659,76 @@ def find_et(filename: str,
         logger_setup.push_application()
 
     try:
+        config = merge_config(pipeline_config)
+        if n_overlap is None or n_overlap == 'auto':
+            n_overlap = config['pipeline'].get('n_overlap', 'auto')
+
+        proglog.info(f"find_et: hyperseti version {HYPERSETI_VERSION}")
+        logger.info(config)
+
+        ds = load_data(filename)
+        n_chan = ds.data.shape[2]
+        nfpc = get_nfpc(ds)
+        if gulp_size == 'auto' or gulp_size is None:
+            gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
+            logger.info(f"find_et: auto-selected gulp_size={gulp_size}")
+        gulp_size = int(gulp_size)
+        if gulp_size > n_chan:
+            logger.info(f'find_et: gulp_size ({gulp_size}) > channels in file ({n_chan}); using {n_chan}')
+            gulp_size = n_chan
+
+        if n_overlap is None or n_overlap == 'auto':
+            n_overlap = auto_overlap(ds, config) if gulp_size < n_chan else 0
+        n_overlap = int(n_overlap)
+        config['pipeline']['n_overlap'] = n_overlap
+
+        # plan_gulps aligns gulps to coarse channels; this only warns if gulp_size doesn't divide nfpc
+        check_gulp_size(nfpc, gulp_size, n_chan)
+        if gulp_size < n_chan and n_overlap >= gulp_size // 2:
+            raise ValueError(
+                f"find_et: gulp overlap ({n_overlap} channels) is too large for gulp_size {gulp_size}; "
+                f"use a larger gulp_size or a smaller max_dd"
+            )
+        gulps = plan_gulps(n_chan, gulp_size, n_overlap, nfpc=nfpc)
+        proglog.info(f"find_et: {len(gulps)} gulps of {gulp_size} channels, overlap {n_overlap}")
+
         if log_config:
             import yaml
             if filename_out is None:
                 raise ValueError("find_et: log_config=True requires filename_out")
             config_out = os.path.splitext(filename_out)[0] + '.yaml'
             with open(config_out, 'w') as yaml_out:
-                yaml.safe_dump(pipeline_config, yaml_out)
+                yaml.safe_dump(config, yaml_out)
 
-        msg = f"find_et: hyperseti version {HYPERSETI_VERSION}"
-        proglog.info(msg)
-        logger.info(pipeline_config)
+        gpus = as_gpu_list(gpu_id)
+        is_path = isinstance(filename, (str, os.PathLike))
+        if len(gpus) > 1 and not is_path:
+            logger.warning("find_et: several GPUs need a file path as input; using the first GPU only")
+            gpus = gpus[:1]
+        gpus = gpus[:max(len(gulps), 1)]
 
-        ds = load_data(filename)
-        nfpc = get_nfpc(ds)
-        if gulp_size == 'auto' or gulp_size is None:
-            gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
-            logger.info(f"find_et: auto-selected gulp_size={gulp_size}")
+        if len(gpus) == 1:
+            out = search_gulps(ds, gulps, config, gpu_id=gpus[0], prefetch=prefetch)
         else:
-            gulp_size = int(gulp_size)
+            import multiprocessing
+            shares = np.array_split(np.arange(len(gulps)), len(gpus))
+            ctx = multiprocessing.get_context('spawn')
+            with ProcessPoolExecutor(max_workers=len(gpus), mp_context=ctx) as pool:
+                futures = [
+                    pool.submit(_gulp_worker, os.fspath(filename), config,
+                                [gulps[i] for i in share], gpu, prefetch,
+                                int(share[0]) if len(share) else 0, len(gulps), proglog.level)
+                    for gpu, share in zip(gpus, shares)
+                ]
+                out = [f.result() for f in futures]
+            out = [o for o in out if len(o) > 0]
 
-        if gulp_size > ds.data.shape[2]:
-            logger.warning(
-                f'find_et: gulp_size ({gulp_size}) > Num fine frequency channels ({ds.data.shape[2]}). '
-                f'Setting gulp_size = {ds.data.shape[2]}'
-            )
-            gulp_size = ds.data.shape[2]
-
-        out = []
-        check_gulp_size(nfpc, gulp_size, ds.data.shape[2], n_overlap=n_overlap)
-
-        attach_gpu_device(gpu_id)
-        kernel_managers = create_kernel_managers()
-        counter = 0
-        if gulp_size >= ds.data.shape[-1]:
-            n_gulps = 1
-        else:
-            stride = gulp_size - n_overlap
-            if stride <= 0:
-                raise ValueError(f"find_et: n_overlap ({n_overlap}) must be < gulp_size ({gulp_size})")
-            n_gulps = 1 + int(np.ceil((ds.data.shape[-1] - gulp_size) / stride))
-
-        for d_arr in ds.iterate_through_data(
-            dims={'frequency': gulp_size},
-            overlap={'frequency': n_overlap},
-            space='gpu',
-        ):
-            counter += 1
-            proglog.info(f"Progress {counter}/{n_gulps}")
-            pipeline = GulpPipeline(d_arr, pipeline_config, gpu_id=gpu_id, kernel_managers=kernel_managers)
-            hits = pipeline.run()
-
-            if len(hits) > 0:
-                hits['gulp_idx'] = counter
-                hits['gulp_size'] = gulp_size
-                hits['hits_in_gulp'] = len(hits)
-
-                if 'preprocess' in d_arr.attrs:
-                    pp_attrs = d_arr.attrs['preprocess']
-                    hits['bandpass'] = pp_attrs.get('bandpass', 'poly')
-                    ff_beams = pp_attrs.get('flagged_fraction_per_beam')
-                    for beam_idx in range(d_arr.shape[1]):
-                        hits[f'b{beam_idx}_gulp_mean'] = cp.asnumpy(pp_attrs['mean'][beam_idx])
-                        hits[f'b{beam_idx}_gulp_std'] = cp.asnumpy(pp_attrs['std'][beam_idx])
-                        hits[f'b{beam_idx}_gulp_flag_frac'] = (
-                            ff_beams[beam_idx] if ff_beams is not None else pp_attrs.get('flagged_fraction', 0.0)
-                        )
-
-                    if pp_attrs.get('n_poly', 0) >= 1:
-                        n_poly = pp_attrs['n_poly']
-                        hits['n_poly'] = n_poly
-                        for beam_idx in range(d_arr.shape[1]):
-                            for pp in range(int(n_poly + 1)):
-                                hits[f'b{beam_idx}_gulp_poly_c{pp}'] = cp.asnumpy(
-                                    pp_attrs['poly_coeffs'][beam_idx, pp]
-                                )
-
-                out.append(hits)
-
-        if len(out) == 0:
-            dframe = create_empty_hits_table()
-        else:
-            dframe = pd.concat(out, ignore_index=True)
-            if n_overlap > 0 and len(dframe) > 1:
-                _, delta_dd = calc_delta_dd(ds)
-                dframe = merge_hits(dframe, use_physical_drift=True, delta_dd=delta_dd)
+        dframe = pd.concat(out, ignore_index=True) if out else create_empty_hits_table()
 
         if sort_hits:
             dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
 
-        screen_conf = pipeline_config.get('screening', None)
+        screen_conf = config.get('screening', None)
         if screen_conf:
             tel = screen_conf.get('telescope', ds.attrs.get('telescope_id', None))
             dframe = screen_hits(
@@ -494,26 +737,9 @@ def find_et(filename: str,
             ).reset_index(drop=True)
 
         if filename_out is not None:
-            if filetype_out is None:
-                ext = os.path.splitext(filename_out)[1].lower().lstrip('.')
-                filetype_out = ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
-            if filetype_out.lower() == 'csv':
-                dframe.to_csv(filename_out, index=False)
-            elif filetype_out.lower() in ('h5', 'db', 'hitdb', 'hdf5'):
-                with HitDatabase(filename_out, mode='w') as db:
-                    db.add_obs(
-                        os.path.basename(filename), dframe,
-                        input_filename=filename, config=pipeline_config,
-                    )
-            elif filetype_out.lower() == 'dat':
-                write_dat(
-                    dframe, filename_out, ds,
-                    max_drift_rate=pipeline_config.get('dedoppler', {}).get('max_dd', None),
-                )
-            elif filetype_out.lower() == 'hits':
-                write_hits_capnp(dframe, filename_out, ds)
-            else:
-                raise ValueError(f"Unknown filetype_out '{filetype_out}'")
+            write_hit_output(dframe, filename_out, ds, config, filetype_out=filetype_out, obs_id=obs_id,
+                             input_filename=os.fspath(filename) if is_path else None,
+                             overwrite_obs=overwrite_obs)
 
         if log_config:
             print(f"find_et: Pipeline runtime config logged to {config_out}")
@@ -521,7 +747,7 @@ def find_et(filename: str,
         if log_output:
             print(f"find_et: Output logged to {logfile_out}")
 
-        return HitBrowser(ds, dframe, config=pipeline_config)
+        return HitBrowser(ds, dframe, config=config)
     finally:
         proglog.level = prev_prog_level
         if logger_setup is not None:
