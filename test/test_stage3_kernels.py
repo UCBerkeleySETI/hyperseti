@@ -212,7 +212,12 @@ def test_dedoppler_tiling_sk_zero_and_edge_nvalid():
     shifts = np.arange(-8, 9, dtype="int32")
     _, sk1 = mm.execute(da_1, cp.asarray(shifts))
     sk1_np = cp.asnumpy(sk1)
-    assert np.allclose(sk1_np[16, 0, -5:], 0.0, atol=1e-5)
+    # Shift +8 over T=16 offsets by round(t/2) channels (half away from zero), so the
+    # paths from channels F-5..F-2 leave the band part-way but keep >= 3 valid samples.
+    assert np.allclose(sk1_np[16, 0, -5:-1], 0.0, atol=1e-5)
+    # From channel F-1 the path is off the band from t=1 (round(0.5) = 1): only the
+    # t=0 sample is valid (n_valid = 1), so SK is undefined and must be NaN, not 0 or Inf.
+    assert np.isnan(sk1_np[16, 0, -1])
 
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
@@ -229,7 +234,8 @@ def test_blank_hits_gpu_empty_and_edge_padding():
     blank_hits_gpu(da, empty)
     assert np.all(cp.asnumpy(da.data) == 1.0)
 
-    # Center drifts to chan = -1 at t=7, but padding (+3) must still blank [0, 2]
+    # Center drifts to chan = -round(2 * 7 / 8) = -2 at t=7 (off the band), but the
+    # upper padding (+3) must still blank [0, 1] without wrapping to the far edge
     bm = BlankHitsMan()
     bm.init(T, B, F, 1)
     bm.execute(
@@ -240,5 +246,5 @@ def test_blank_hits_gpu_empty_and_edge_padding():
         cp.asarray([3], dtype=cp.int32),
     )
     arr = cp.asnumpy(da.data)[:, 0]
-    assert np.all(arr[7, :3] == 0.0)
-    assert np.all(arr[7, 4:] == 1.0)
+    assert np.all(arr[7, :2] == 0.0)
+    assert np.all(arr[7, 2:] == 1.0)
