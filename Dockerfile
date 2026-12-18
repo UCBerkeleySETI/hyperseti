@@ -1,19 +1,22 @@
-FROM cupy/cupy:v9.0.0
+# hyperseti with CuPy for CUDA 12. Run with: docker run --gpus all -v $PWD:/data <image> findET obs.h5
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
 
-ARG DEBIAN_FRONTEND=noninteractive
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-RUN apt-get update
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
 
-COPY . /turboseti
-WORKDIR /turboseti
+WORKDIR /opt/hyperseti
 
-# Install system requirements.
-RUN cat requirements_sys.txt | xargs -n 1 apt install --no-install-recommends -y
+# Dependencies first, so code changes don't invalidate this layer
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-default-groups --no-install-project --extra cuda12 --extra capnp --python 3.12
 
-# Install Python requirements.
-RUN python3 -m pip install -U pip
-RUN python3 -m pip install $(grep -ivE "cupy-cuda110|cupy" requirements.txt)
-RUN python3 -m pip install -r requirements_test.txt
-RUN python3 setup.py install
+COPY hyperseti ./hyperseti
+RUN uv sync --locked --no-default-groups --no-editable --extra cuda12 --extra capnp --python 3.12
 
-WORKDIR /home
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /data
+CMD ["findET", "--help"]

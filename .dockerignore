@@ -1,0 +1,13 @@
+.git
+.github
+.pixi
+.venv
+**/__pycache__
+docs
+notebook
+examples
+test
+conda-recipe
+.coverage
+coverage.xml
+htmlcov

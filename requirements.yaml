@@ -1,8 +1,11 @@
+# Conda package requirements, read by conda-recipe/meta.yaml. For development environments
+# use pixi (pyproject.toml [tool.pixi]) or uv (pyproject.toml [dependency-groups]).
 name: hyperseti
 channels:
   - conda-forge
   - nvidia
 dependencies:
+  - python >=3.11
   - cupy
   - h5py
   - numpy
@@ -14,15 +17,18 @@ dependencies:
   - pyyaml
   - hdf5plugin
   - logbook
+  # setigen (from_setigen, injection tools) is not on conda-forge: pip install setigen
 test:
   - pytest
   - coverage
   - pytest-cov
   - pytest-order
 build:
-  - python
-  - poetry
+  - python >=3.11
+  - pip
+  - hatchling
 docs:
-  - sphinx     
+  - sphinx
   - sphinx-rtd-theme
-  - myst-parser
+  - myst-nb
+  - sphinx-copybutton

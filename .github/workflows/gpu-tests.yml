@@ -1,0 +1,38 @@
+name: GPU tests
+
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md', '**.rst', '**.ipynb', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gpu:
+    # Self-hosted runner with an NVIDIA GPU and a CUDA 12 (or newer) driver.
+    # The pixi 'gpu' environment brings CuPy and the CUDA libraries from conda-forge.
+    name: Full test suite (GPU)
+    runs-on: nvidia-gpu
+    steps:
+      - uses: actions/checkout@v5
+      - uses: prefix-dev/setup-pixi@v0.8.8
+        with:
+          environments: gpu
+          locked: true
+      - name: Check the GPU is visible to CuPy
+        run: pixi run -e gpu python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount(), 'GPU(s)')"
+      - name: Run tests
+        run: pixi run -e gpu test --cov-report=xml
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: gpu
+          fail_ci_if_error: false

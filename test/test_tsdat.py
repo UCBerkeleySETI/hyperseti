@@ -70,7 +70,6 @@ def test_tsdat():
 
 
 def test_tsdat_errors():
-    import mock
     with pytest.raises(SystemExit):
         parms = ["-M", str(MAX_DRIFT_RATE), "-l", "16", "-o", PATH_TEST_DIR, 'missing_file.csv', v_sym]
         gendat(parms)

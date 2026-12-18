@@ -54,6 +54,23 @@ conda activate hyper
 pip install --no-deps git+https://github.com/UCBerkeleySETI/hyperseti   # or pip install ...
 ```
 
+#### From a clone, for development
+
+hyperseti uses [uv](https://docs.astral.sh/uv/) or [pixi](https://pixi.sh) for development
+environments; both read `pyproject.toml` and its lock file (`uv.lock`, `pixi.lock`).
+
+```bash
+git clone https://github.com/UCBerkeleySETI/hyperseti && cd hyperseti
+
+# uv: PyPI packages in .venv (add --extra cuda12 for the GPU search)
+uv sync --extra cuda12
+uv run --extra cuda12 pytest
+
+# or pixi: conda-forge packages, with CuPy and the CUDA libraries in the 'gpu' environment
+pixi run -e gpu test
+pixi run -e docs docs
+```
+
 ### Examples
 
 #### 1. GPU pipeline search
