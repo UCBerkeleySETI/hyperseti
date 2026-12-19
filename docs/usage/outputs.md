@@ -1,7 +1,7 @@
 # Output formats
 
 `find_et` always returns the hits in memory, as the `hit_table` of a [`HitBrowser`](hit_browser.md). To
-also write them to disk, give an output file name; its extension chooses one of four formats:
+also write them to disk, give an output file name; its extension chooses one of five formats:
 
 | Extension | Format | Use it for |
 |---|---|---|
@@ -9,12 +9,13 @@ also write them to disk, give an output file name; its extension chooses one of 
 | `.hitdb`, `.h5` (or any other) | [Hit database](hit_db.md) | Keeping hits with their pipeline config and a link to the input file. |
 | `.dat` | turboSETI `.dat` | turboSETI and other tools that read its format. |
 | `.hits` | seticore Cap'n Proto | seticore, seticore2 and bliss tools. |
+| `.stamps.h5` | Hyperseti stamps | Per-hit filterbank cutouts and hit table in one HDF5 file. |
 
 ```python
 hit_browser = find_et(voyager_h5, config, gulp_size=2**18, filename_out='voyager.dat')
 ```
 
-To override the extension, pass `filetype_out` as `'csv'`, `'hitdb'`, `'dat'` or `'hits'`. Two further options
+To override the extension, pass `filetype_out` as `'csv'`, `'hitdb'`, `'dat'`, `'hits'`, or `'stamps'`. Two further options
 write files next to the output: `log_output=True` writes the log to `<output>.log`, and `log_config=True`
 writes the pipeline config to `<output>.yaml`, which you can load again with
 [`load_config`](config.md#yaml-config).
@@ -141,7 +142,7 @@ Each cutout covers the channels the signal occupies, as for `freq_start` and `fr
 plus `padding` channels on either side, for every beam (or only the hit's beam, with `all_beams=False`).
 Cutouts are clipped at the band edges, and the file records how many channels were lost on each side.
 With `normalized=True`, the cutouts are normalised with the per-gulp statistics that the pipeline stores in
-the hit table (`b{beam}_gulp_mean`, `_std` and `_poly_c*`), as `HitBrowser.extract_data` does. Where those
+the hit table (`b{beam}_gulp_mean`, `_std` and `_poly_c*`), as `HitBrowser.extract_hit` does. Where those
 columns are missing, hyperseti uses the median and MAD of the cutout itself. `read_stamps` returns a list of
 `(DataArray, hit)` pairs, with the time, beam and frequency axes restored.
 

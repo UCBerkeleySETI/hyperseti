@@ -1,10 +1,13 @@
 """HDF5 hit database: hit tables from many observations in one file."""
+from __future__ import annotations
+
 import getpass
 import html
 import os
 import socket
 import sys
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 import h5py
 import hdf5plugin
@@ -13,11 +16,13 @@ import pandas as pd
 import yaml
 
 from ..data_array import DataArray
-from ..hit_browser import HitBrowser
 from ..log import get_logger
 from ..version import HYPERSETI_VERSION
-from . import load_data
 from .hit_db_schema import get_col_schema, get_schema
+from .load_data import load_data
+
+if TYPE_CHECKING:
+    from ..hit_browser import HitBrowser
 
 logger = get_logger('hyperseti.io.hit_db')
 
@@ -201,11 +206,12 @@ class HitDatabase(object):
 
             col_data = hit_table[key]
             target_dtype = col_md['dtype']
-            is_str_col = False
-            if target_dtype is None and (pd.api.types.is_string_dtype(col_data) or col_data.dtype == object):
-                is_str_col = True
+            is_str_col = target_dtype in ('str', 'string', 'utf-8') or (
+                target_dtype is None and (pd.api.types.is_string_dtype(col_data) or col_data.dtype == object)
+            )
+            if is_str_col:
                 target_dtype = h5py.string_dtype(encoding='utf-8')
-                col_data = col_data.fillna('').astype(str).to_numpy()
+                col_data = col_data.fillna('').astype(str).to_numpy(dtype=object)
 
             dset_kwargs = {'dtype': target_dtype}
             if compression and n_rows > 0 and not is_str_col:
@@ -328,6 +334,10 @@ class HitDatabase(object):
             pd.DataFrame: columns obs_id, n_hits, max_snr, min_freq_mhz and max_freq_mhz
             (range of f_start), input_filename and created_at.
         """
+        cols = [
+            'obs_id', 'n_hits', 'max_snr', 'min_freq_mhz',
+            'max_freq_mhz', 'input_filename', 'created_at',
+        ]
         rows = []
         for obs_id in self.list_obs():
             grp = self.h5[obs_id]
@@ -335,12 +345,16 @@ class HitDatabase(object):
                 len(next(iter(grp.values()))) if len(grp) > 0 else 0
             )
             if n_hits > 0 and 'snr' in grp:
-                max_snr = float(np.max(grp['snr'][:]))
+                snr_vals = grp['snr'][:]
+                max_snr = float(np.nanmax(snr_vals)) if np.any(np.isfinite(snr_vals)) else np.nan
             else:
                 max_snr = np.nan
             if n_hits > 0 and 'f_start' in grp:
                 freqs = grp['f_start'][:]
-                min_f, max_f = float(np.min(freqs)), float(np.max(freqs))
+                if np.any(np.isfinite(freqs)):
+                    min_f, max_f = float(np.nanmin(freqs)), float(np.nanmax(freqs))
+                else:
+                    min_f, max_f = np.nan, np.nan
             else:
                 min_f, max_f = np.nan, np.nan
             rows.append({
@@ -352,7 +366,7 @@ class HitDatabase(object):
                 'input_filename': grp.attrs.get('input_filename', ''),
                 'created_at': grp.attrs.get('created_at', ''),
             })
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows, columns=cols)
 
     def to_dataframe(self, obs_ids: list[str] | None = None) -> pd.DataFrame:
         """Concatenate hit tables across observations, adding an 'obs_id' column.
@@ -410,12 +424,14 @@ class HitDatabase(object):
         Raises:
             FileNotFoundError: if no data_array is given and the input file cannot be found.
         """
+        from ..hit_browser import HitBrowser
+
         md = self.get_obs_metadata(obs_id)
         hit_table = self.get_obs(obs_id)
         config = self.get_obs_config(obs_id)
 
         if isinstance(data_array, DataArray):
-            return HitBrowser(data_array, hit_table, config=config)
+            return HitBrowser(data_array, hit_table, config=config, _owns_data=False)
 
         # Look in data_dir first (files moved or copied), then the directory stored at
         # add_obs() time; the first candidate that exists wins.

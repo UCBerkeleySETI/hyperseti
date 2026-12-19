@@ -4,7 +4,7 @@ import bisect
 import numpy as np
 import cupy as cp
 
-from .kernel_manager import KernelManager
+from .kernel_manager import KernelManager, ceil_div
 
 # Threads per block for peak-finder kernels
 PEAK_BLOCK = 256
@@ -28,7 +28,7 @@ void maxKernel(const float* __restrict__ data, float* __restrict__ maxval,
      * maxidx:  Peak T index array (length F)
     */
     const int f = blockIdx.x * blockDim.x + threadIdx.x;
-    if (f >= F) return;
+    if (f >= F || T <= 0) return;
 
     const long long t_stride = (long long)B * F;
     const float* __restrict__ d = data + (long long)b * F + f;
@@ -100,6 +100,18 @@ def _as_3d(d_gpu: cp.ndarray) -> cp.ndarray:
     return d_gpu
 
 
+def _find_max_1d_3d(d3: cp.ndarray, maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray,
+                    beam_id: int = 0) -> None:
+    """Launch maxKernel on an already-validated 3D float32 C-contiguous array."""
+    N_time, N_beam, N_chan = d3.shape
+    if N_chan == 0:
+        return
+    F_grid = ceil_div(N_chan, PEAK_BLOCK)
+    max_kernel((F_grid,), (PEAK_BLOCK,),
+               (d3, maxval_gpu, maxidx_gpu, np.int32(N_chan), np.int32(N_time),
+                np.int32(N_beam), np.int32(beam_id)))
+
+
 def find_max_1D(d_gpu: cp.ndarray, maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray,
                 beam_id: int = 0) -> None:
     """Run maxKernel -- finds maximum along slow-varying (outer) axis.
@@ -115,12 +127,7 @@ def find_max_1D(d_gpu: cp.ndarray, maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarra
             each maximum. Written in place.
         beam_id (int): Beam index to search.
     """
-    d3 = _as_3d(d_gpu)
-    N_time, N_beam, N_chan = d3.shape
-    F_grid = (N_chan + PEAK_BLOCK - 1) // PEAK_BLOCK
-    max_kernel((F_grid,), (PEAK_BLOCK,),
-               (d3, maxval_gpu, maxidx_gpu, np.int32(N_chan), np.int32(N_time),
-                np.int32(N_beam), np.int32(beam_id)))
+    _find_max_1d_3d(_as_3d(d_gpu), maxval_gpu, maxidx_gpu, beam_id=beam_id)
 
 
 def find_max_reduce(maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray, maxval_k_gpu: cp.ndarray,
@@ -143,11 +150,37 @@ def find_max_reduce(maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray, maxval_k_gpu
         K (int): Block size in channels.
     """
     N_chan = maxval_gpu.shape[0]
-    N_out = (N_chan + K - 1) // K
-    grid = (N_out + PEAK_BLOCK - 1) // PEAK_BLOCK
+    if N_chan == 0:
+        return
+    N_out = ceil_div(N_chan, K)
+    grid = ceil_div(N_out, PEAK_BLOCK)
     max_reduce_kernel((grid,), (PEAK_BLOCK,),
                       (maxval_gpu, maxidx_gpu, maxval_k_gpu, maxidx_f_gpu, maxidx_t_gpu,
                        np.int32(N_chan), np.int32(K)))
+
+
+def _nms_keep_mask(vals: np.ndarray, f_arr: np.ndarray, min_spacing: float) -> np.ndarray:
+    """Exact greedy 1D NMS returning a boolean mask on CPU arrays."""
+    N = len(vals)
+    min_sp = float(min_spacing)
+    safe_vals = np.where(np.isnan(vals), -np.inf, vals)
+    order = np.lexsort((f_arr, -safe_vals))
+
+    keep_np = np.zeros(N, dtype=bool)
+    kept_f: list[int] = []
+    for idx in order:
+        if np.isnan(vals[idx]):
+            continue
+        f = int(f_arr[idx])
+        if min_sp > 0:
+            pos = bisect.bisect_left(kept_f, f)
+            if pos > 0 and (f - kept_f[pos - 1]) < min_sp:
+                continue
+            if pos < len(kept_f) and (kept_f[pos] - f) < min_sp:
+                continue
+        keep_np[idx] = True
+        bisect.insort(kept_f, f)
+    return keep_np
 
 
 def filter_adjacent_hits(maxval_k_gpu: cp.ndarray, maxidx_f_gpu: cp.ndarray,
@@ -180,26 +213,7 @@ def filter_adjacent_hits(maxval_k_gpu: cp.ndarray, maxidx_f_gpu: cp.ndarray,
 
     vals = cp.asnumpy(maxval_k_gpu)
     f_arr = cp.asnumpy(maxidx_f_gpu)
-    min_sp = float(min_spacing)
-
-    # Sort descending by value, ascending by frequency index for deterministic tie-breaking
-    safe_vals = np.where(np.isnan(vals), -np.inf, vals)
-    order = np.lexsort((f_arr, -safe_vals))
-
-    keep_np = np.zeros(N, dtype=bool)
-    kept_f = []
-    for idx in order:
-        if np.isnan(vals[idx]):
-            continue
-        f = int(f_arr[idx])
-        if min_sp > 0:
-            pos = bisect.bisect_left(kept_f, f)
-            if pos > 0 and (f - kept_f[pos - 1]) < min_sp:
-                continue
-            if pos < len(kept_f) and (kept_f[pos] - f) < min_sp:
-                continue
-        keep_np[idx] = True
-        bisect.insort(kept_f, f)
+    keep_np = _nms_keep_mask(vals, f_arr, min_spacing)
 
     if keep_mask is None or keep_mask.size < N:
         keep_buf = cp.asarray(keep_np, dtype=cp.bool_)
@@ -245,13 +259,13 @@ class PeakFinderMan(KernelManager):
             K (int): Search block size in channels (values below 1 are treated as 1).
         """
         K = max(int(K), 1)
-        if (N_chan, N_time, K) == (self.N_chan, self.N_time, self.K):
+        if self.workspace and (N_chan, N_time, K) == (self.N_chan, self.N_time, self.K):
             return
 
         self.K = K
         self.N_chan = N_chan
         self.N_time = N_time
-        N_out = (N_chan + K - 1) // K
+        N_out = ceil_div(N_chan, K) if N_chan > 0 else 0
 
         self.workspace.clear()
         self.workspace['maxval_gpu'] = cp.empty(N_chan, dtype='float32')
@@ -261,7 +275,7 @@ class PeakFinderMan(KernelManager):
         self.workspace['maxidx_t_gpu'] = cp.empty(N_out, dtype='int32')
         self.workspace['keep_mask_gpu'] = cp.empty(N_out, dtype=cp.bool_)
 
-        self._grid = (int((N_chan + PEAK_BLOCK - 1) // PEAK_BLOCK),)
+        self._grid = (int(ceil_div(N_chan, PEAK_BLOCK)) if N_chan > 0 else 0,)
         self._block = (PEAK_BLOCK,)
 
     def execute(self, d_gpu: cp.ndarray, beam_id: int = 0
@@ -282,6 +296,8 @@ class PeakFinderMan(KernelManager):
             RuntimeError: If the array shape does not match ``init()`` or ``beam_id``
                 is out of range.
         """
+        if not self.workspace or self.N_chan is None:
+            raise RuntimeError("PeakFinderMan.init() must be called before execute()")
         d3 = _as_3d(d_gpu)
         if (d3.shape[0], d3.shape[2]) != (self.N_time, self.N_chan):
             raise RuntimeError(
@@ -291,7 +307,7 @@ class PeakFinderMan(KernelManager):
             raise RuntimeError(f"beam_id={beam_id} out of range for array with {d3.shape[1]} beams")
 
         ws = self.workspace
-        find_max_1D(d3, ws['maxval_gpu'], ws['maxidx_gpu'], beam_id=beam_id)
+        _find_max_1d_3d(d3, ws['maxval_gpu'], ws['maxidx_gpu'], beam_id=beam_id)
         find_max_reduce(ws['maxval_gpu'], ws['maxidx_gpu'], ws['maxval_k_gpu'],
                         ws['maxidx_f_gpu'], ws['maxidx_t_gpu'], self.K)
 
@@ -303,17 +319,22 @@ class PeakFinderMan(KernelManager):
 
         Args:
             d_gpu (cp.ndarray): Data, shape (N_time, N_chan) or (N_time, N_beam, N_chan).
-            return_space (str): 'cpu' to return NumPy copies; anything else returns the
+            return_space (str): 'cpu' to return NumPy copies; 'gpu' returns the
                 CuPy workspace buffers.
             beam_id (int): Beam index to search.
 
         Returns:
             (array, array, array): Peak values, channel indexes and outer-axis indexes,
             as from ``execute()``.
+
+        Raises:
+            ValueError: If ``return_space`` is not ``'cpu'`` or ``'gpu'``.
         """
+        if return_space not in ('cpu', 'gpu'):
+            raise ValueError(f"return_space must be 'cpu' or 'gpu', got {return_space!r}")
         ws = self.workspace
         self.execute(d_gpu, beam_id=beam_id)
-        if return_space != 'cpu':
+        if return_space == 'gpu':
             return ws['maxval_k_gpu'], ws['maxidx_f_gpu'], ws['maxidx_t_gpu']
         return cp.asnumpy(ws['maxval_k_gpu']), cp.asnumpy(ws['maxidx_f_gpu']), cp.asnumpy(ws['maxidx_t_gpu'])
 
@@ -329,13 +350,18 @@ class PeakFinderMan(KernelManager):
             min_spacing (float): Minimum separation between kept hits, in channels
                 (see ``filter_adjacent_hits``).
             beam_id (int): Beam index to search.
-            return_space (str): 'cpu' to return NumPy arrays; anything else returns
+            return_space (str): 'cpu' to return NumPy arrays; 'gpu' returns
                 CuPy arrays.
 
         Returns:
             (array, array, array): Peak values (float32), channel indexes (int32) and
             outer-axis indexes (int32) of the kept hits.
+
+        Raises:
+            ValueError: If ``return_space`` is not ``'cpu'`` or ``'gpu'``.
         """
+        if return_space not in ('cpu', 'gpu'):
+            raise ValueError(f"return_space must be 'cpu' or 'gpu', got {return_space!r}")
         self.execute(d_arr, beam_id=beam_id)
 
         mask = self.workspace['maxval_k_gpu'] > threshold
@@ -348,14 +374,17 @@ class PeakFinderMan(KernelManager):
                 return cp.asnumpy(maxval_k_filtered), cp.asnumpy(maxidx_f_filtered), cp.asnumpy(maxidx_t_filtered)
             return maxval_k_filtered, maxidx_f_filtered, maxidx_t_filtered
 
-        hits_gpu, idx_f_gpu, idx_t_gpu = filter_adjacent_hits(
+        if return_space == 'cpu':
+            vals = cp.asnumpy(maxval_k_filtered)
+            f_arr = cp.asnumpy(maxidx_f_filtered)
+            t_arr = cp.asnumpy(maxidx_t_filtered)
+            keep_np = _nms_keep_mask(vals, f_arr, min_spacing)
+            return vals[keep_np], f_arr[keep_np], t_arr[keep_np]
+
+        return filter_adjacent_hits(
             maxval_k_filtered, maxidx_f_filtered, maxidx_t_filtered,
             min_spacing, keep_mask=self.workspace.get('keep_mask_gpu'),
         )
-
-        if return_space == 'cpu':
-            return cp.asnumpy(hits_gpu), cp.asnumpy(idx_f_gpu), cp.asnumpy(idx_t_gpu)
-        return hits_gpu, idx_f_gpu, idx_t_gpu
 
 
 def peak_find(dedopp_data: cp.ndarray, threshold: float, min_spacing: float,

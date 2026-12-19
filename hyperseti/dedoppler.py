@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from copy import deepcopy
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -11,7 +10,7 @@ from astropy import units as u
 from .data_array import DataArray
 from .dimension_scale import ArrayBasedDimensionScale
 from .filter import apply_boxcar
-from .gpu import cp, is_cupy_array, require_cupy
+from .gpu import array_module, cp, require_cupy, to_numpy
 from .log import get_logger
 
 logger = get_logger('hyperseti.dedoppler')
@@ -367,14 +366,132 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
 
     if kernel == 'ddsk':
         dedopp_sk_array = DataArray(
-            dedopp_sk_gpu, output_dims, output_scales, output_attrs,
+            dedopp_sk_gpu, output_dims, dict(output_scales), deepcopy(output_attrs),
             units=output_units, slice_info=slice_info, parent_shape=parent_shape,
         )
         return dedopp_array, dedopp_sk_array
     return dedopp_array
 
 
-def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity) -> DataArray:
+def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
+                  min_dd: u.Quantity | float | None = None, boxcar_size: int = 1,
+                  kernel: str = 'dedoppler', plan: str = 'optimal') -> DataArray | tuple[DataArray, DataArray]:
+    """Pure-NumPy brute-force dedoppler transform for CPU-only machines and small cutouts.
+
+    Matches the GPU ``dedoppler()`` grid and rounding convention (``drift_offsets``):
+    computes the unfiltered dedoppler plane (and unfiltered DDSK plane when
+    ``kernel='ddsk'``), then applies ``apply_boxcar`` along frequency to the dedoppler
+    plane only when ``boxcar_size > 1``.
+
+    Args:
+        data_array (DataArray): Input data, shape ``(time, beam_id, frequency)``.
+        max_dd (Quantity or float): Maximum drift rate in Hz/s.
+        min_dd (Quantity or float or None): Minimum drift rate in Hz/s (default ``-|max_dd|``).
+        boxcar_size (int): Signal-width boxcar applied to the dedoppler plane (1 = none).
+        kernel (str): ``'dedoppler'`` or ``'ddsk'``.
+        plan (str): ``'optimal'`` (default) or ``'stepped'``.
+
+    Returns:
+        DataArray | tuple[DataArray, DataArray]: Dedoppler array (or ``(dedoppler, ddsk)``).
+    """
+    from .rfi import n_accumulations, sk_offset
+
+    plans = {'optimal': plan_optimal, 'stepped': plan_stepped}
+    if plan not in plans:
+        raise ValueError(f"Unknown dedoppler plan '{plan}': expected one of {tuple(plans)}")
+    if kernel not in ('dedoppler', 'ddsk'):
+        raise ValueError(f"dedoppler_cpu supports kernel='dedoppler' or 'ddsk', got {kernel!r}")
+
+    max_dd_val = float(max_dd.to('Hz/s').value) if isinstance(max_dd, u.Quantity) else float(max_dd)
+    if min_dd is None:
+        if max_dd_val < 0:
+            raise ValueError(f"dedoppler_cpu: max_dd ({max_dd_val}) must be non-negative when min_dd is None")
+        min_dd_val = -abs(max_dd_val)
+    else:
+        min_dd_val = float(min_dd.to('Hz/s').value) if isinstance(min_dd, u.Quantity) else float(min_dd)
+    if min_dd_val > max_dd_val:
+        raise ValueError(f"dedoppler_cpu: min_dd ({min_dd_val}) > max_dd ({max_dd_val})")
+
+    _, delta_dd = calc_delta_dd(data_array)
+    n_time, n_beam, n_chan = data_array.shape
+    abs_dd = abs(delta_dd)
+    dd_sign = 1 if delta_dd >= 0 else -1
+    hi_i = int(np.floor(max_dd_val / abs_dd + 1e-9))
+    lo_i = int(np.ceil(min_dd_val / abs_dd - 1e-9))
+    if lo_i > hi_i:
+        raise ValueError(
+            f"dedoppler_cpu: no drift trials lie inside [{min_dd_val}, {max_dd_val}] Hz/s"
+        )
+    dd_shifts = plans[plan](n_time, int(dd_sign * lo_i), int(dd_sign * hi_i))
+
+    data_np = to_numpy(data_array.data).astype('float32', copy=False)
+    n_dopp = len(dd_shifts)
+    dedopp = np.empty((n_dopp, n_beam, n_chan), dtype='float32')
+    compute_sk = (kernel == 'ddsk')
+    dedopp_sk = np.empty((n_dopp, n_beam, n_chan), dtype='float32') if compute_sk else None
+    n_acc = n_accumulations(data_array) if compute_sk else 1
+    min_valid = max(1, (n_time + 1) // 2)
+    sk_off = sk_offset(data_array, xp=np) if compute_sk else None
+
+    t = np.arange(n_time, dtype='int64')[:, None]
+    f = np.arange(n_chan, dtype='int64')[None, :]
+
+    for d_idx, shift in enumerate(dd_shifts):
+        chan = f + drift_offsets(int(shift), t, n_time)
+        valid = (chan >= 0) & (chan < n_chan)
+        chan_c = np.clip(chan, 0, n_chan - 1)
+        n_valid = valid.sum(axis=0, dtype='float64')
+        denom_sn = np.sqrt(np.maximum(n_valid, 1.0))
+        for b in range(n_beam):
+            vals = np.where(valid, data_np[:, b, :][t, chan_c], 0.0)
+            s1 = vals.sum(axis=0, dtype='float64')
+            dedopp[d_idx, b] = np.where(n_valid >= min_valid, s1 / denom_sn, 0.0).astype('float32')
+            if compute_sk:
+                if sk_off is not None:
+                    vals_sk = np.where(valid, data_np[:, b, :][t, chan_c] + sk_off[b, :][chan_c], 0.0)
+                    s1_sk = vals_sk.sum(axis=0, dtype='float64')
+                    s2 = (vals_sk * vals_sk).sum(axis=0, dtype='float64')
+                else:
+                    s1_sk = s1
+                    s2 = (vals * vals).sum(axis=0, dtype='float64')
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    sk_scale = np.where(n_valid > 1.0, (n_acc * n_valid + 1.0) / (n_valid - 1.0), np.nan)
+                    sk = sk_scale * (n_valid * (s2 / (s1_sk * s1_sk)) - 1.0)
+                dedopp_sk[d_idx, b] = np.where((n_valid > 1.0) & (s1_sk != 0), sk, np.nan).astype('float32')
+
+    boxcar_val = max(1, int(boxcar_size or 1))
+    if boxcar_val > 1:
+        dedopp = apply_boxcar(dedopp, boxcar_size=boxcar_val, axis=2, mode='gaussian')
+
+    output_dims = ('drift_rate', 'beam_id', 'frequency')
+    output_scales = {
+        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd, 'Hz/s'),
+        'beam_id': data_array.beam_id,
+        'frequency': data_array.frequency,
+    }
+    output_attrs = {k: deepcopy(v) for k, v in data_array.attrs.items() if k != 'preprocess'}
+    output_attrs['boxcar_size'] = boxcar_val
+    output_attrs['smearing_corr'] = False
+    output_attrs['n_integration'] = n_time
+    output_attrs['integration_time'] = data_array.time.elapsed
+    output_attrs['time_start'] = data_array.time.time_start
+
+    dd_arr = DataArray(
+        dedopp, output_dims, output_scales, output_attrs,
+        units=data_array.units, slice_info=data_array.slice_info, parent_shape=data_array.parent_shape,
+    )
+    if compute_sk:
+        sk_attrs = deepcopy(output_attrs)
+        sk_attrs['boxcar_size'] = 1
+        sk_arr = DataArray(
+            dedopp_sk, output_dims, dict(output_scales), sk_attrs,
+            units=data_array.units, slice_info=data_array.slice_info, parent_shape=data_array.parent_shape,
+        )
+        return dd_arr, sk_arr
+    return dd_arr
+
+
+def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity | float) -> DataArray:
     """Simple dedoppler algorithm for removing a given drift rate via zero-padded integer shifts.
 
     Each time step is shifted by its own rounded drift offset, so the drifting signal
@@ -395,7 +512,7 @@ def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity) -> DataArray
     n_t, _, n_f = data_array.data.shape
     n_drift = int(drift_to_shift(dr_val, n_t, deltat, deltaf))
 
-    xp = cp if is_cupy_array(data_array.data) else np
+    xp = array_module(data_array.data)
     out = xp.zeros_like(data_array.data)
     for ii in range(n_t):
         # Exact physical offset at this timestep (not snapped to the drift grid)

@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from .config import merge_config
-from .io.load_config import resolve_config
+from .config import resolve_config
+from .gpu import as_gpu_list
 from .log import get_logger
 
 logger = get_logger('hyperseti.survey')
@@ -38,8 +38,8 @@ def _init_worker(gpu_queue, log_level) -> None:
     proglog.level = log_level
 
 
-def _search_file(filename: str, config: dict, gpu_id: int, find_et_kwargs: dict,
-                 per_file_out: str = None) -> dict:
+def _search_file(filename: str, config: dict, gpu_id: int | None, find_et_kwargs: dict,
+                 per_file_out: str | None = None) -> dict:
     """Search one file; return its hit table and run metadata (runs in a worker or in-process)."""
     from .pipeline import find_et
     t0 = time.perf_counter()
@@ -52,7 +52,7 @@ def _search_file(filename: str, config: dict, gpu_id: int, find_et_kwargs: dict,
     return {'filename': os.fspath(filename), 'hits': hits, 'elapsed': time.perf_counter() - t0, 'gpu': gpu}
 
 
-def _per_file_output(filename: str, out_dir: str, filetype: str) -> str:
+def _per_file_output(filename: str, out_dir: str | None, filetype: str | None) -> str | None:
     """Per-input output path <out_dir>/<stem>.<filetype>, or None if either is None."""
     if out_dir is None or filetype is None:
         return None
@@ -60,15 +60,10 @@ def _per_file_output(filename: str, out_dir: str, filetype: str) -> str:
     return os.path.join(out_dir, f"{stem}.{filetype}")
 
 
-def _as_gpu_list(gpu_id) -> list:
-    """Normalise a GPU spec to a list of ints (pipeline.as_gpu_list, imported lazily)."""
-    from .pipeline import as_gpu_list
-    return as_gpu_list(gpu_id)
-
-
 def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
                  gpu_id: int | str | list[int] = 0, out_dir: str | None = None,
                  per_file_type: str | None = None, on_error: str = 'raise',
+                 per_file_configs: list[dict] | None = None,
                  **find_et_kwargs) -> Iterator[dict]:
     """Search files, yielding one result dict per file as each finishes.
 
@@ -89,19 +84,27 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
             writes none.
         on_error (str): 'raise' (default) re-raises a failed search; 'skip' logs it and
             yields a dict with ``hits=None``.
+        per_file_configs (list of dict, optional): Optional resolved config per file in
+            ``filenames`` (overrides ``pipeline_config`` per input).
         **find_et_kwargs: passed to find_et (gulp_size, n_overlap, prefetch, ...).
 
     Returns:
         Iterator[dict]: one result dict per file.
 
     Raises:
-        ValueError: If on_error is not 'raise' or 'skip'.
+        ValueError: If on_error is not 'raise' or 'skip', or ``per_file_configs`` length
+            differs from ``filenames``.
     """
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
-    config = resolve_config(pipeline_config)   # dict, preset name, YAML path or None
-    gpus = _as_gpu_list(gpu_id)
     filenames = [os.fspath(f) for f in filenames]
+    if not filenames:
+        return
+    if per_file_configs is not None and len(per_file_configs) != len(filenames):
+        raise ValueError("per_file_configs must match filenames in length")
+    default_cfg = resolve_config(pipeline_config) if per_file_configs is None else None
+    configs = per_file_configs if per_file_configs is not None else [default_cfg] * len(filenames)
+    gpus = as_gpu_list(gpu_id)
     if out_dir is not None:
         os.makedirs(out_dir, exist_ok=True)
 
@@ -112,10 +115,10 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
         logger.error(f"iter_find_et: {fn} failed: {err}")
         return {'filename': fn, 'hits': None, 'elapsed': np.nan, 'gpu': None, 'error': repr(err)}
 
-    if len(gpus) == 1 or len(filenames) == 1:
-        for fn in filenames:
+    if len(gpus) <= 1 or len(filenames) <= 1:
+        for fn, cfg in zip(filenames, configs):
             try:
-                res = _search_file(fn, config, gpus[0], find_et_kwargs,
+                res = _search_file(fn, cfg, gpus[0], find_et_kwargs,
                                    _per_file_output(fn, out_dir, per_file_type))
                 res['error'] = None
             except Exception as err:   # noqa: BLE001 (reported or re-raised by _failed)
@@ -125,16 +128,17 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
 
     import multiprocessing
     from .pipeline import proglog
+    worker_gpus = gpus[:len(filenames)]
     ctx = multiprocessing.get_context('spawn')
     gpu_queue = ctx.Queue()
-    for g in gpus:
+    for g in worker_gpus:
         gpu_queue.put(g)
-    with ProcessPoolExecutor(max_workers=len(gpus), mp_context=ctx, initializer=_init_worker,
+    with ProcessPoolExecutor(max_workers=len(worker_gpus), mp_context=ctx, initializer=_init_worker,
                              initargs=(gpu_queue, proglog.level)) as pool:
         futures = {
-            pool.submit(_search_file, fn, config, None, find_et_kwargs,
+            pool.submit(_search_file, fn, cfg, None, find_et_kwargs,
                         _per_file_output(fn, out_dir, per_file_type)): fn
-            for fn in filenames
+            for fn, cfg in zip(filenames, configs)
         }
         for fut in as_completed(futures):
             fn = futures[fut]
@@ -144,6 +148,23 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
             except Exception as err:   # noqa: BLE001
                 res = _failed(fn, err)
             yield res
+
+
+_SUMMARY_COLUMNS = ['filename', 'obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu', 'error']
+
+
+def _check_existing_obs(filename_out: str | os.PathLike, filenames: list[str | os.PathLike],
+                        overwrite_obs: bool) -> None:
+    """Fail fast before searching if overwrite_obs=False and any obs_id already exists."""
+    if overwrite_obs or filename_out is None or not os.path.exists(filename_out):
+        return
+    from .io.hit_db import HitDatabase
+    with HitDatabase(filename_out, mode='r') as db:
+        existing = set(db.list_obs())
+    for fn in filenames:
+        obs_id = os.path.basename(os.fspath(fn))
+        if obs_id in existing:
+            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
 
 
 def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
@@ -177,6 +198,9 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
         ValueError: If on_error is not 'raise' or 'skip'.
     """
     from .io.hit_db import HitDatabase
+    if on_error not in ('raise', 'skip'):
+        raise ValueError("on_error must be 'raise' or 'skip'")
+    _check_existing_obs(filename_out, filenames, overwrite_obs)
     config = resolve_config(pipeline_config)
     rows = []
     for res in iter_find_et(filenames, config, gpu_id=gpu_id, out_dir=out_dir,
@@ -196,7 +220,7 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
         })
         logger.info(f"find_et_batch: {obs_id}: {rows[-1]['n_hits']} hits in {res['elapsed']:.1f} s")
     order = {os.fspath(f): i for i, f in enumerate(filenames)}
-    summary = pd.DataFrame(rows)
+    summary = pd.DataFrame(rows, columns=_SUMMARY_COLUMNS)
     if len(summary):
         summary = summary.sort_values('filename', key=lambda s: s.map(order)).reset_index(drop=True)
     return summary
@@ -206,7 +230,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
                 pattern: str | list = 'ABACAD', method: str = 'seticore',
                 method_kwargs: dict | None = None, off_threshold: float | None = None,
                 gpu_id: int | str | list[int] = 0, filename_out: str | None = None,
-                events_out: str | None = None,
+                events_out: str | None = None, overwrite_obs: bool = True,
                 **find_et_kwargs) -> tuple[pd.DataFrame, list[Scan]]:
     """Search every scan of a cadence (in parallel across GPUs), then find events.
 
@@ -220,36 +244,40 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
         off_threshold (float): hitsearch threshold for OFF scans (default: same as ON).
         gpu_id (int, list or str): GPU(s), as find_et_batch.
         filename_out (str): optional hit database for all scans' hits (one observation per
-            scan, named by file basename; existing entries are replaced).
+            scan, named by file basename).
         events_out (str): optional CSV file for the events table.
+        overwrite_obs (bool): replace an observation already in ``filename_out``.
         **find_et_kwargs: passed to find_et.
 
     Returns:
         (pd.DataFrame, list of hyperseti.cadence.Scan): events table and the scans.
     """
+    from copy import deepcopy
     from .cadence import Scan, find_events, parse_cadence
     from .io import load_data
     from .io.hit_db import HitDatabase
 
     filenames = [os.fspath(f) for f in filenames]
     on_flags = parse_cadence(pattern, len(filenames))
+    _check_existing_obs(filename_out, filenames, overwrite_obs)
     config = resolve_config(pipeline_config, preset='cadence')
-    off_config = merge_config(config)
+    off_config = deepcopy(config)
     if off_threshold is not None:
         off_config['hitsearch']['threshold'] = off_threshold
 
-    on_files = [f for f, on in zip(filenames, on_flags) if on]
-    off_files = [f for f, on in zip(filenames, on_flags) if not on]
+    file_configs = [config if is_on else off_config for is_on in on_flags]
+    cfg_by_file = dict(zip(filenames, file_configs))
     hits = {}
-    for files, cfg in ((on_files, config), (off_files, off_config)):
-        if not files:
-            continue
-        for res in iter_find_et(files, cfg, gpu_id=gpu_id, **find_et_kwargs):
-            hits[res['filename']] = res['hits']
-            if filename_out is not None:
-                with HitDatabase(filename_out, mode='a') as db:
-                    db.add_obs(os.path.basename(res['filename']), res['hits'],
-                               input_filename=res['filename'], config=cfg, overwrite=True)
+    for res in iter_find_et(filenames, gpu_id=gpu_id, per_file_configs=file_configs, **find_et_kwargs):
+        fn = res['filename']
+        hits[fn] = res['hits']
+        if filename_out is not None:
+            obs_id = os.path.basename(fn)
+            with HitDatabase(filename_out, mode='a') as db:
+                if obs_id in db.list_obs() and not overwrite_obs:
+                    raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
+                db.add_obs(obs_id, res['hits'], input_filename=fn, config=cfg_by_file[fn],
+                           overwrite=overwrite_obs)
 
     scans = []
     for fn, is_on in zip(filenames, on_flags):

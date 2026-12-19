@@ -15,7 +15,8 @@ from hyperseti.coarse_channel import check_gulp_size
 from hyperseti.data_array import from_metadata
 from hyperseti.dedoppler import apply_boxcar_drift, dedoppler, dedoppler_simple
 from hyperseti.filter import apply_boxcar
-from hyperseti.hit_browser import HitBrowser, _dedoppler_stamp_cpu
+from hyperseti.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
+from hyperseti.hit_browser import HitBrowser
 from hyperseti.io import from_fil
 from hyperseti.kernels.peak_finder import filter_adjacent_hits
 from hyperseti.normalize import moving_average_bandpass, normalize

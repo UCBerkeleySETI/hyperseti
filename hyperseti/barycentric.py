@@ -59,8 +59,6 @@ from astropy.utils.exceptions import AstropyWarning
 from erfa import ErfaWarning
 
 from .coarse_channel import telescope_id as _telescope_id
-from .log import get_logger
-logger = get_logger('hyperseti.barycentric')
 
 if TYPE_CHECKING:
     from .data_array import DataArray
@@ -147,13 +145,22 @@ def obs_midpoint(data_array: DataArray) -> Time:
     """ Time at the middle of an observation: tstart + N_time * tsamp / 2
 
     Args:
-        data_array (DataArray): observation with a ``time`` dimension.
+        data_array (DataArray): observation with a ``time`` dimension (or
+            ``attrs['time_start']`` and ``attrs['integration_time']``).
 
     Returns:
         Time: midpoint time.
+
+    Raises:
+        BarycentricUnavailable: If the observation midpoint cannot be determined.
     """
-    n_time = data_array.shape[data_array.dims.index('time')]
-    return data_array.time.time_start + 0.5 * n_time * data_array.time.step.to('s')
+    if 'time' in data_array.dims:
+        n_time = data_array.shape[data_array.dims.index('time')]
+        return data_array.time.time_start + 0.5 * n_time * data_array.time.step.to('s')
+    attrs = data_array.attrs
+    if 'time_start' in attrs and 'integration_time' in attrs:
+        return attrs['time_start'] + 0.5 * attrs['integration_time'].to('s')
+    raise BarycentricUnavailable("no observation time (missing 'time' axis or 'time_start'/'integration_time')")
 
 
 def barycentric_velocity(data_array: DataArray | None = None, telescope: str | int | None = None,

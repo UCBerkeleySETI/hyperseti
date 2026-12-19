@@ -16,9 +16,9 @@ _LAZY = {
     'DataArray': ('.data_array', 'DataArray'),
     'from_metadata': ('.data_array', 'from_metadata'),
     'split_metadata': ('.data_array', 'split_metadata'),
-    'load_data': ('.io', 'load_data'),
-    'from_h5': ('.io', 'from_h5'),
-    'from_fil': ('.io', 'from_fil'),
+    'load_data': ('.io.load_data', 'load_data'),
+    'from_h5': ('.io.hdf5', 'from_h5'),
+    'from_fil': ('.io.filterbank', 'from_fil'),
     'HitDatabase': ('.io.hit_db', 'HitDatabase'),
     'HitBrowser': ('.hit_browser', 'HitBrowser'),
     'imshow_waterfall': ('.plotting', 'imshow_waterfall'),
@@ -29,11 +29,11 @@ _LAZY = {
     'describe_flags': ('.screening', 'describe_flags'),
     'find_events': ('.cadence', 'find_events'),
     'find_et_cadence': ('.cadence', 'find_et_cadence'),
-    'from_setigen': ('.io', 'from_setigen'),
-    'load_config': ('.io', 'load_config'),
-    'default_config': ('.io', 'default_config'),
-    'resolve_config': ('.io', 'resolve_config'),
-    'CONFIG_PRESETS': ('.io', 'CONFIG_PRESETS'),
+    'from_setigen': ('.io.setigen', 'from_setigen'),
+    'load_config': ('.config', 'load_config'),
+    'default_config': ('.config', 'default_config'),
+    'resolve_config': ('.config', 'resolve_config'),
+    'CONFIG_PRESETS': ('.config', 'CONFIG_PRESETS'),
     'normalize': ('.normalize', 'normalize'),
     'apply_boxcar': ('.filter', 'apply_boxcar'),
     'plot_spectrum': ('.plotting', 'plot_spectrum'),
@@ -62,10 +62,8 @@ __all__ = ['update_levels', 'get_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSET
 
 def __getattr__(name: str):
     if name in _GPU_ONLY and not HAS_CUPY:
-        raise ImportError(
-            f"CuPy is required for '{name}'. On a CUDA-capable machine, install a matching "
-            f"CuPy wheel (e.g. 'pip install hyperseti[cuda12]' or 'conda install -c conda-forge cupy')."
-        )
+        from .gpu import require_cupy
+        require_cupy(f"'{name}'")
     target = _LAZY.get(name) or _GPU_ONLY.get(name)
     if target is None:
         raise AttributeError(f"module 'hyperseti' has no attribute {name!r}")

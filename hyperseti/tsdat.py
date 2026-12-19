@@ -23,7 +23,7 @@ from argparse import ArgumentParser
 from typing import IO
 import pandas as pd
 
-from .io.hit_writers import write_dat, write_dat_header
+from .io.hit_writers import format_dat_row, write_dat, write_dat_header
 
 DFCOLS = ["drift_rate", "f_start", "snr", "channel_idx"]
 
@@ -74,9 +74,10 @@ def write_tophit_line(fd: IO[str], tophit_count: int, channel_idx: int, hit_freq
     corr_freq = hit_freq if corr_freq is None else corr_freq
     freq_start = hit_freq if freq_start is None else freq_start
     freq_end = hit_freq if freq_end is None else freq_end
-    fd.write(f"{tophit_count:06d}\t{drift_rate:10.6f}\t{snr:10.6f}\t{hit_freq:14.6f}\t{corr_freq:14.6f}"
-             f"\t{int(channel_idx)}\t{freq_start:14.6f}\t{freq_end:14.6f}"
-             f"\t0.0\t0.000000\t{int(coarse_channel)}\t{int(n_hits)}\n")
+    fd.write(format_dat_row(
+        tophit_count, drift_rate, snr, hit_freq, corr_freq,
+        channel_idx, freq_start, freq_end, coarse_channel, n_hits,
+    ) + "\n")
 
 
 def cmd_tool(args: list[str] | None = None) -> None:
@@ -89,8 +90,8 @@ def cmd_tool(args: list[str] | None = None) -> None:
         args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
     """
     parser = ArgumentParser(description="Create a turbo_seti .dat file from the hyperseti output CSV and the HDF5 file.")
-    parser.add_argument("csv_file", type=str, default=None, help="Input CSV file from hyperseti")
-    parser.add_argument("h5_file", type=str, default=None, help="Input HDF5 (or filterbank) file")
+    parser.add_argument("csv_file", type=str, help="Input CSV file from hyperseti")
+    parser.add_argument("h5_file", type=str, help="Input HDF5 (or filterbank) file")
     parser.add_argument("--max_drift_rate", "-M", type=float, default=None,
                         help="Maximum drift rate (Hz/s), for the header.  Default: largest |drift_rate| in the CSV.")
     parser.add_argument("--obs_len", "-l", type=float, default=None,
@@ -99,34 +100,36 @@ def cmd_tool(args: list[str] | None = None) -> None:
     parser.add_argument("--no-barycentric", action="store_true",
                         help="Write Corrected_Frequency equal to Uncorrected_Frequency.")
 
-    if args is None:
-        args = parser.parse_args()
-    else:
-        args = parser.parse_args(args)
+    args = parser.parse_args(args)
 
     path_csv_file = os.path.abspath(args.csv_file)
     if not exists(path_csv_file):
-        print(f"*** CSV file {args.csv_file} does not exist !")
-        parser.print_help()
+        print(f"*** CSV file {args.csv_file} does not exist !", file=sys.stderr)
+        parser.print_help(sys.stderr)
         sys.exit(1)
 
     path_h5_file = os.path.abspath(args.h5_file)
     if not exists(path_h5_file):
-        print(f"*** HDF5 file {args.h5_file} does not exist !")
-        parser.print_help()
+        print(f"*** HDF5 file {args.h5_file} does not exist !", file=sys.stderr)
+        parser.print_help(sys.stderr)
         sys.exit(1)
 
     path_dat_dir = os.path.abspath(args.outdir)
+    os.makedirs(path_dat_dir, exist_ok=True)
     h5_filename = os.path.basename(path_h5_file)
     dat_filename = os.path.splitext(h5_filename)[0] + ".dat"
     path_dat_file = os.path.join(path_dat_dir, dat_filename)
 
-    df = pd.read_csv(path_csv_file, encoding="utf-8", engine="python")
+    df = pd.read_csv(path_csv_file, encoding="utf-8")
     missing = [c for c in DFCOLS if c not in df.columns]
     if missing:
-        print(f"*** CSV file {args.csv_file} is missing columns {missing} !")
+        print(f"*** CSV file {args.csv_file} is missing columns {missing} !", file=sys.stderr)
         sys.exit(1)
     write_dat(df, path_dat_file, path_h5_file, max_drift_rate=args.max_drift_rate,
               obs_length=args.obs_len, barycentric=not args.no_barycentric)
     if len(df) < 1:
         print("*** Empty .dat file written !")
+
+
+if __name__ == '__main__':
+    cmd_tool()

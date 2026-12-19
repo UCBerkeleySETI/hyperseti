@@ -44,11 +44,13 @@ import pandas as pd
 from astropy import units as u
 from scipy.special import ndtr
 
+from .config import max_boxcar, resolve_config
 from .data_array import DataArray
-from .dedoppler import calc_ndrift, drift_denominator
+from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
 from .dimension_scale import DimensionScale, TimeScale
-from .gpu import cp, is_cupy_array
+from .gpu import array_module, cp, is_cupy_array, require_cupy
 from .log import get_logger
+from .normalize import MAD_TO_STD
 
 logger = get_logger('hyperseti.injection')
 
@@ -58,8 +60,8 @@ if TYPE_CHECKING:
 
 # Gaussian FWHM / sigma
 _FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-# Normal-consistent MAD scale factor
-_MAD_TO_STD = 1.4826022185056018
+# Normal-consistent MAD scale factor (keep exact value for precision sensitivity tests)
+_MAD_TO_STD = MAD_TO_STD
 
 # GBT / Breakthrough Listen high spectral resolution (HSR) product defaults
 GBT_HSR_DEFAULTS = {
@@ -135,9 +137,8 @@ def make_background(n_chan: int = 2**16, n_time: int = GBT_HSR_DEFAULTS['n_time'
         raise ValueError(f"make_background: unknown noise '{noise}', use 'chi2' or 'gaussian'")
 
     if space == 'gpu':
-        if cp is None:
-            raise ImportError("make_background: space='gpu' requires CuPy")
-        data = cp.asarray(data)
+        cupy = require_cupy("make_background(space='gpu')")
+        data = cupy.asarray(data)
 
     dims = ('time', 'beam_id', 'frequency')
     scales = {
@@ -176,7 +177,7 @@ def estimate_noise(data_array: DataArray, max_samples: int = 2**22) -> np.ndarra
         np.ndarray: float64 array of shape (n_beam,).
     """
     data = data_array.data
-    xp = cp if is_cupy_array(data) else np
+    xp = array_module(data)
     n_time, n_beam, n_chan = data.shape
     stride = max(1, int(np.ceil(max(n_time - 1, 1) * n_chan / max_samples)))
     sigma = np.zeros(n_beam, dtype='float64')
@@ -486,15 +487,6 @@ def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_
     return inj, hit_used
 
 
-def _full_config(config: dict | None) -> dict:
-    """Config with pipeline defaults filled in, if this hyperseti has merge_config()."""
-    try:
-        from .config import merge_config
-    except ImportError:  # pragma: no cover - older hyperseti without config defaults
-        return deepcopy(config or {})
-    return merge_config(config)
-
-
 def _blank_edge_chans(config: dict) -> int:
     """Channels blanked at each edge by preprocess/blank_edges."""
     be = (config.get('preprocess') or {}).get('blank_edges', 0)
@@ -524,11 +516,23 @@ def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int | N
     return centres
 
 
-def _grid(values) -> list:
-    """Accept a scalar, Quantity or sequence and return a list of floats."""
+def _grid(values, unit: u.UnitBase | None = None) -> list[float]:
+    """Accept a scalar, Quantity, or sequence of floats/Quantities and return floats in ``unit``."""
     if isinstance(values, u.Quantity):
-        values = values.value
-    return [float(v) for v in np.atleast_1d(values)]
+        if unit is not None:
+            values = values.to_value(unit)
+        else:
+            values = values.value
+        return [float(v) for v in np.atleast_1d(values)]
+    if isinstance(values, (str, bytes)) or not np.iterable(values):
+        return [float(values)]
+    out = []
+    for v in values:
+        if isinstance(v, u.Quantity):
+            out.append(float(v.to_value(unit) if unit is not None else v.value))
+        else:
+            out.append(float(v))
+    return out
 
 
 def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_rate: Sequence = (0.0,),
@@ -611,7 +615,9 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     from .pipeline import find_et  # local import: pipeline needs CuPy
 
     rng = np.random.default_rng(seed)
-    snr_g, drift_g, width_g = _grid(snr), _grid(drift_rate), _grid(width)
+    snr_g = _grid(snr)
+    drift_g = _grid(drift_rate, u.Hz / u.s)
+    width_g = _grid(width, u.Hz)
 
     if background is None:
         backgrounds = None
@@ -622,20 +628,18 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     n_time = bg_meta.shape[0]
     foff_hz = float(bg_meta.frequency.step.to('Hz').value)
     tsamp_s = float(bg_meta.time.step.to('s').value)
-    path_len_s = drift_denominator(n_time) * tsamp_s
-    delta_dd = foff_hz / path_len_s
+    path_len_s, delta_dd = calc_delta_dd(bg_meta)
 
     # Slot spacing: drift span + hit-search exclusion zone + width + boxcar, with margin.
     # Read from the config with pipeline defaults filled in, as find_et will see it.
-    full_cfg = _full_config(config)
+    full_cfg = resolve_config(config)
     max_dd = (full_cfg.get('dedoppler') or {}).get('max_dd', 0.0)
     max_dd = float(u.Quantity(max_dd, u.Hz / u.s).value) if isinstance(max_dd, u.Quantity) else float(max_dd)
     max_drift = max([abs(d) for d in drift_g] + [abs(max_dd)])
     n_drift = calc_ndrift(bg_meta, max_drift)
     min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', None)
     min_fd = n_drift if min_fd is None else int(min_fd)
-    n_boxcar = (full_cfg.get('pipeline') or {}).get('n_boxcar', 1) or 1
-    max_box = 2 ** (int(n_boxcar) - 1)
+    max_box = max_boxcar(full_cfg)
     max_w = max(width_g) / abs(foff_hz)
     spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_w) + 2 * max_box + 16)
     edge = _blank_edge_chans(full_cfg) + spacing // 2
@@ -693,8 +697,15 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             bg = make_background(n_chan=band_chans, seed=rng.integers(2**63))
         else:
             bg = backgrounds[b % len(backgrounds)]
-        if bg.shape[0] != n_time or float(bg.frequency.step.to('Hz').value) != foff_hz:
-            raise ValueError("injection_recovery: all backgrounds must share n_time and channel width")
+        if (
+            bg.shape[0] != n_time
+            or bg.shape[2] != band_chans
+            or float(bg.frequency.step.to('Hz').value) != foff_hz
+            or float(bg.time.step.to('s').value) != tsamp_s
+        ):
+            raise ValueError(
+                "injection_recovery: all backgrounds must share n_time, n_chan, tsamp, and channel width"
+            )
 
         shift = p[:, 1] * tsamp_s * drift_denominator(n_time) / foff_hz
         chan = np.round(slots[:len(p)] - shift / 2.0)
@@ -704,8 +715,11 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
                                 'width': p[:, 2], 'profile': profile, 'beam': beam})
         injected_da, table = inject_signals(bg, signals, smear=smear, return_table=True)
 
-        hb = find_et(injected_da, config, gulp_size=gulp, gpu_id=gpu_id, **find_et_kwargs)
-        hits = hb.hit_table.reset_index(drop=True)
+        hb = find_et(injected_da, full_cfg, gulp_size=gulp, gpu_id=gpu_id, **find_et_kwargs)
+        try:
+            hits = hb.hit_table.reset_index(drop=True)
+        finally:
+            hb.close()
         matched, used = match_hits(table, hits, foff_hz, path_len_s, delta_dd, match_tol)
         matched['batch'] = b
         results.append(matched)
@@ -716,7 +730,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             hits['batch'] = b
             hits['matched'] = used
             all_hits.append(hits)
-        del injected_da, hb
+        del injected_da
 
     df = pd.concat(results, ignore_index=True)
     df.insert(0, 'inj_id', np.arange(len(df)))
@@ -796,7 +810,8 @@ def plot_recovery(df: pd.DataFrame, x: str = 'snr', by: str | None = None, ax: A
     for key, sub in groups:
         s = recovery_summary(sub, by=[x], z=z).reset_index()
         yerr = np.vstack([s['completeness'] - s['completeness_lo'], s['completeness_hi'] - s['completeness']])
-        label = None if by is None else f"{by} = {key:g}"
+        key_str = f"{key:g}" if isinstance(key, (int, float, np.number)) else str(key)
+        label = None if by is None else f"{by} = {key_str}"
         ax.errorbar(s[x], s['completeness'], yerr=yerr, marker='o', capsize=3, label=label, **plot_kwargs)
     if logx is None:
         logx = (x == 'snr') and bool((df[x] > 0).all())

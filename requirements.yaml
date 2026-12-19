@@ -6,7 +6,7 @@ channels:
   - nvidia
 dependencies:
   - python >=3.11
-  - cupy
+  - cupy   # GPU support for conda packages (PyPI installs CPU-only unless [cuda] is requested)
   - h5py
   - numpy
   - scipy
@@ -22,7 +22,6 @@ test:
   - pytest
   - coverage
   - pytest-cov
-  - pytest-order
 build:
   - python >=3.11
   - pip

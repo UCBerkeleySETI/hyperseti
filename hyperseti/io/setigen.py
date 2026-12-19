@@ -1,10 +1,13 @@
 from __future__ import annotations
-import os
-import numpy as np
-from astropy.coordinates import SkyCoord
+from typing import TYPE_CHECKING
 
-from hyperseti.dimension_scale import TimeScale, DimensionScale
-from hyperseti.data_array import DataArray
+import numpy as np
+
+from ..dimension_scale import TimeScale, DimensionScale
+from ..data_array import DataArray
+
+if TYPE_CHECKING:
+    import setigen as stg
 
 def from_setigen(stg_frame: stg.Frame) -> DataArray:
     """ Create a DataArray from a setigen Frame object 

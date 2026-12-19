@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 
 import logbook
 
-from .log import update_levels
+from .config import CONFIG_PRESETS, resolve_config
 from .gpu import require_cupy
-from .io import CONFIG_PRESETS
-from hyperseti.version import HYPERSETI_VERSION
+from .log import update_levels
+from .version import HYPERSETI_VERSION
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -44,7 +44,7 @@ e.g. findET obs.h5 -d hyperseti.hits hyperseti.normalize
 
 brief_desc = f"Hyperseti findET command-line utility, version {HYPERSETI_VERSION}."
 
-OUTPUT_TYPES = ('csv', 'dat', 'hits', 'hitdb')
+OUTPUT_TYPES = ('csv', 'dat', 'hits', 'stamps', 'hitdb')
 
 
 def _overlap(value: str) -> str | int:
@@ -96,7 +96,7 @@ def build_parser() -> ArgumentParser:
     g = p.add_argument_group("output")
     g.add_argument("--output", "-o", "--output_csv_path", dest="output_path", type=str, default=None,
                    help="Output file. Type from --output-type or the extension (.csv, .dat, .hits, "
-                        "else a hit database). Default: <input>.hitdb for one file, hits.hitdb for several.")
+                        ".stamps.h5, else a hit database). Default: <input>.hitdb for one file, hits.hitdb for several.")
     g.add_argument("--output-type", "-t", choices=OUTPUT_TYPES, default=None, help="Output type.")
     g.add_argument("--out-dir", type=str, default=None,
                    help="With several inputs: also write one file per input here (see --per-file-type).")
@@ -133,8 +133,8 @@ def build_config(args: Namespace) -> dict:
 
     With neither --config nor --preset, the preset is ``'cadence'`` if --cadence is given
     and ``'standard'`` otherwise. Search overrides (--max-dd, --min-dd, --kernel, --plan,
-    --smearing-corr, --threshold, --n-boxcar, --screening) replace the config's values
-    when given.
+    --smearing-corr, --threshold, --n-boxcar, --screening, --screening-drop) replace the
+    config's values when given.
 
     Args:
         args (Namespace): Parsed arguments from build_parser().
@@ -142,36 +142,46 @@ def build_config(args: Namespace) -> dict:
     Returns:
         dict: Complete pipeline config (missing keys filled from DEFAULT_CONFIG).
     """
-    from .io import resolve_config
     preset = args.preset or ('cadence' if getattr(args, 'cadence', None) else 'standard')
-    config = resolve_config(args.config, preset=preset)   # complete: defaults fill the gaps
-    dd, hs, pl = config['dedoppler'], config['hitsearch'], config['pipeline']
-    if args.max_dd is not None:
-        dd['max_dd'] = args.max_dd
-    if args.min_dd is not None:
-        dd['min_dd'] = args.min_dd
-    if args.kernel is not None:
-        dd['kernel'] = args.kernel
-    if args.plan is not None:
-        dd['plan'] = args.plan
-    if args.smearing_corr is not None:
-        dd['apply_smearing_corr'] = args.smearing_corr
-    if args.threshold is not None:
-        hs['threshold'] = args.threshold
-    if args.n_boxcar is not None:
-        pl['n_boxcar'] = args.n_boxcar
+    overrides = {}
+    for attr, key in (
+        ('max_dd', 'max_dd'),
+        ('min_dd', 'min_dd'),
+        ('kernel', 'kernel'),
+        ('plan', 'plan'),
+        ('smearing_corr', 'apply_smearing_corr'),
+        ('threshold', 'threshold'),
+        ('n_boxcar', 'n_boxcar'),
+    ):
+        val = getattr(args, attr, None)
+        if val is not None:
+            overrides[key] = val
+    config = resolve_config(args.config, preset=preset, **overrides)
     if args.screening is not None:
         config['screening'] = {'rules': args.screening, 'drop': bool(args.screening_drop)}
+    elif getattr(args, 'screening_drop', False) and isinstance(config.get('screening'), dict):
+        config['screening']['drop'] = True
     return config
 
 
-def _default_output(inputs: list, output_type: str = None) -> str:
+def _default_output(inputs: list[str], output_type: str | None = None) -> str:
     """Default output name: <input stem>.<type> for one input, hits.<type> for several."""
-    ext = output_type or 'hitdb'
+    ext = 'stamps.h5' if output_type == 'stamps' else (output_type or 'hitdb')
     if len(inputs) == 1:
         stem = os.path.splitext(os.path.basename(inputs[0]))[0]
         return f"{stem}.{ext}"
     return f"hits.{ext}"
+
+
+def _require_hitdb_output(parser: ArgumentParser, out: str, output_type: str | None, msg: str) -> None:
+    """Ensure multi-file / cadence output selects a hit database (not csv/dat/hits/stamps)."""
+    if output_type is not None:
+        if output_type != 'hitdb':
+            parser.error(msg)
+        return
+    lower = out.lower()
+    if lower.endswith('.stamps.h5') or os.path.splitext(lower)[1] in ('.csv', '.dat', '.hits', '.stamps'):
+        parser.error(msg)
 
 
 def cmd_tool(args: list[str] | None = None) -> None:
@@ -205,7 +215,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         sys.exit(0)
 
     if not args.input_path:
-        print("*** At least one input file must be supplied !")
+        print("*** At least one input file must be supplied !", file=sys.stderr)
         sys.exit(1)
 
     level_map = {"debug": logbook.DEBUG, "info": logbook.INFO, "warning": logbook.WARNING}
@@ -216,17 +226,22 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
     inputs = args.input_path
     gulp_size = 2 ** args.gulp_exponent if args.gulp_exponent is not None else 'auto'
     out = args.output_path or _default_output(inputs, args.output_type)
-    find_et_kwargs = dict(gulp_size=gulp_size, n_overlap=args.n_overlap, prefetch=args.prefetch)
+    find_et_kwargs = dict(
+        gulp_size=gulp_size, n_overlap=args.n_overlap,
+        prefetch=args.prefetch, verbose=not args.quiet,
+    )
 
     if args.cadence is not None:
         from .survey import run_cadence
-        if args.output_type not in (None, 'hitdb') or os.path.splitext(out)[1].lower() in ('.csv', '.dat', '.hits'):
-            parser.error("--cadence stores scan hits in a hit database; use a .hitdb --output")
+        _require_hitdb_output(
+            parser, out, args.output_type,
+            "--cadence stores scan hits in a hit database; use a .hitdb --output",
+        )
         events_out = args.events_out or 'events.csv'
         events, scans = run_cadence(
             inputs, config, pattern=args.cadence, method=args.cadence_method,
             off_threshold=args.off_threshold, gpu_id=args.gpu_id, filename_out=out,
-            events_out=events_out, **find_et_kwargs,
+            events_out=events_out, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
         )
         n_events = events['event_id'].nunique() if len(events) else 0
         print(f"findET: {n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
@@ -234,9 +249,11 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
 
     if len(inputs) > 1:
         from .survey import find_et_batch
-        if args.output_type not in (None, 'hitdb') or os.path.splitext(out)[1].lower() in ('.csv', '.dat', '.hits'):
-            parser.error("several inputs are gathered in a hit database; use a .hitdb --output "
-                         "(and --out-dir for per-file csv/dat/hits files)")
+        _require_hitdb_output(
+            parser, out, args.output_type,
+            "several inputs are gathered in a hit database; use a .hitdb --output "
+            "(and --out-dir for per-file csv/dat/hits files)",
+        )
         summary = find_et_batch(
             inputs, config, filename_out=out, gpu_id=args.gpu_id, out_dir=args.out_dir,
             per_file_type=args.per_file_type if args.out_dir else None,
@@ -250,7 +267,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
     hit_browser = find_et(
         inputs[0], config, filename_out=out, filetype_out=args.output_type,
         log_output=args.logfile if args.logfile else False, gpu_id=args.gpu_id,
-        overwrite_obs=args.overwrite_obs, verbose=not args.quiet, **find_et_kwargs,
+        overwrite_obs=args.overwrite_obs, **find_et_kwargs,
     )
     try:
         print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")

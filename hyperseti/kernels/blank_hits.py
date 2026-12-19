@@ -13,12 +13,14 @@ blank_hits_kernel = cp.RawKernel(r'''
 extern "C" __global__
 void blankHitsKernel
     (float* __restrict__ data,
+     unsigned char* __restrict__ blank_mask,
      const int* __restrict__ cidx,
      const int* __restrict__ shift,
      const int* __restrict__ N_pad_lower,
      const int* __restrict__ N_pad_upper,
      const int* __restrict__ beam,
-     const int F, const int P, const int T, const int B)
+     const int F, const int P, const int T, const int B,
+     const int has_blank_mask)
 {
     /* Each thread blanks one hit along its drift path plus inclusive padding.
 
@@ -30,11 +32,14 @@ void blankHitsKernel
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
     if (tid >= B) return;
 
+    const int b = beam[tid];
+    if (b < 0 || b >= P) return;
+
     const int c0 = cidx[tid];
     const long long sh = (long long)shift[tid];
     const int n_lo = (N_pad_lower[tid] < 0) ? N_pad_lower[tid] : 0;
     const int n_hi = (N_pad_upper[tid] > 0) ? N_pad_upper[tid] : 0;
-    const long long b_off = (long long)beam[tid] * F;
+    const long long b_off = (long long)b * F;
     const long long t_stride = (long long)P * F;
 
     for (int t = 0; t < T; t++) {
@@ -50,6 +55,9 @@ void blankHitsKernel
             const long long row = (long long)t * t_stride + b_off;
             for (int c = lo; c <= hi; c++) {
                 data[row + c] = 0.0f;
+                if (has_blank_mask) {
+                    blank_mask[row + c] = 1;
+                }
             }
         }
     }
@@ -101,13 +109,14 @@ class BlankHitsMan(KernelManager):
             else:
                 N_threads = min(int(N_blank), BLANK_BLOCK)
                 N_grid = (int(N_blank) + N_threads - 1) // N_threads
-                logger.debug(f"BlankHitsMan: Kernel shape (grid, block) {(N_grid,)}, {(N_threads,)}")
                 self._grid = (int(N_grid), 1, 1)
                 self._block = (int(N_threads), 1, 1)
+                logger.debug(f"BlankHitsMan: Kernel shape (grid, block) {self._grid}, {self._block}")
 
     def execute(self, d_gpu: cp.ndarray, cidxs_gpu: cp.ndarray, dd_shift_gpu: cp.ndarray,
                 N_pad_lower: cp.ndarray, N_pad_upper: cp.ndarray,
-                beam_gpu: cp.ndarray | None = None) -> None:
+                beam_gpu: cp.ndarray | None = None,
+                blank_mask: cp.ndarray | None = None) -> None:
         """Execute kernel on (time, beam, frequency) data array, blanking in place.
 
         For each hit, the channels along its drift path (start channel plus
@@ -128,11 +137,15 @@ class BlankHitsMan(KernelManager):
                 Only positive values take effect; negative values are treated as 0.
             beam_gpu (cp.ndarray): Beam index of each hit, shape (N_blank,). ``None``
                 means every hit is in beam 0.
+            blank_mask (cp.ndarray): Optional contiguous bool/uint8 array of shape
+                ``(N_time, N_beam, N_chan)``; blanked pixels are set to True/1 in place.
 
         Raises:
-            RuntimeError: If ``d_gpu`` is not float32 and C-contiguous, or its shape
-                does not match the dimensions given to ``init()``.
+            RuntimeError: If ``init()`` was not called, ``d_gpu`` is not float32 and
+                C-contiguous, or shapes do not match the dimensions given to ``init()``.
         """
+        if self.N_blank is None:
+            raise RuntimeError("BlankHitsMan.init() must be called before execute()")
         if self.N_blank <= 0:
             return
         if d_gpu.dtype != cp.float32 or not d_gpu.flags.c_contiguous:
@@ -144,12 +157,34 @@ class BlankHitsMan(KernelManager):
             )
         if beam_gpu is None:
             beam_gpu = cp.zeros(self.N_blank, dtype=cp.int32)
+        for name, arr in (('cidxs_gpu', cidxs_gpu), ('dd_shift_gpu', dd_shift_gpu),
+                          ('N_pad_lower', N_pad_lower), ('N_pad_upper', N_pad_upper),
+                          ('beam_gpu', beam_gpu)):
+            if arr.size < self.N_blank:
+                raise RuntimeError(f"BlankHitsMan: {name} has {arr.size} elements, expected >= {self.N_blank}")
+
+        if blank_mask is not None:
+            if blank_mask.shape != d_gpu.shape or not blank_mask.flags.c_contiguous:
+                raise RuntimeError(
+                    f"BlankHitsMan: blank_mask must be C-contiguous with shape {d_gpu.shape}"
+                )
+            if blank_mask.dtype not in (cp.bool_, cp.uint8):
+                raise RuntimeError(f"BlankHitsMan: blank_mask must be bool or uint8, got {blank_mask.dtype}")
+            bm_arg = blank_mask.view(cp.uint8)
+            has_bm = 1
+        else:
+            bm_arg = self.workspace.get('_dummy_u8')
+            if bm_arg is None:
+                bm_arg = cp.zeros(1, dtype=cp.uint8)
+                self.workspace['_dummy_u8'] = bm_arg
+            has_bm = 0
 
         blank_hits_kernel(
             self._grid,
             self._block,
             (
                 d_gpu,
+                bm_arg,
                 cp.ascontiguousarray(cidxs_gpu, dtype=cp.int32),
                 cp.ascontiguousarray(dd_shift_gpu, dtype=cp.int32),
                 cp.ascontiguousarray(N_pad_lower, dtype=cp.int32),
@@ -159,5 +194,6 @@ class BlankHitsMan(KernelManager):
                 np.int32(self.N_beam),
                 np.int32(self.N_time),
                 np.int32(self.N_blank),
+                np.int32(has_bm),
             ),
         )

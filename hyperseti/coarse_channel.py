@@ -52,7 +52,7 @@ def telescope_id(name_or_id: str | int | None) -> int | None:
     Raises:
         ValueError: if the name is not in TELESCOPE_IDS.
     """
-    if name_or_id is None:
+    if name_or_id is None or isinstance(name_or_id, bool):
         return None
     if isinstance(name_or_id, (int, np.integer)):
         return int(name_or_id)
@@ -83,6 +83,8 @@ def infer_nfpc(n_chan: int, foff_hz: float, tsamp_s: float,
     """
     if nfpc is not None and nfpc > 0:
         return int(nfpc), 'header'
+    if n_chan <= 0:
+        return None, 'unknown'
     for n, df, dt, name in KNOWN_CHANNELIZATIONS:
         if n_chan % n == 0 and abs(abs(foff_hz) - df) < 0.1 and abs(abs(tsamp_s) - dt) < 0.1:
             return n, name
@@ -104,17 +106,26 @@ def get_nfpc(data_array: DataArray) -> int | None:
         int or None: fine channels per coarse channel, or None if it cannot be inferred.
     """
     attrs = data_array.attrs
+    explicit = attrs.get('nfpc', None)
+    if explicit is not None and int(explicit) > 0:
+        nfpc = int(explicit)
+        logger.debug(f"get_nfpc: nfpc={nfpc} (header)")
+        return nfpc
+    freq_axis = data_array.dims.index('frequency') if 'frequency' in data_array.dims else -1
     if data_array.parent_shape is not None:
-        n_chan = data_array.parent_shape[-1]
+        n_chan = data_array.parent_shape[freq_axis]
     else:
-        n_chan = data_array.shape[-1]
+        n_chan = data_array.shape[freq_axis]
     if 'time' in data_array.dims:
         tsamp = data_array.time.step.to('s').value
-    else:
+    elif 'integration_time' in attrs and 'n_integration' in attrs and attrs['n_integration']:
         # Dedoppler arrays have no time axis; dedoppler() stores the integration info
         tsamp = attrs['integration_time'].to('s').value / attrs['n_integration']
+    else:
+        logger.debug("get_nfpc: could not determine sampling time to infer nfpc")
+        return None
     nfpc, scheme = infer_nfpc(n_chan, data_array.frequency.step.to('Hz').value,
-                              tsamp, attrs.get('nfpc', None))
+                              tsamp, explicit)
     if nfpc is None:
         logger.debug("get_nfpc: could not infer fine channels per coarse channel")
     else:
@@ -126,7 +137,7 @@ def gulp_channel_offset(data_array: DataArray) -> int:
     """ Absolute channel index of the first channel in a (possibly sliced) DataArray
 
     Args:
-        data_array (DataArray): data whose last axis is frequency.
+        data_array (DataArray): data with a 'frequency' dimension.
 
     Returns:
         int: start of the frequency slice in data_array.slice_info, or 0 if the array is
@@ -134,15 +145,18 @@ def gulp_channel_offset(data_array: DataArray) -> int:
     """
     if data_array.slice_info is None:
         return 0
-    fs = data_array.slice_info[-1]
+    freq_axis = data_array.dims.index('frequency') if 'frequency' in data_array.dims else -1
+    fs = data_array.slice_info[freq_axis]
     return 0 if fs.start is None else int(fs.start)
 
 
 def check_gulp_size(nfpc: int | None, gulp_size: int, n_chan: int, n_overlap: int = 0) -> None:
-    """ Warn if gulps straddle coarse channel boundaries
+    """ Warn if the gulp stride does not evenly divide a coarse channel.
 
-    Logs a warning unless the gulp stride (gulp_size - n_overlap) divides nfpc exactly.
-    Does nothing if nfpc is None or a single gulp covers the whole band.
+    ``plan_gulps`` always aligns gulps so none straddle a coarse-channel edge; this
+    warns when the stride (``gulp_size - n_overlap``) does not divide ``nfpc`` evenly,
+    meaning the final gulp in each coarse channel overlaps more than ``n_overlap``.
+    Does nothing if ``nfpc`` is None or a single gulp covers the whole band.
 
     Args:
         nfpc (int or None): fine channels per coarse channel (None if unknown).
@@ -150,10 +164,10 @@ def check_gulp_size(nfpc: int | None, gulp_size: int, n_chan: int, n_overlap: in
         n_chan (int): total number of channels.
         n_overlap (int): channels of overlap between consecutive gulps.
     """
-    if nfpc is None or gulp_size >= n_chan:
+    if nfpc is None or gulp_size >= n_chan or gulp_size >= nfpc:
         return
     stride = gulp_size - n_overlap
     if stride <= 0 or nfpc % stride != 0:
         logger.warning(f"gulp_size ({gulp_size}) with overlap ({n_overlap}, step {stride}) does not divide "
-                       f"fine channels per coarse channel ({nfpc}): some gulps will straddle a coarse channel "
-                       f"edge, which degrades bandpass removal there.")
+                       f"fine channels per coarse channel ({nfpc}): the final gulp in each coarse channel "
+                       f"will shift back to stay within the coarse channel.")

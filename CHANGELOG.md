@@ -44,6 +44,7 @@ All notable changes to `hyperseti` are documented in this file.
 - Extra boxcar widths no longer need extra dedoppler-plane-sized buffers.
 - `KernelManager` and `EventSearch` are abstract base classes with documented contracts (`grid`, `block`, `nbytes`, `free()`; `EventSearch.empty_events()`); `hyperseti.filter` exposes `boxcar_filter`, `boxcar_smear_sumsq` and `matched_filter_norm` as pure array functions; `apply_boxcar` raises `ValueError` for an unknown mode.
 - `find_et_cadence` accepts configs without a `hitsearch` section.
+
 ### Plotting & Visualisation Overhaul
 - **Fixes** (`hyperseti/plotting.py`, `hyperseti/hit_browser.py`):
   - Image pixels are now centred on their channel / frequency / drift-rate value. Before, every extent was off by half a pixel, so overlaid hits sat on pixel edges. Channel extents now start at `c0 - 0.5`.
@@ -71,6 +72,16 @@ All notable changes to `hyperseti` are documented in this file.
   - `plot_event()` options: `share_clim=True` (one colour scale and colorbar across scans) and an event title.
   - `HitBrowser.view_hits(plot='dual')`: two-panel contact sheets.
 
+- Added `CadenceResult` rich return object from `find_et_cadence` (with `.summary()`, `.find_events()`, `.label_hits()`, `.view_event()`, `.plot_hits()`, `.browse_scan()`, `.to_db()`, plus tuple unpacking `(events, scans)`), `DataArray.sel_freq()`, `default_config()` / `resolve_config()` / `CONFIG_PRESETS`, diagnostics & summary plotting helpers (`plot_hit_summary`, `plot_screening_summary`, `plot_cadence_diagnostics`, `plot_waterfall_and_dedopp`, `HitBrowser.screen()` / `summary()` / `plot_summary()` / `plot_hits()` / `view_hit(plot='triple', overlay_nearby=True)`), complete Google-style docstrings and type annotations, and three end-to-end Voyager 1 tutorials (`docs/tutorials/`).
+
+### Refactoring & Code Cleanup
+- Consolidated configuration preset resolution and override handling in `hyperseti/config.py` (`io/load_config.py` kept as a compatibility shim), fixed `n_blank <= 1` (`blank_hits=None`) and `poly_fit > 0` override handling, and fixed empty/non-dict YAML handling in `load_config()`.
+- Added shared array/CUDA/uniform-filter helpers in `hyperseti/gpu.py`, case-insensitive lazy level tracking in `hyperseti/log.py`, and pre-bound `load_data` / `load_config` on `hyperseti.io` to prevent PEP 562 submodule shadowing.
+- Fixed `DataArray` metadata round-tripping (`TimeScale.time_start`, `units`, `slice_info`, `parent_shape`), `sel_freq` descending `foff` symmetry, `DimensionScale` unit adoption and arithmetic, `coarse_channel` `nfpc` precedence, single-open `filterbank` header parsing, and extracted shared cutout normalization (`normalize_cutout`), `.dat` row formatting (`format_dat_row`), CPU dedoppler (`dedoppler_cpu`), and `SignalExtentMan`.
+- Hardened `screening.py` (`PathLike` rules, negative `beam_idx` in `multibeam_coincidence`, unknown-key warnings, scoped multibeam application), refactored `cadence_cluster.py` shared helpers + non-finite kinematics filtering + post-claim `max_gap` re-split, and simplified `cadence.py` (`Scan.resolve_path`, lazy clustering imports, unified `EventSearch.empty_events`, fixed `CadenceResult` helpers).
+- Updated `plotting.py` (`apply_transform` in `plot_event` `share_clim`, OFF-beam inheritance, `plot_cadence_diagnostics` validation, empty summary titles, aligned `plot_waterfall_and_dedopp`) and `hit_browser.py` (`extract_hit` `attrs['preprocess']` & `S/N` units, sliced `DataArray` channel windows via `gulp_channel_offset`, lazy plotting imports).
+- Updated Sphinx API reference, usage/pipeline guides, packaging metadata, and refreshed tutorial notebooks and `try_hyperseti.ipynb`.
+
 ### CPU-Only Installation & Non-GPU Support
 - Made `cupy` optional in `pyproject.toml`, adding optional extras (`gpu`, `cuda12`, `cuda13`, `cuda11`, `capnp`) so users can install and import `hyperseti` on CPU-only machines (e.g., laptops, macOS, login nodes).
 - Decoupled top-level `cupy` imports via `hyperseti.gpu` (`HAS_CUPY`, `require_cupy`, `is_cupy_array`, `to_numpy`, `as_gpu`) with actionable `ImportError` guidance when GPU-only entry points (`find_et`, `GulpPipeline`, `hitsearch`, `findET`) are invoked without CuPy.
@@ -86,10 +97,10 @@ All notable changes to `hyperseti` are documented in this file.
   - Fixed drift-padding unit scaling (`drift_rate * t_elapsed / f_step`), band-edge clamping, multi-beam `b{beam_idx}_` lookup in `extract_hit()`, and signed drift step resolution (`abs(delta_dd)`).
   - Updated `to_db()` defaults (`mode='a', overwrite=False`) to prevent accidental overwriting of multi-observation databases.
 - **HitDatabase** (`hyperseti/io/hit_db.py`, `hit_db_schema.yml`):
-  - Added `mode='a'` append support, `add_obs(..., overwrite=False)`, `remove_obs()`, `summary()`, `to_dataframe()`, `query()`, `browse_obs(data_dir=...)` relocation fallback, context-manager/len/contains/getitem/repr helpers, `lzf` HDF5 compression, and safe `getpass.getuser()` / `created_at` metadata.
+  - Added `mode='a'` append support, `add_obs(..., overwrite=False)`, `remove_obs()`, `summary()`, `to_dataframe()`, `query()`, `browse_obs(data_dir=...)` relocation fallback, context-manager/len/contains/getitem/repr helpers, `lzf` HDF5 compression, and optional `getpass.getuser()` (`include_user=True`) / `created_at` metadata.
   - Fixed schema units for `frequency_step` / `driftrate_step` (`Hz` / `Hz/s`) and `^b(\d+)_(\w+)$` regex pattern matching.
 - **Plotting** (`hyperseti/plotting.py`):
-  - Converted plotting functions (`imshow_waterfall`, `imshow_dedopp`, `overlay_hits`) to return `(fig, ax)` and accept `ax=`, `percentile=`, `log=`, while still registering `plt.sci(im)` for pyplot workflows.
+  - Converted figure-creating plotting functions (`imshow_waterfall`, `imshow_dedopp`) to return `(fig, ax)` and accept `ax=`, `percentile=`, `log=` (while `overlay_hits` returns `ax`), still registering `plt.sci(im)` for pyplot workflows.
   - Replaced `imshow` with `pcolormesh` for non-uniform (`stepped`) drift-rate axes and fixed sub-2 Hz floating-point extent calculation in `_get_extent()`.
   - Upgraded `overlay_hits()` to plot drift trajectories on waterfalls (`t` vs `f(t)`) and markers on dedoppler plots; added `plot_event()` for cadence stamp plotting.
 

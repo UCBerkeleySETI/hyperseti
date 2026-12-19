@@ -33,8 +33,8 @@ If applicable, add screenshots to help explain your problem.
 
  - Python version: 3.X?
  - hyperseti version?
- - blimpy version?
- - other package (astropy, dask, numba, numpy, pandas) versions?
+ - CuPy / CUDA version (or CPU-only)?
+ - other package (astropy, h5py, numpy, pandas, scipy, scikit-learn) versions?
 
 **Additional context**
 

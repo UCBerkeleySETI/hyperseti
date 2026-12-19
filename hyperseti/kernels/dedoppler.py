@@ -3,10 +3,11 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
-from .kernel_manager import KernelManager
+from .kernel_manager import KernelManager, MAX_GRID_YZ, ceil_div
 from ..log import get_logger
 from ..filter import apply_boxcar
 from ..data_array import DataArray
+from ..rfi import n_accumulations, sk_offset
 
 logger = get_logger('hyperseti.dedoppler')
 
@@ -14,8 +15,6 @@ logger = get_logger('hyperseti.dedoppler')
 DEDOPP_BLOCK = 256
 # Number of drift trials processed per thread per grid-stride iteration
 D_TILE = 4
-# CUDA limit on gridDim.y / gridDim.z
-MAX_GRID_YZ = 65535
 
 # Shared CUDA source for the three dedoppler kernels.
 #
@@ -225,7 +224,8 @@ class DedopplerMan(KernelManager):
             raise RuntimeError(f"DedopplerMan: N_beam={N_beam} exceeds CUDA grid limit ({MAX_GRID_YZ})")
 
         reinit = (
-            N_time != self.N_time
+            not self.workspace
+            or N_time != self.N_time
             or N_chan != self.N_chan
             or N_beam != self.N_beam
             or N_dopp != self.N_dopp
@@ -247,8 +247,8 @@ class DedopplerMan(KernelManager):
             self.workspace['_dummy_f32'] = cp.zeros(1, dtype=cp.float32)
             self.workspace['_dummy_u8'] = cp.zeros(1, dtype=cp.uint8)
 
-            F_grid = (N_chan + DEDOPP_BLOCK - 1) // DEDOPP_BLOCK
-            D_grid = min((N_dopp + D_TILE - 1) // D_TILE, MAX_GRID_YZ) if N_dopp > 0 else 1
+            F_grid = ceil_div(N_chan, DEDOPP_BLOCK) if N_chan > 0 else 0
+            D_grid = min(ceil_div(N_dopp, D_TILE), MAX_GRID_YZ) if N_dopp > 0 else 0
             self._grid = (int(F_grid), int(D_grid), int(N_beam))
             self._block = (DEDOPP_BLOCK,)
 
@@ -286,6 +286,8 @@ class DedopplerMan(KernelManager):
             RuntimeError: If the data, shift or mask shapes do not match ``init()``.
         """
         ws = self.workspace
+        if not ws or self.N_time is None:
+            raise RuntimeError("DedopplerMan.init() must be called before execute()")
 
         d_gpu = cp.ascontiguousarray(cp.asarray(data_array.data), dtype=cp.float32)
         if d_gpu.shape != (self.N_time, self.N_beam, self.N_chan):
@@ -293,6 +295,9 @@ class DedopplerMan(KernelManager):
                 f"DedopplerMan: data shape {d_gpu.shape} does not match init() "
                 f"({self.N_time}, {self.N_beam}, {self.N_chan})"
             )
+
+        if self.N_chan == 0 or self.N_beam == 0 or self.N_dopp == 0:
+            return (ws['dedopp'], ws['dedopp_sk']) if self.kernel == 'ddsk' else ws['dedopp']
 
         if boxcar_size > 1:
             d_gpu = apply_boxcar(d_gpu, boxcar_size=boxcar_size, axis=2, mode='gaussian')
@@ -304,18 +309,17 @@ class DedopplerMan(KernelManager):
         T = self.N_time
         min_valid_eff = max(1, (T + 1) // 2) if min_valid is None else max(1, int(min_valid))
 
-        pp = data_array.attrs.get('preprocess', None)
         sk_off_gpu = ws['_dummy_f32']
         has_sk_offset = 0
         if self.kernel in ('kurtosis', 'ddsk'):
-            df_hz = abs(float(data_array.frequency.step.to('Hz').value))
-            dt_s = float(data_array.time.step.to('s').value)
-            N_acc = max(1, int(round(2.0 * dt_s * df_hz))) * max(1, int(boxcar_size))
-            if pp is not None and 'level' in pp and 'scale' in pp:
-                lvl = cp.asarray(pp['level'], dtype=cp.float32)
-                scl = cp.asarray(pp['scale'], dtype=cp.float32)
-                sk_off = cp.where(scl != 0, lvl / scl, cp.float32(0.0))
-                sk_off = cp.nan_to_num(sk_off, nan=0.0, posinf=0.0, neginf=0.0)
+            N_acc = n_accumulations(data_array) * max(1, int(boxcar_size))
+            sk_off = sk_offset(data_array, xp=cp)
+            if sk_off is not None:
+                if sk_off.shape != (self.N_beam, self.N_chan):
+                    raise RuntimeError(
+                        f"DedopplerMan: preprocess offset shape {sk_off.shape} does not match "
+                        f"({self.N_beam}, {self.N_chan})"
+                    )
                 if boxcar_size > 1:
                     sk_off = apply_boxcar(sk_off, boxcar_size=boxcar_size, axis=1, mode='gaussian')
                 sk_off_gpu = cp.ascontiguousarray(sk_off, dtype=cp.float32)

@@ -34,9 +34,9 @@ config['hitsearch'] = {
 
 The dedoppler kernel divides each sum by √N_time, so `threshold` is in the same S/N units as the
 normalized data. When `min_fdistance` is `None`, the pipeline sets it to the number of channels that a signal
-at the maximum drift rate crosses during the observation, `|N_time × t × max_dd / Δf|`, for `N_time` samples of
+at the maximum drift rate crosses between the first and last samples, `|(N_time - 1) × t × max_dd / Δf|`, for `N_time` samples of
 length `t` and channel width `Δf`. For example, the Voyager file has 16 samples of 18.25 s and 2.79 Hz
-channels, so a 10 Hz/s search gives `min_fdistance = 1045` and `K = 1024`.
+channels, so a 10 Hz/s search gives `min_fdistance = 980` and `K = 512`.
 
 The minimum spacing is what separates one hit from its own butterfly wings, but it also hides any weaker,
 genuine hit within `min_fdistance` channels of a brighter one. [Iterative blanking](#iterative-blanking)
@@ -79,9 +79,9 @@ again. In the example below, blanking the brightest hit reveals the weaker hits 
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-To enable iterative blanking, set `config['pipeline']['blank_hits'] = {'n_blank': N, 'padding': P}`, where `N` is the
+Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`blank_hits: {'n_blank': 4, 'padding': 16}`), where `N` is the
 number of search iterations and `P` is the number of extra channels blanked either side of each hit's drift path,
-beyond the hit's [signal extent](#signal-extent). The older form, `config['pipeline']['n_blank'] = N` with a padding of 4 channels,
+beyond the hit's [signal extent](#signal-extent). Set `blank_hits: None` (or `n_blank=1`) to turn it off. The older form, `config['pipeline']['n_blank'] = N` with a padding of 4 channels,
 still works, but `blank_hits` takes precedence. Blanking stops early if an iteration finds no new hits, and
 each hit records the iteration that found it as `blank_count`.
 
@@ -97,8 +97,8 @@ groups below; the [hit database schema](../usage/hit_db.md#database-schema) give
 | Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
 | Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
 | Pipeline | `boxcar_size`, `blank_count`, `n_blank`, `gulp_idx`, `gulp_size`, `hits_in_gulp` |
-| Normalization | `bX_gulp_mean`, `bX_gulp_std` and `bX_gulp_flag_frac` for each beam `X`, and `n_poly` and `bX_gulp_poly_cY` for a polynomial bandpass |
-| Screening | `screen_pass` and `screen_flags`, when a `screening` section is configured |
+| Normalization | `bandpass`, `bandpass_window`, `bX_bp_centre`, `bX_bp_spread`, `bX_gulp_mean`, `bX_gulp_std`, `bX_gulp_flag_frac` for each beam `X`, and `n_poly` and `bX_gulp_poly_cY` for a polynomial bandpass |
+| Screening | `screen_pass`, `screen_flags`, and (with a `multibeam` section) `mb_n_beams` and `mb_snr_contrast` |
 | File | numeric header values, such as `n_integration`, `telescope_id`, `machine_id` and `nfpc` |
 
 The coarse-channel columns are -1 when hyperseti cannot determine the number of fine channels per coarse

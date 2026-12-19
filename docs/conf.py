@@ -27,8 +27,8 @@ with open(os.path.join(os.path.dirname(__file__), '..', 'pyproject.toml')) as fh
 version = release
 
 # hyperseti.version reads the installed package version. The docs build imports hyperseti
-# from the source tree without installing it (installing would pull in cupy, which needs
-# CUDA), so fall back to the pyproject.toml version when the package is not installed.
+# from the source tree without installing it, so fall back to the pyproject.toml version
+# when the package is not installed.
 import importlib.metadata as _metadata
 _installed_version = _metadata.version
 def _version(name):
@@ -61,7 +61,7 @@ nb_merge_streams = True
 
 # autodoc: mock packages that need a GPU or are optional, so the API reference builds
 # on machines without CUDA (e.g. Read the Docs)
-autodoc_mock_imports = ['cupy', 'cupyx', 'setigen', 'hdf5plugin', 'blimpy', 'capnp']
+autodoc_mock_imports = ['cupy', 'cupyx', 'setigen', 'hdf5plugin', 'capnp']
 autodoc_member_order = 'bysource'
 autodoc_typehints = 'description'
 napoleon_google_docstring = True

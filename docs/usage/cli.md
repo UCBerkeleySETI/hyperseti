@@ -54,7 +54,7 @@ The options are:
 | `--gpu_id`, `-g` | `0` | GPU, or a comma-separated list (`0,1`) to run one worker per GPU: over gulps for one file, over files for several. |
 | `--no-prefetch` | off | Don't read the next gulp while the GPU searches the current one. |
 | `--output`, `-o`, `--output_csv_path` | `<input stem>.hitdb`, or `hits.hitdb` for several inputs | Output file. The extension sets the [format](outputs.md) unless `-t` is given. |
-| `--output-type`, `-t` | from extension | `csv`, `dat`, `hits` or `hitdb`. |
+| `--output-type`, `-t` | from extension | `csv`, `dat`, `hits`, `stamps` or `hitdb`. |
 | `--out-dir` | - | With several inputs, also write one file per input here. |
 | `--per-file-type` | `csv` | Type of those per-input files: `csv`, `dat` or `hits`. |
 | `--no-overwrite-obs` | off | Fail instead of replacing an observation already in the hit database. |

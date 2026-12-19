@@ -13,12 +13,11 @@ apply_boxcar() is the older interface, kept for compatibility.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.ndimage import uniform_filter1d as _cpu_uniform_filter1d
 
-from .gpu import is_cupy_array
+from .gpu import array_module, uniform_filter1d_for
 from .log import get_logger
 
 logger = get_logger('hyperseti.filter')
@@ -27,14 +26,6 @@ if TYPE_CHECKING:
     import cupy as cp
 
 BOXCAR_NORMS = ('sum', 'mean', 'unit_noise')
-
-
-def _uniform_filter1d(data: np.ndarray | cp.ndarray) -> Callable:
-    """Return the uniform_filter1d function (cupyx or scipy) matching the backend of data."""
-    if is_cupy_array(data):
-        from cupyx.scipy.ndimage import uniform_filter1d
-        return uniform_filter1d
-    return _cpu_uniform_filter1d
 
 
 def boxcar_filter(data: np.ndarray | cp.ndarray, width: int, axis: int = -1,
@@ -63,7 +54,10 @@ def boxcar_filter(data: np.ndarray | cp.ndarray, width: int, axis: int = -1,
         raise ValueError(f"boxcar_filter: width must be >= 1, got {width}")
     if width == 1:
         return data
-    out = _uniform_filter1d(data)(data, size=width, axis=axis, mode=mode)
+    xp = array_module(data)
+    out_dtype = data.dtype if xp.issubdtype(data.dtype, xp.floating) else xp.float32
+    work = data.astype(out_dtype, copy=False)
+    out = uniform_filter1d_for(work)(work, size=width, axis=axis, mode=mode)
     if norm == 'sum':
         out = out * width
     elif norm == 'unit_noise':
@@ -114,11 +108,11 @@ def matched_filter_norm(boxcar_size: int, n_smear: int | np.ndarray) -> np.ndarr
 
 def apply_boxcar(data: np.ndarray | cp.ndarray, boxcar_size: int = 1, axis: int = 1,
                  mode: str = 'gaussian') -> np.ndarray | cp.ndarray:
-    """ Apply moving boxcar filter (older interface to boxcar_filter).
+    """ Apply moving boxcar filter with zero-padded edge normalization.
 
-    Unlike boxcar_filter, the edges are zero-padded, and for 'mean' and 'gaussian' each
-    output sample is rescaled by the fraction of the window that lies inside the array,
-    so edge samples are not biased low.
+    Unlike ``boxcar_filter``, the edges are zero-padded, and for ``'mean'`` and
+    ``'gaussian'`` each output sample is rescaled by the fraction of the window that
+    lies inside the array, so edge samples are not biased low.
 
     Args:
         data (np.ndarray or cp.ndarray): Data to apply boxcar to.
@@ -131,29 +125,26 @@ def apply_boxcar(data: np.ndarray | cp.ndarray, boxcar_size: int = 1, axis: int 
         np.ndarray or cp.ndarray: Data after boxcar filtering, same backend as the input.
 
     Raises:
-        RuntimeError: if mode is not 'sum', 'mean' or 'gaussian'.
+        ValueError: if mode is not 'sum', 'mean' or 'gaussian'.
     """
     logger.debug(f"apply_boxcar: Running boxcar mode {mode} with size {boxcar_size}")
     if mode not in ('sum', 'mean', 'gaussian'):
-        raise RuntimeError("Unknown mode. Only modes sum, mean or gaussian supported.")
+        raise ValueError(f"Unknown mode '{mode}'. Only modes 'sum', 'mean' or 'gaussian' supported.")
     boxcar_size = int(boxcar_size)
     if boxcar_size <= 1 or data.ndim == 0 or data.shape[axis] == 0:
         return data
 
     t0 = time.time()
-    if is_cupy_array(data):
-        from .gpu import cp as xp
-        from cupyx.scipy.ndimage import uniform_filter1d
-    else:
-        xp = np
-        uniform_filter1d = _cpu_uniform_filter1d
+    xp = array_module(data)
+    uniform_filter1d = uniform_filter1d_for(data)
 
     ax = axis % data.ndim
     n = data.shape[ax]
     out_dtype = data.dtype if xp.issubdtype(data.dtype, xp.floating) else xp.float32
+    work = data.astype(out_dtype, copy=False)
 
     # Zero-padded constant boundary avoids reflecting edge samples and inflating edge noise by sqrt(2).
-    data = uniform_filter1d(data, size=boxcar_size, axis=ax, mode='constant', cval=0.0)
+    data = uniform_filter1d(work, size=boxcar_size, axis=ax, mode='constant', cval=0.0)
     if mode == 'sum':
         data = data * boxcar_size
     else:

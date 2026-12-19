@@ -17,15 +17,6 @@ from hyperseti.io.hit_db import HitDatabase
 
 from hyperseti.test_data import voyager_h5, tmp_file, VOYAGER_CARRIER_IDX
 
-# Other parameters:
-GULP_SIZE = 1048576
-MAX_DRIFT_RATE = 4.0
-MIN_DRIFT_RATE = 0.0
-SNR_THRESHOLD = 20.0
-N_BOXCAR = 2
-KERNEL = "dedoppler"
-GPU_ID = 0
-
 
 def test_with_voyager():
     try:
@@ -43,7 +34,7 @@ def test_with_voyager():
                 'kernel': 'ddsk',
                 'max_dd': 5.0,
                 'min_dd': None,
-                'apply_smearing_corr': False, # Use either this OR pipeline/merge_boxcar_trials
+                'apply_smearing_corr': False,
                 'plan': 'stepped'
             },
             'hitsearch': {

@@ -19,7 +19,7 @@ Before comparing hits across scans, `check_cadence` verifies that every scan sha
 
 1. **Drift-rate discretization**: Cadence filters extrapolate or compare hit trajectories across scans spanning
    several minutes. Using the [`optimal` dedoppler plan](dedoppler.md#drift-rate-plans) keeps drift-rate
-   quantization at the fine resolution $\Delta\dot{f} = \Delta f / t_{\text{obs}}$, whereas the `stepped` plan's
+   quantization at the fine resolution $\Delta\dot{f} = \Delta f / [(N_{\text{time}} - 1) t]$, whereas the `stepped` plan's
    coarser high-drift steps can shift extrapolated frequencies outside matching tolerances.
 2. **Stationary (zero-drift) tones**: Signals with zero frequency drift relative to the observer are almost
    always terrestrial or instrumental RFI (such as local oscillator leakage or unshifted carriers), because

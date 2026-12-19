@@ -19,7 +19,7 @@ import hyperseti
 
 cadence = hyperseti.find_et_cadence(
     filenames,
-    config='cadence',                # built-in cadence preset (uses plan='optimal')
+    pipeline_config='cadence',       # built-in cadence preset (uses plan='optimal')
     pattern='ABACAD',
     off_threshold=10,                # lower threshold for OFFs
     method='seticore',               # event search method
@@ -32,7 +32,7 @@ events, scans = cadence              # tuple unpacking works, or use cadence.eve
 The arguments are:
 
 * `filenames`: the scans, in time order.
-* `config`: the [pipeline config](config.md), preset name (`'cadence'`, `'gbt'`, ...), YAML path, or `None` (defaults to `'cadence'`).
+* `pipeline_config`: the [pipeline config](config.md), preset name (`'cadence'`, `'gbt'`, ...), YAML path, or `None` (defaults to `'cadence'`).
 * `pattern`: the cadence, as a string with one letter per scan, in which the first letter marks the ON scans, or as a list of booleans (`True` for ON).
 * `off_threshold`: the hitsearch threshold for OFF scans. A lower threshold than the ON scans' makes the OFF veto stricter, because weaker interference in an OFF scan then counts against an event; seticore2 uses 5. By default, OFF scans use the same threshold as ON scans.
 * `method` and `method_kwargs`: the event search method and its settings, described below.
@@ -46,7 +46,7 @@ All scans must have the same channel width and sampling time, or `find_et_cadenc
 warning if the scans have different numbers of time steps, if the ON scans have different source names, or
 if an OFF scan has the ON source name.
 
-Use the `optimal` [dedoppler plan](../pipeline/dedoppler.md#drift-rate-plans) for cadence searches, and set a non-zero `drift_tol` (e.g. `0.05` Hz/s) for real spacecraft or accelerating targets. For example, across the 25-minute 6-scan Green Bank Telescope cadence of Voyager 1, Earth's rotation causes Voyager's drift rate to accelerate from `-0.3635 Hz/s` in scan 0 to `-0.4305 Hz/s` in scan 4 ($\ddot{f} \approx -5.3\times 10^{-5}\text{ Hz/s}^2$). A fixed linear extrapolation (`drift_tol=0.0`) misses scan 4 by ~12.5 channels (`> wiggle_on=10`) and returns 0 events, whereas `drift_tol=0.05` recovers the Voyager carrier cleanly (see [Tutorial 2](../tutorials/02_voyager_cadence.ipynb)).
+Use the `optimal` [dedoppler plan](../pipeline/dedoppler.md#drift-rate-plans) for cadence searches, and set a non-zero `drift_tol` (e.g. `0.05` Hz/s) for real spacecraft or accelerating targets. For example, across the 21-minute 6-scan Green Bank Telescope cadence of Voyager 1, Earth's rotation causes Voyager's drift rate to accelerate from `-0.3674 Hz/s` in scan 0 to `-0.4286 Hz/s` in scan 4 ($\ddot{f} \approx -4.8\times 10^{-5}\text{ Hz/s}^2$). This shifts the arrival frequency in scan 4 by ~10 channels relative to linear extrapolation from scan 0 (right at `wiggle_on=10`), so setting `drift_tol=0.05` gives safe headroom across longer cadences or faster-accelerating targets (see [Tutorial 2](../tutorials/02_voyager_cadence.ipynb)).
 
 If you [screen](screening.md) hits with `drop: False`, the hits that fail screening still take part in the
 event search, including in the OFF-scan veto.

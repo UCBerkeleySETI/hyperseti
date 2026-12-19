@@ -21,9 +21,11 @@ import numpy as np
 import pandas as pd
 from ._lazy import pyplot as plt   # imported on first use
 
+from .coarse_channel import gulp_channel_offset
 from .data_array import DataArray
 from .gpu import to_numpy
 from .log import get_logger
+from .normalize import MAD_TO_STD
 
 logger = get_logger('hyperseti.plotting')
 
@@ -52,13 +54,6 @@ _YLABELS = {
     'timestep': "Time step",
     'time_elapsed': "Elapsed time (s)",
 }
-
-
-def _channel_origin(data_array: DataArray) -> int:
-    """Return global start channel index of data_array (0 if unsliced)."""
-    if data_array.slice_info is not None and data_array.slice_info[-1].start is not None:
-        return int(data_array.slice_info[-1].start)
-    return 0
 
 
 def _compute_edges(centers: np.ndarray) -> np.ndarray:
@@ -319,16 +314,10 @@ def _plot_axes(data_array: DataArray, xaxis: str, yaxis: str, fbin=None,
         drift_rates = np.asarray(data_array.drift_rate, dtype='float64')
 
     return PlotAxes(
-        xaxis=xaxis, yaxis=yaxis, c0=_channel_origin(data_array), n_chan=n_chan,
+        xaxis=xaxis, yaxis=yaxis, c0=gulp_channel_offset(data_array), n_chan=n_chan,
         f_start_mhz=f_start, f_step_mhz=f_step, f_ref_mhz=float(f_ref), n_rows=n_rows,
         fbin=fbin, tsamp=tsamp, duration=duration, drift_rates=drift_rates,
     )
-
-
-def _axis_info(data_array: DataArray, xaxis: str, yaxis: str) -> tuple:
-    """Compute (extent, xlabel, ylabel, plot_axes) for imshow / pcolormesh."""
-    pa = _plot_axes(data_array, xaxis, yaxis)
-    return pa.extent, pa.xlabel, pa.ylabel, pa
 
 
 def _get_extent(data_array: DataArray, xaxis: str, yaxis: str) -> tuple:
@@ -549,7 +538,8 @@ def imshow_waterfall(data_array: DataArray, xaxis: str = 'channel', yaxis: str =
 def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 0,
                   reduce: str = 'mean', ax: Axes | None = None, fbin: int | str | None = None,
                   fbin_func: str = 'max', f_ref: float | None = None, log: bool = False,
-                  show_labels: bool = True, **kwargs) -> tuple[Figure, Axes]:
+                  show_labels: bool = True, figsize: tuple[float, float] | None = None,
+                  **kwargs) -> tuple[Figure, Axes]:
     """Plot a 1D spectrum: a waterfall or dedoppler DataArray reduced over its first axis.
 
     Args:
@@ -562,16 +552,25 @@ def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 
         fbin, fbin_func, f_ref: As for imshow_waterfall.
         log (bool): Plot the y-axis on a log scale.
         show_labels (bool): Label the axes.
+        figsize (tuple): Optional figure size when creating a new figure (``ax=None``).
         ``**kwargs``: Passed to ax.plot.
 
     Returns:
         (fig, ax): Matplotlib figure and axes. hits can be added with overlay_hits(), which
         draws vertical lines at hit frequencies.
     """
-    yaxis = 'timestep' if 'time' in data_array.dims else 'driftidx'
+    if 'time' in data_array.dims:
+        yaxis = 'timestep'
+    elif 'drift_rate' in data_array.dims:
+        yaxis = 'driftidx'
+    else:
+        raise ValueError(f"plot_spectrum expects a 'time' or 'drift_rate' dimension, got dims={data_array.dims}")
     pa = _plot_axes(data_array, xaxis, yaxis, fbin=fbin, f_ref=f_ref)
     pa.yaxis = 'spectrum'
-    fig, ax = _get_ax(ax)
+    if ax is None and figsize is not None:
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig, ax = _get_ax(ax)
 
     reducers = {'mean': np.nanmean, 'max': np.nanmax, 'sum': np.nansum, 'std': np.nanstd}
     if reduce not in reducers:
@@ -640,7 +639,9 @@ def _raw_plot_axes(hits: pd.DataFrame, xaxis: str, yaxis: str) -> PlotAxes:
             f"imshow_dedopp (which records the reference channel, frequency and time step). "
             f"Use xaxis='frequency_mhz' (or 'channel' on dedoppler axes) to overlay onto other axes."
         )
-    duration = float(hits['duration'].iloc[0]) if 'duration' in hits.columns and len(hits) else None
+    duration = float(hits['duration'].iloc[0]) if (
+        'duration' in hits.columns and len(hits) and pd.notna(hits['duration'].iloc[0])
+    ) else None
     return PlotAxes(xaxis=xaxis, yaxis=yaxis, c0=0, n_chan=0, f_start_mhz=0.0, f_step_mhz=1.0,
                     f_ref_mhz=0.0, n_rows=0, duration=duration)
 
@@ -866,14 +867,14 @@ def _event_window(ev: pd.DataFrame, scans: list, padding: int):
 
 
 def _normalize_cutout_snr(cutout: DataArray, beam_id: int) -> DataArray:
-    """Normalize a 2D/3D waterfall cutout robustly to per-sample S/N units (median / 1.4826*MAD)."""
+    """Normalize a 2D/3D waterfall cutout robustly to per-sample S/N units (median / MAD)."""
     arr = np.asarray(cutout.data, dtype='float32').copy()
     sub = arr[:, beam_id, :] if arr.ndim == 3 else arr
     finite = sub[np.isfinite(sub)]
     if finite.size == 0:
         return cutout
     med = float(np.median(finite))
-    mad = 1.4826 * float(np.median(np.abs(finite - med)))
+    mad = MAD_TO_STD * float(np.median(np.abs(finite - med)))
     spread = mad if mad > 0 else float(np.std(finite))
     if spread > 0:
         sub = (sub - med) / spread
@@ -957,8 +958,13 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
     fig, axes = plt.subplots(n_scans, 1, figsize=figsize, sharex=True, squeeze=False)
     axes = axes[:, 0]
 
-    beam_ids = [int(matched_by_scan[i].get('beam_idx', 0)) if i in matched_by_scan else 0
-                for i in range(n_scans)]
+    default_beam = int(ev.iloc[0]['beam_idx']) if ('beam_idx' in ev.columns and pd.notna(ev.iloc[0]['beam_idx'])) else 0
+    beam_ids = [
+        int(matched_by_scan[i]['beam_idx'])
+        if (i in matched_by_scan and 'beam_idx' in matched_by_scan[i].index and pd.notna(matched_by_scan[i]['beam_idx']))
+        else default_beam
+        for i in range(n_scans)
+    ]
 
     # Read all cutouts first, so share_clim can set one colour scale before drawing
     cutouts = []
@@ -972,13 +978,15 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
             continue
 
         owned = data_arrays is None
-        ds = data_arrays[idx] if not owned else load_data(_resolve_scan_path(scan, data_dir))
+        ds = data_arrays[idx] if not owned else load_data(scan.resolve_path(data_dir))
         try:
             cutout = ds.sel({'frequency': slice(chan_lo, chan_hi)}, space='cpu')
             cutout.data = np.array(cutout.data)   # Own the data, so the file can be closed
         finally:
             if owned:
                 ds.close()
+        if idx not in matched_by_scan and cutout.data.ndim == 3 and beam_ids[idx] >= cutout.shape[1]:
+            beam_ids[idx] = 0
         if normalize:
             cutout = _normalize_cutout_snr(cutout, beam_ids[idx])
         cutouts.append(cutout)
@@ -987,10 +995,11 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
     if share_clim and percentile is not None:
         fbin_opt = kwargs.get('fbin', None)
         fbin_func_opt = kwargs.get('fbin_func', 'max')
+        transform_opt = kwargs.get('transform', kwargs.get('apply_transform'))
         stack = [
             _prepare_image(
                 co, b, _resolve_fbin(fbin_opt, co.shape[-1]), fbin_func_opt,
-                kwargs.get('transform'), kwargs.get('log', False),
+                transform_opt, kwargs.get('log', False),
             ).ravel()
             for co, b in zip(cutouts, beam_ids) if co is not None
         ]
@@ -1028,6 +1037,8 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
 
         if overlay_all_hits and scan.hits is not None and len(scan.hits):
             in_win = scan.hits[(scan.hits['f_start'] >= f_win_lo) & (scan.hits['f_start'] <= f_win_hi)]
+            if 'beam_idx' in in_win.columns:
+                in_win = in_win[in_win['beam_idx'] == beam_ids[idx]]
             if len(in_win):
                 overlay_hits(in_win, ax=ax, c='cyan', marker='o', linestyle=':', alpha=0.55)
 
@@ -1086,6 +1097,10 @@ def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: Dat
     dd_kw = dict(kwargs)
     wf_kw.setdefault('beam_id', beam_id)
     dd_kw.setdefault('beam_id', beam_id)
+    if xaxis == 'frequency' and 'f_ref' not in kwargs:
+        f_ref = _plot_axes(waterfall, xaxis, yaxis, fbin=wf_kw.get('fbin')).f_ref_mhz
+        wf_kw['f_ref'] = f_ref
+        dd_kw['f_ref'] = f_ref
 
     imshow_waterfall(waterfall, xaxis=xaxis, yaxis=yaxis, ax=axes[0], title='Waterfall', **wf_kw)
     imshow_dedopp(dedopp, xaxis=xaxis, yaxis='driftrate', ax=axes[1], title='Dedoppler S/N', **dd_kw)
@@ -1133,33 +1148,42 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
         return fig, axes
 
     # 1. Frequency vs drift rate
-    plot_hits(hits, ax=axes[0, 0], log_color=True)
+    if 'f_start' in hits.columns and 'drift_rate' in hits.columns:
+        plot_hits(hits, ax=axes[0, 0], log_color=True)
+    else:
+        axes[0, 0].text(0.5, 0.5, "Missing f_start / drift_rate", transform=axes[0, 0].transAxes, ha='center', va='center')
     axes[0, 0].set_title("Hits in (frequency, drift rate)", fontsize=10)
 
     # 2. SNR histogram
     ax_snr = axes[0, 1]
-    snr = hits['snr'].to_numpy(dtype='float64')
-    snr = snr[np.isfinite(snr)]
-    if snr.size > 0:
-        n_bins = min(40, max(5, int(np.sqrt(snr.size)) + 2))
-        ax_snr.hist(snr, bins=n_bins, color='steelblue', edgecolor='white', alpha=0.85)
-        ax_snr.set_yscale('log')
-        med_snr = float(np.median(snr))
-        ax_snr.axvline(med_snr, color='darkorange', ls='--', lw=1.2, label=f"median={med_snr:.1f}")
-        ax_snr.legend(fontsize=8)
+    if 'snr' in hits.columns:
+        snr = hits['snr'].to_numpy(dtype='float64')
+        snr = snr[np.isfinite(snr)]
+        if snr.size > 0:
+            n_bins = min(40, max(5, int(np.sqrt(snr.size)) + 2))
+            ax_snr.hist(snr, bins=n_bins, color='steelblue', edgecolor='white', alpha=0.85)
+            ax_snr.set_yscale('log')
+            med_snr = float(np.median(snr))
+            ax_snr.axvline(med_snr, color='darkorange', ls='--', lw=1.2, label=f"median={med_snr:.1f}")
+            ax_snr.legend(fontsize=8)
+    else:
+        ax_snr.text(0.5, 0.5, "Missing snr column", transform=ax_snr.transAxes, ha='center', va='center')
     ax_snr.set_xlabel("S/N")
     ax_snr.set_ylabel("Count")
     ax_snr.set_title("S/N distribution", fontsize=10)
 
     # 3. Drift rate histogram
     ax_dr = axes[1, 0]
-    dr = hits['drift_rate'].to_numpy(dtype='float64')
-    dr = dr[np.isfinite(dr)]
-    if dr.size > 0:
-        n_bins = min(40, max(5, int(np.sqrt(dr.size)) + 2))
-        ax_dr.hist(dr, bins=n_bins, color='teal', edgecolor='white', alpha=0.85)
-        ax_dr.axvline(0.0, color='crimson', ls=':', lw=1.2, label="0 Hz/s")
-        ax_dr.legend(fontsize=8)
+    if 'drift_rate' in hits.columns:
+        dr = hits['drift_rate'].to_numpy(dtype='float64')
+        dr = dr[np.isfinite(dr)]
+        if dr.size > 0:
+            n_bins = min(40, max(5, int(np.sqrt(dr.size)) + 2))
+            ax_dr.hist(dr, bins=n_bins, color='teal', edgecolor='white', alpha=0.85)
+            ax_dr.axvline(0.0, color='crimson', ls=':', lw=1.2, label="0 Hz/s")
+            ax_dr.legend(fontsize=8)
+    else:
+        ax_dr.text(0.5, 0.5, "Missing drift_rate column", transform=ax_dr.transAxes, ha='center', va='center')
     ax_dr.set_xlabel("Drift rate (Hz/s)")
     ax_dr.set_ylabel("Count")
     ax_dr.set_title("Drift rate distribution", fontsize=10)
@@ -1167,7 +1191,7 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
     # 4. SK vs SNR (or boxcar_size fallback)
     ax_sk = axes[1, 1]
     sk_col = 'hit_sk' if 'hit_sk' in hits.columns else ('ddsk' if 'ddsk' in hits.columns else None)
-    if sk_col is not None:
+    if sk_col is not None and 'snr' in hits.columns:
         x_vals = hits['snr'].to_numpy(dtype='float64')
         y_vals = hits[sk_col].to_numpy(dtype='float64')
         fin = np.isfinite(x_vals) & np.isfinite(y_vals) & (x_vals > 0)
@@ -1181,16 +1205,21 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
         elif fin.any():
             ax_sk.scatter(x_vals[fin], y_vals[fin], s=18, c='slateblue', alpha=0.8)
         ax_sk.axhline(1.0, color='gray', ls='--', lw=1.0, alpha=0.7)
-        ax_sk.set_xscale('log')
-        if fin.any() and np.min(y_vals[fin]) > 0:
-            ax_sk.set_yscale('log')
+        if fin.any():
+            ax_sk.set_xscale('log')
+            if np.min(y_vals[fin]) > 0:
+                ax_sk.set_yscale('log')
         ax_sk.set_xlabel("S/N")
         ax_sk.set_ylabel(sk_col)
         ax_sk.set_title(f"{sk_col} vs S/N", fontsize=10)
-    elif 'boxcar_size' in hits.columns:
-        ax_sk.scatter(hits['snr'], hits['boxcar_size'], s=18, c='slateblue', alpha=0.8)
-        ax_sk.set_xscale('log')
-        ax_sk.set_yscale('log')
+    elif 'boxcar_size' in hits.columns and 'snr' in hits.columns:
+        x_vals = hits['snr'].to_numpy(dtype='float64')
+        y_vals = hits['boxcar_size'].to_numpy(dtype='float64')
+        fin = np.isfinite(x_vals) & np.isfinite(y_vals) & (x_vals > 0) & (y_vals > 0)
+        if fin.any():
+            ax_sk.scatter(x_vals[fin], y_vals[fin], s=18, c='slateblue', alpha=0.8)
+            ax_sk.set_xscale('log')
+            ax_sk.set_yscale('log')
         ax_sk.set_xlabel("S/N")
         ax_sk.set_ylabel("boxcar_size")
         ax_sk.set_title("Boxcar width vs S/N", fontsize=10)
@@ -1229,7 +1258,11 @@ def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (1
     if len(hits) == 0:
         ax_bar.text(0.5, 0.5, "No hits", transform=ax_bar.transAxes, ha='center', va='center')
         ax_sc.text(0.5, 0.5, "No hits", transform=ax_sc.transAxes, ha='center', va='center')
-        fig.tight_layout()
+        if title:
+            fig.suptitle(title, fontsize=11)
+            fig.tight_layout(rect=[0, 0, 1, 0.94])
+        else:
+            fig.tight_layout()
         return fig, (ax_bar, ax_sc)
 
     flags = hits['screen_flags'].to_numpy(dtype='int64')
@@ -1288,8 +1321,17 @@ def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[f
     if labeled_hits is None or len(labeled_hits) == 0:
         for ax in (ax_fd, ax_prop):
             ax.text(0.5, 0.5, "No hits", transform=ax.transAxes, ha='center', va='center')
-        fig.tight_layout()
+        if title:
+            fig.suptitle(title, fontsize=11)
+            fig.tight_layout(rect=[0, 0, 1, 0.94])
+        else:
+            fig.tight_layout()
         return fig, (ax_fd, ax_prop)
+
+    required = {'is_event', 'is_rfi', 'rfi_reason', 'f_start', 'drift_rate'}
+    missing = required - set(labeled_hits.columns)
+    if missing:
+        raise ValueError(f"plot_cadence_diagnostics missing required columns {sorted(missing)}")
 
     df = labeled_hits
     categories = np.where(df['is_event'].to_numpy(dtype=bool), 'event',
@@ -1347,6 +1389,8 @@ def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[f
 
 def _resolve_scan_path(scan, data_dir):
     """Path to a scan's file, looked up in data_dir if it has moved."""
+    if hasattr(scan, 'resolve_path'):
+        return scan.resolve_path(data_dir)
     path = scan.filename
     if data_dir is not None:
         candidate = os.path.join(os.fspath(data_dir), os.path.basename(path))

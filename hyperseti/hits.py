@@ -7,66 +7,15 @@ import numpy as np
 import pandas as pd
 
 from .data_array import DataArray
-from .gpu import HAS_CUPY, cp, is_cupy_array, require_cupy, to_numpy
+from .dedoppler import drift_denominator
+from .gpu import cp, is_cupy_array, require_cupy, to_numpy
 from .log import get_logger
 
 logger = get_logger('hyperseti.hits')
 
 if TYPE_CHECKING:
     from .kernels.peak_finder import PeakFinderMan
-
-_SIGNAL_EXTENT_KERNEL = None
-_EXTENT_BLOCK = 256
-
-
-def _get_signal_extent_kernel():
-    """Compile (once) and return the CUDA kernel used by ``get_signal_extents``."""
-    global _SIGNAL_EXTENT_KERNEL
-    if _SIGNAL_EXTENT_KERNEL is None:
-        cupy = require_cupy("get_signal_extents")
-        _SIGNAL_EXTENT_KERNEL = cupy.RawKernel(r'''
-        extern "C" __global__
-        void signalExtentKernel(const float* __restrict__ data,
-                                const int* __restrict__ didx,
-                                const int* __restrict__ bidx,
-                                const int* __restrict__ gidx,
-                                int* __restrict__ edge_l,
-                                int* __restrict__ edge_u,
-                                const int D, const int B, const int F,
-                                const float threshold, const int max_extent,
-                                const int N)
-        {
-            const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-            if (tid >= N) return;
-
-            const int d0 = didx[tid];
-            const int p0 = bidx[tid];
-            const int g0 = gidx[tid];
-            const long long row = ((long long)d0 * B + p0) * F;
-
-            const int stop_u = min(g0 + max_extent, F);
-            int eu = stop_u - g0;
-            for (int f = g0; f < stop_u; f++) {
-                if (!(data[row + f] > threshold)) {
-                    eu = f - g0;
-                    break;
-                }
-            }
-
-            const int start_l = max(g0 - max_extent, 0);
-            int el = start_l - g0;
-            for (int f = g0; f >= start_l; f--) {
-                if (!(data[row + f] > threshold)) {
-                    el = f - g0;
-                    break;
-                }
-            }
-
-            edge_l[tid] = el;
-            edge_u[tid] = eu;
-        }
-        ''', 'signalExtentKernel')
-    return _SIGNAL_EXTENT_KERNEL
+    from .kernels.signal_extent import SignalExtentMan
 
 
 def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
@@ -84,10 +33,10 @@ def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
         'drift_rate': pd.Series([], dtype='float64'),
         'f_start': pd.Series([], dtype='float64'),
         'snr': pd.Series([], dtype='float64'),
-        'driftrate_idx': pd.Series([], dtype='int'),
-        'channel_idx': pd.Series([], dtype='int'),
-        'beam_idx': pd.Series([], dtype='int'),
-        'boxcar_size': pd.Series([], dtype='int'),
+        'driftrate_idx': pd.Series([], dtype='int32'),
+        'channel_idx': pd.Series([], dtype='int32'),
+        'beam_idx': pd.Series([], dtype='int32'),
+        'boxcar_size': pd.Series([], dtype='int32'),
     }
     if sk_col:
         cols['ddsk'] = pd.Series([], dtype='float64')
@@ -186,9 +135,9 @@ def get_signal_extent(data: np.ndarray | cp.ndarray, d0: int, p0: int, g0: int,
         offset of the scan limit is returned.
 
     Raises:
-        RuntimeError: If the value at the peak is below ``threshold``.
+        RuntimeError: If the value at the peak is below ``threshold`` or NaN.
     """
-    if data[d0, p0, g0] < threshold:
+    if not (data[d0, p0, g0] >= threshold):
         raise RuntimeError("Signal < threshold. Check indexing is correct")
 
     N_chan = data.shape[2]
@@ -215,11 +164,12 @@ def get_signal_extent(data: np.ndarray | cp.ndarray, d0: int, p0: int, g0: int,
 
 
 def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame,
-                       threshold: float = 10, max_extent: int = 512) -> tuple[np.ndarray, np.ndarray]:
+                       threshold: float = 10, max_extent: int = 512,
+                       mm: SignalExtentMan | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Find lower and upper channel extents for all hits in a single GPU pass (or CPU loop).
 
-    The GPU kernel is used when the data are a CuPy array; otherwise
-    ``get_signal_extent`` is called per hit. Both give the same result.
+    The GPU kernel (``SignalExtentMan``) is used when the data are a CuPy array;
+    otherwise ``get_signal_extent`` is called per hit. Both give the same result.
 
     Args:
         dedopp_array (DataArray): Dedoppler array, shape (drift, beam, frequency).
@@ -227,13 +177,15 @@ def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame,
             ``gulp_channel_idx`` columns.
         threshold (float): S/N level that defines the signal edge.
         max_extent (int): Maximum number of channels to scan on each side.
+        mm (SignalExtentMan): Optional kernel manager to reuse; a new one is created
+            if ``None``.
 
     Returns:
         (np.ndarray, np.ndarray): int32 ``(edge_l, edge_u)`` per hit, as in
         ``get_signal_extent``.
 
     Raises:
-        RuntimeError: If any hit's peak value is below ``threshold``.
+        RuntimeError: If any hit's peak value is below ``threshold`` or NaN.
     """
     n_hits = len(hits)
     if n_hits == 0:
@@ -244,25 +196,11 @@ def get_signal_extents(dedopp_array: DataArray, hits: pd.DataFrame,
     g_col = hits['gulp_channel_idx'].to_numpy(dtype='int32')
     data = dedopp_array.data
 
-    if is_cupy_array(data) and HAS_CUPY:
-        d_gpu = cp.ascontiguousarray(data, dtype=cp.float32)
-        D, B, F = d_gpu.shape
-        didx_g = cp.asarray(d_col, dtype=cp.int32)
-        bidx_g = cp.asarray(p_col, dtype=cp.int32)
-        gidx_g = cp.asarray(g_col, dtype=cp.int32)
-        if bool((d_gpu[didx_g, bidx_g, gidx_g] < threshold).any()):
-            raise RuntimeError("Signal < threshold. Check indexing is correct")
-        edge_l_g = cp.empty(n_hits, dtype=cp.int32)
-        edge_u_g = cp.empty(n_hits, dtype=cp.int32)
-        grid = (n_hits + _EXTENT_BLOCK - 1) // _EXTENT_BLOCK
-        kern = _get_signal_extent_kernel()
-        kern(
-            (grid,), (_EXTENT_BLOCK,),
-            (d_gpu, didx_g, bidx_g, gidx_g, edge_l_g, edge_u_g,
-             np.int32(D), np.int32(B), np.int32(F),
-             np.float32(threshold), np.int32(max_extent), np.int32(n_hits)),
-        )
-        return cp.asnumpy(edge_l_g), cp.asnumpy(edge_u_g)
+    if is_cupy_array(data):
+        from .kernels.signal_extent import SignalExtentMan
+        se = mm if isinstance(mm, SignalExtentMan) else SignalExtentMan()
+        se.init(n_hits)
+        return se.execute(data, d_col, p_col, g_col, threshold=threshold, max_extent=max_extent)
 
     edges_l = np.zeros(n_hits, dtype='int32')
     edges_u = np.zeros(n_hits, dtype='int32')
@@ -288,7 +226,7 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
     hits['duration'] = duration
     # Frequency on the drift path at the centre of the last time sample
     n_int = int(attrs.get('n_integration', 1))
-    path_len = duration * max(n_int - 1, 1) / max(n_int, 1)
+    path_len = duration * drift_denominator(n_int) / max(n_int, 1)
     hits['f_end'] = hits['f_start'] + hits['drift_rate'] * path_len / 1e6
 
     nfpc = get_nfpc(dedopp_array)
@@ -303,6 +241,7 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
 
 def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int = 100,
               sk_data: DataArray | cp.ndarray | None = None, mm: PeakFinderMan | None = None,
+              mm_extent: SignalExtentMan | None = None,
               **kwargs) -> pd.DataFrame | None:
     """Search for hits using custom relative maxima kernel.
 
@@ -322,12 +261,16 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
             shape; if given, a ``ddsk`` column is added with its value at each hit.
         mm (PeakFinderMan): Optional kernel manager to reuse; a new one is created if
             ``None``.
-        ``**kwargs``: Accepted and ignored.
+        mm_extent (SignalExtentMan): Optional extent kernel manager to reuse.
+        ``**kwargs``: Accepted for legacy compatibility (unexpected keys emit a warning).
 
     Returns:
         pd.DataFrame | None: One row per hit, or ``None`` if no hits were found in any
         beam.
     """
+    extra = {k for k in kwargs if k != 'merge_boxcar_trials'}
+    if extra:
+        logger.warning(f"hitsearch: ignoring unrecognized keyword argument(s): {sorted(extra)}")
     cupy = require_cupy("hitsearch")
     from .kernels.peak_finder import PeakFinderMan
 
@@ -341,9 +284,9 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
     pf = mm if isinstance(mm, PeakFinderMan) else PeakFinderMan()
     pf.init(N_chan=dedopp_array.shape[2], N_time=dedopp_array.shape[0], K=K)
 
-    t0 = time.time()
     dfs = []
     for beam_idx in range(dedopp_data.shape[1]):
+        t0 = time.time()
         intensity, fcoords, dcoords = pf.hitsearch(
             dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance,
         )
@@ -385,7 +328,9 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
             results = _add_hit_extent_columns(results, dedopp_array)
 
             threshold_ex = min(float(threshold), max(5.0, float(threshold) / 2.0))
-            edges_l, edges_u = get_signal_extents(dedopp_array, results, threshold=threshold_ex)
+            edges_l, edges_u = get_signal_extents(
+                dedopp_array, results, threshold=threshold_ex, mm=mm_extent,
+            )
             results['extent_lower'] = edges_l
             results['extent_upper'] = edges_u
             results['signal_extent'] = (

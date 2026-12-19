@@ -25,6 +25,7 @@ Bundled methods:
 """
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Sequence
@@ -33,22 +34,20 @@ import numpy as np
 import pandas as pd
 
 from .log import get_logger
-from .cadence_cluster import (
-    midpoint_frequency_diff,
-    find_frequency_combs,
-    cluster_tracks_hdbscan,
-    summarize_tracks,
-    cluster_track_properties_hdbscan,
-    prefilter_candidates,
-    fast_group_off_tracks,
-    _resolve_sk_column,
-    _transform_sk,
-    _extract_extra_features,
-)
 logger = get_logger('hyperseti.cadence')
 
+_CLUSTER_EXPORTS = {'midpoint_frequency_diff', 'find_frequency_combs', 'prefilter_candidates'}
+
+
+def __getattr__(name: str):
+    """Lazy re-export of clustering utilities so importing cadence stays light."""
+    if name in _CLUSTER_EXPORTS:
+        from . import cadence_cluster
+        return getattr(cadence_cluster, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 if TYPE_CHECKING:
-    import os
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from .data_array import DataArray
@@ -75,6 +74,15 @@ class Scan:
     def duration(self) -> float:
         """Scan length, n_time * tsamp (s)."""
         return self.n_time * self.tsamp
+
+    def resolve_path(self, data_dir: str | os.PathLike | None = None) -> str:
+        """Return path to this scan's data file, looking in ``data_dir`` by basename if moved."""
+        path = self.filename
+        if data_dir is not None:
+            candidate = os.path.join(os.fspath(data_dir), os.path.basename(path))
+            if os.path.exists(candidate):
+                path = candidate
+        return path
 
     @classmethod
     def from_data_array(cls, hits: pd.DataFrame, data_array: DataArray, is_on: bool) -> Scan:
@@ -129,14 +137,23 @@ class EventSearch(ABC):
         """ Empty events table with the required columns
 
         Args:
-            extra_columns (sequence of str): columns to add after EVENT_COLUMNS
-                (int64, like event_id and scan_idx).
+            extra_columns (sequence of str): columns to add after EVENT_COLUMNS.
 
         Returns:
-            pd.DataFrame: empty table; 'filename' is object dtype, the rest int64.
+            pd.DataFrame: empty table with appropriate dtypes ('filename' object,
+            float columns float64, integer index/count columns int64).
         """
-        return pd.DataFrame({c: pd.Series([], dtype='int64' if c != 'filename' else 'object')
-                             for c in tuple(cls.EVENT_COLUMNS) + tuple(extra_columns)})
+        float_cols = {'f_start', 'f_end', 'drift_rate', 'snr', 'ddsk', 'hit_sk', 'blk_sk', 't_mid', 'f_mid'}
+        cols = {}
+        for c in tuple(cls.EVENT_COLUMNS) + tuple(extra_columns):
+            if c == 'filename':
+                dtype = 'object'
+            elif c in float_cols:
+                dtype = 'float64'
+            else:
+                dtype = 'int64'
+            cols[c] = pd.Series([], dtype=dtype)
+        return pd.DataFrame(cols)
 
 
 def register_event_search(cls: type[EventSearch]) -> type[EventSearch]:
@@ -227,11 +244,11 @@ def check_cadence(scans: list[Scan], rtol: float = 1e-6) -> None:
                 raise ValueError(f"Scan {s.filename}: {key}={getattr(s, key)} differs from {getattr(s0, key)}")
         if s.n_time != s0.n_time:
             logger.warning(f"Scan {s.filename}: n_time={s.n_time} differs from {s0.n_time}")
-    on_sources = {s.source for s in scans if s.is_on}
+    on_sources = {s.source for s in scans if s.is_on and s.source}
     if len(on_sources) > 1:
         logger.warning(f"ON scans have different source names: {on_sources}")
     for s in scans:
-        if not s.is_on and s.source in on_sources:
+        if not s.is_on and s.source and s.source in on_sources:
             logger.warning(f"OFF scan {s.filename} has the ON source name '{s.source}'")
 
 
@@ -399,19 +416,18 @@ class SeticoreEventSearch(EventSearch):
                 continue
             f_start = h['f_start'].to_numpy(dtype='float64')
             drift_rate = h['drift_rate'].to_numpy(dtype='float64')
-            f_end = f_start + drift_rate * s.duration / 1e6
+            dt_span = max(s.n_time - 1, 0) * s.tsamp if s.n_time > 0 else s.duration
+            f_end_calc = f_start + drift_rate * dt_span / 1e6
+            if 'f_end' in h.columns:
+                f_end_col = pd.to_numeric(h['f_end'], errors='coerce').to_numpy(dtype='float64')
+                f_end = np.where(np.isfinite(f_end_col), f_end_col, f_end_calc)
+            else:
+                f_end = f_end_calc
             h['_i0'] = np.round((f_start - ref.fch1) / ref.foff).astype('int64')
             h['_i1'] = np.round((f_end - ref.fch1) / ref.foff).astype('int64')
             h = h.sort_values('_i0', kind='mergesort').reset_index(drop=True)
             prepared.append(h)
         return prepared
-
-    @staticmethod
-    def _count_in(h: pd.DataFrame, lo: int, hi: int) -> pd.DataFrame:
-        """ Hits in h (sorted by _i0) with start channel in [lo, hi] """
-        i0 = h['_i0'].to_numpy()
-        a, b = np.searchsorted(i0, lo, 'left'), np.searchsorted(i0, hi, 'right')
-        return h.iloc[a:b]
 
     @staticmethod
     def _build_scan_index(h: pd.DataFrame, use_beams: bool):
@@ -435,15 +451,15 @@ class SeticoreEventSearch(EventSearch):
             return idx_obj
         return idx_obj.get(beam)
 
-    @staticmethod
-    def _empty_events(hits0: pd.DataFrame | None = None) -> pd.DataFrame:
+    @classmethod
+    def _empty_events(cls, hits0: pd.DataFrame | None = None) -> pd.DataFrame:
         """Empty events table with event columns plus hits0's public columns."""
         hit_cols = []
         if hits0 is not None:
             hit_cols = [c for c in hits0.columns if not str(c).startswith('_')]
         if not hit_cols:
             hit_cols = ['f_start', 'drift_rate', 'snr']
-        return pd.DataFrame(columns=['event_id', 'scan_idx', 'filename'] + hit_cols)
+        return cls.empty_events(extra_columns=hit_cols)
 
     def find_events(self, scans: list[Scan]) -> pd.DataFrame:
         """ Find events with the seticore algorithm (see the class docstring)
@@ -493,7 +509,12 @@ class SeticoreEventSearch(EventSearch):
         for pos0 in range(len(hits[first_on])):
             f0 = float(f0_arr[pos0])
             dr0 = float(dr0_arr[pos0])
-            beam0 = int(beam0_arr[pos0]) if beam0_arr is not None else None
+            if beam0_arr is not None:
+                beam0 = int(beam0_arr[pos0])
+            elif use_beams:
+                beam0 = 0
+            else:
+                beam0 = None
 
             matched = {}
             looks_ok = True
@@ -757,14 +778,56 @@ class HDBSCANEventSearch(EventSearch):
             return self._empty_labeled_table()
         return pd.concat(beam_parts, ignore_index=True)
 
+    @staticmethod
+    def _empty_stats(n_total: int = 0, n_on: int = 0, n_to_hdbscan: int = 0) -> dict[str, int]:
+        return {
+            'n_total': int(n_total), 'n_on': int(n_on),
+            'n_zero_drift': 0, 'n_incomplete_on': 0, 'n_pre_off_veto': 0,
+            'n_cand_on': int(n_on), 'n_to_hdbscan': int(n_to_hdbscan),
+        }
+
+    @staticmethod
+    def _finalize_labeled_df(df: pd.DataFrame, *, prefilter_pass: np.ndarray,
+                             cluster_id: np.ndarray, track_id: np.ndarray,
+                             comb_id: np.ndarray, comb_spacing: np.ndarray,
+                             comb_size: np.ndarray, prop_id: np.ndarray,
+                             is_rfi: np.ndarray, rfi_reason: np.ndarray,
+                             is_event: np.ndarray, event_id: np.ndarray) -> pd.DataFrame:
+        out = df.drop(columns=['_t_mid_s'])
+        out['prefilter_pass'] = prefilter_pass
+        out['cluster_id'] = cluster_id
+        out['track_id'] = track_id
+        out['comb_id'] = comb_id
+        out['comb_spacing_hz'] = comb_spacing
+        out['comb_size'] = comb_size
+        out['property_cluster_id'] = prop_id
+        out['is_rfi'] = is_rfi
+        out['rfi_reason'] = rfi_reason
+        out['is_event'] = is_event
+        out['event_id'] = event_id
+        return out
+
+    @staticmethod
+    def _track_medians(track_id_act: np.ndarray, vals_act: np.ndarray) -> np.ndarray:
+        """Per-track median of finite values, sorted by ascending track_id."""
+        return pd.Series(vals_act, dtype='float64').groupby(track_id_act, sort=True).median().to_numpy(dtype='float64')
+
     def _label_hits_single_beam(self, scans: list[Scan]) -> pd.DataFrame:
         """ Label hits for a single beam (or beamless cadence). """
+        from .cadence_cluster import (
+            find_frequency_combs,
+            cluster_tracks_hdbscan,
+            summarize_tracks,
+            cluster_track_properties_hdbscan,
+            prefilter_candidates,
+            fast_group_off_tracks,
+            _resolve_sk_column,
+            _transform_sk,
+            _extract_extra_features,
+        )
+
         if not scans:
-            self.last_prefilter_stats_ = {
-                'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
-                'n_incomplete_on': 0, 'n_pre_off_veto': 0,
-                'n_cand_on': 0, 'n_to_hdbscan': 0,
-            }
+            self.last_prefilter_stats_ = self._empty_stats()
             return self._empty_labeled_table()
 
         t0_mjd = min(s.tstart for s in scans)
@@ -783,11 +846,8 @@ class HDBSCANEventSearch(EventSearch):
         comb_ddsk_tol = self.ddsk_tol if self.comb_ddsk_tol is None else self.comb_ddsk_tol
 
         parts = []
-        orig_cols = []
         for idx, s in enumerate(scans):
             h = s.hits if s.hits is not None else pd.DataFrame(columns=['f_start', 'drift_rate', 'snr'])
-            if len(orig_cols) == 0 and len(h.columns) > 0:
-                orig_cols = list(h.columns)
             h = h.copy()
             snr_min = self.snr_on if s.is_on else self.snr_off
             if snr_min is not None and len(h):
@@ -803,11 +863,7 @@ class HDBSCANEventSearch(EventSearch):
             parts.append(h)
 
         if not parts:
-            self.last_prefilter_stats_ = {
-                'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
-                'n_incomplete_on': 0, 'n_pre_off_veto': 0,
-                'n_cand_on': 0, 'n_to_hdbscan': 0,
-            }
+            self.last_prefilter_stats_ = self._empty_stats()
             return self._empty_labeled_table()
 
         df = pd.concat(parts, ignore_index=True)
@@ -834,7 +890,10 @@ class HDBSCANEventSearch(EventSearch):
 
         n_on_scans_total = sum(1 for s in scans if s.is_on)
         req_on = n_on_scans_total if self.min_on_scans is None else int(self.min_on_scans)
-        hit_zero_drift = self.remove_zero_drift & (np.abs(drift_arr) <= float(self.zero_drift_tol))
+        if self.remove_zero_drift:
+            hit_zero_drift = np.abs(drift_arr) <= float(self.zero_drift_tol)
+        else:
+            hit_zero_drift = np.zeros(n_hits, dtype=bool)
 
         # Pre-HDBSCAN candidate pruning + Stage 1: HDBSCAN track clustering across scans
         if self.prefilter:
@@ -912,59 +971,58 @@ class HDBSCANEventSearch(EventSearch):
                 is_rfi = np.zeros(n_hits, dtype=bool)
                 rfi_reason = np.full(n_hits, '', dtype=object)
 
-                def _mark_fast(mask, label):
-                    """Flag hits in mask as RFI with reason label, unless already flagged."""
+                for mask, label in (
+                    (~is_on_arr, 'off_scan'),
+                    (hit_zero_drift, 'zero_drift'),
+                    (pre_off_match | tr_has_off[track_id], 'off_match'),
+                ):
                     new_mask = mask & (~is_rfi)
                     if new_mask.any():
                         is_rfi[new_mask] = True
                         rfi_reason[new_mask] = label
 
-                _mark_fast(~is_on_arr, 'off_scan')
-                _mark_fast(hit_zero_drift, 'zero_drift')
-                _mark_fast(pre_off_match | tr_has_off[track_id], 'off_match')
+                return self._finalize_labeled_df(
+                    df, prefilter_pass=prefilter_pass, cluster_id=cluster_id, track_id=track_id,
+                    comb_id=np.full(n_hits, -1, dtype='int64'),
+                    comb_spacing=np.full(n_hits, np.nan, dtype='float64'),
+                    comb_size=np.zeros(n_hits, dtype='int64'),
+                    prop_id=np.full(n_hits, -1, dtype='int64'),
+                    is_rfi=is_rfi, rfi_reason=rfi_reason,
+                    is_event=np.zeros(n_hits, dtype=bool),
+                    event_id=np.full(n_hits, -1, dtype='int64'),
+                )
 
-                df = df.drop(columns=['_t_mid_s'])
-                df['prefilter_pass'] = prefilter_pass
-                df['cluster_id'] = cluster_id
-                df['track_id'] = track_id
-                df['comb_id'] = np.full(n_hits, -1, dtype='int64')
-                df['comb_spacing_hz'] = np.full(n_hits, np.nan, dtype='float64')
-                df['comb_size'] = np.zeros(n_hits, dtype='int64')
-                df['property_cluster_id'] = np.full(n_hits, -1, dtype='int64')
-                df['is_rfi'] = is_rfi
-                df['rfi_reason'] = rfi_reason
-                df['is_event'] = np.zeros(n_hits, dtype=bool)
-                df['event_id'] = np.full(n_hits, -1, dtype='int64')
-                return df
+            # Group drift-relevant OFF hits outside prefilter_pass only if Stage 2 or Stage 3 will use them
+            if self.detect_combs or self.enable_property_clustering:
+                surv_drifts = hdb_tracks.loc[surv_mask, 'drift_rate'].to_numpy(dtype='float64')
+                no_drift_prop = (
+                    self.enable_property_clustering
+                    and self.property_features is not None
+                    and 'drift_rate' not in self.property_features
+                )
+                cadence_span_s = float(np.max(t_mid_s) - np.min(t_mid_s))
+                if no_drift_prop:
+                    drift_margin = None
+                else:
+                    prop_reach = (2.5 * float(self.property_max_distance) if self.property_max_distance is not None else 5.0) * drift_tol
+                    drift_margin = max(comb_drift_tol + accel_tol * cadence_span_s, prop_reach)
 
-            # Group drift-relevant OFF hits outside prefilter_pass for Stage 2 & Stage 3
-            surv_drifts = hdb_tracks.loc[surv_mask, 'drift_rate'].to_numpy(dtype='float64')
-            no_drift_prop = (
-                self.enable_property_clustering
-                and self.property_features is not None
-                and 'drift_rate' not in self.property_features
-            )
-            cadence_span_s = float(np.max(t_mid_s) - np.min(t_mid_s))
-            if no_drift_prop:
-                drift_margin = None
+                rem_off_idx = np.flatnonzero((~is_on_arr) & (~prefilter_pass))
+                kept_off_idx, off_tids = fast_group_off_tracks(
+                    rem_off_idx, f_mid_hz, t_mid_s, drift_arr,
+                    freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                    feature_arrays=track_feat_arrays, feature_scales=track_feat_scales,
+                    max_distance=self.max_distance, start_track_id=next_tid,
+                    anchor_drifts=None if drift_margin is None else surv_drifts,
+                    drift_margin=drift_margin,
+                )
+                if len(kept_off_idx) > 0:
+                    track_id[kept_off_idx] = off_tids
+                    next_tid = int(off_tids.max()) + 1
+                active_idx = np.concatenate([hdb_idx, kept_off_idx]) if len(kept_off_idx) > 0 else hdb_idx
             else:
-                prop_reach = (2.5 * float(self.property_max_distance) if self.property_max_distance is not None else 5.0) * drift_tol
-                drift_margin = max(comb_drift_tol + accel_tol * cadence_span_s, prop_reach)
+                active_idx = hdb_idx
 
-            rem_off_idx = np.flatnonzero((~is_on_arr) & (~prefilter_pass))
-            kept_off_idx, off_tids = fast_group_off_tracks(
-                rem_off_idx, f_mid_hz, t_mid_s, drift_arr,
-                freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
-                feature_arrays=track_feat_arrays, feature_scales=track_feat_scales,
-                max_distance=self.max_distance, start_track_id=next_tid,
-                anchor_drifts=None if drift_margin is None else surv_drifts,
-                drift_margin=drift_margin,
-            )
-            if len(kept_off_idx) > 0:
-                track_id[kept_off_idx] = off_tids
-                next_tid = int(off_tids.max()) + 1
-
-            active_idx = np.concatenate([hdb_idx, kept_off_idx]) if len(kept_off_idx) > 0 else hdb_idx
             untouched = track_id < 0
             if untouched.any():
                 track_id[untouched] = np.arange(next_tid, next_tid + int(untouched.sum()), dtype='int64')
@@ -974,11 +1032,7 @@ class HDBSCANEventSearch(EventSearch):
         else:
             prefilter_pass = np.ones(n_hits, dtype=bool)
             pre_off_match = np.zeros(n_hits, dtype=bool)
-            self.last_prefilter_stats_ = {
-                'n_total': int(n_hits), 'n_on': int(is_on_arr.sum()),
-                'n_zero_drift': 0, 'n_incomplete_on': 0, 'n_pre_off_veto': 0,
-                'n_cand_on': int(is_on_arr.sum()), 'n_to_hdbscan': int(n_hits),
-            }
+            self.last_prefilter_stats_ = self._empty_stats(n_hits, int(is_on_arr.sum()), n_hits)
             cluster_id, track_id = cluster_tracks_hdbscan(
                 f_mid_hz, t_mid_s, drift_arr,
                 freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
@@ -1034,15 +1088,12 @@ class HDBSCANEventSearch(EventSearch):
         act_prop_rfi = np.zeros(n_tracks, dtype=bool)
         if self.enable_property_clustering and n_tracks > 0:
             prop_cols = []
+            act_tid_hits = track_id[active_idx]
             if self.property_features is not None:
                 if isinstance(self.property_features, dict):
-                    p_names, p_arrays, p_scales = _extract_extra_features(df, self.property_features)
+                    _, p_arrays, p_scales = _extract_extra_features(df, self.property_features)
                     for arr, sc in zip(p_arrays, p_scales):
-                        p_tr = summarize_tracks(
-                            track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
-                            is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
-                            drift_arr[active_idx], extra_arrays=[arr[active_idx]],
-                        )['extra_0'].to_numpy(dtype='float64')
+                        p_tr = self._track_medians(act_tid_hits, arr[active_idx])
                         prop_cols.append(p_tr / sc)
                 else:
                     extra_map = {name: (idx_e, extra_scales[idx_e]) for idx_e, name in enumerate(extra_names)}
@@ -1054,11 +1105,7 @@ class HDBSCANEventSearch(EventSearch):
                             prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / sc)
                         elif col in ('ddsk', 'hit_sk') and col in df.columns:
                             arr = _transform_sk(df[col])
-                            p_tr = summarize_tracks(
-                                track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
-                                is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
-                                drift_arr[active_idx], extra_arrays=[arr[active_idx]],
-                            )['extra_0'].to_numpy(dtype='float64')
+                            p_tr = self._track_medians(act_tid_hits, arr[active_idx])
                             sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
                             prop_cols.append(p_tr / sc)
                         elif col in extra_map:
@@ -1066,11 +1113,7 @@ class HDBSCANEventSearch(EventSearch):
                             prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
                         elif col in df.columns:
                             raw = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
-                            p_tr = summarize_tracks(
-                                track_id[active_idx], cluster_id[active_idx], scan_idx_arr[active_idx],
-                                is_on_arr[active_idx], f_mid_hz[active_idx], t_mid_s[active_idx],
-                                drift_arr[active_idx], extra_arrays=[raw[active_idx]],
-                            )['extra_0'].to_numpy(dtype='float64')
+                            p_tr = self._track_medians(act_tid_hits, raw[active_idx])
                             fin = np.isfinite(p_tr)
                             if fin.any():
                                 med = float(np.median(p_tr[fin]))
@@ -1191,19 +1234,12 @@ class HDBSCANEventSearch(EventSearch):
                 is_event[ev_mask] = True
                 event_id[ev_mask] = hit_eid[ev_mask]
 
-        df = df.drop(columns=['_t_mid_s'])
-        df['prefilter_pass'] = prefilter_pass
-        df['cluster_id'] = cluster_id
-        df['track_id'] = track_id
-        df['comb_id'] = hit_comb_id
-        df['comb_spacing_hz'] = hit_comb_spacing
-        df['comb_size'] = hit_comb_size
-        df['property_cluster_id'] = hit_prop_id
-        df['is_rfi'] = is_rfi
-        df['rfi_reason'] = rfi_reason
-        df['is_event'] = is_event
-        df['event_id'] = event_id
-        return df
+        return self._finalize_labeled_df(
+            df, prefilter_pass=prefilter_pass, cluster_id=cluster_id, track_id=track_id,
+            comb_id=hit_comb_id, comb_spacing=hit_comb_spacing, comb_size=hit_comb_size,
+            prop_id=hit_prop_id, is_rfi=is_rfi, rfi_reason=rfi_reason,
+            is_event=is_event, event_id=event_id,
+        )
 
     def find_events(self, scans: list[Scan]) -> pd.DataFrame:
         """ Find events: the highest-S/N event hit per (event, ON scan) from label_hits()
@@ -1221,7 +1257,7 @@ class HDBSCANEventSearch(EventSearch):
         ev_hits = labeled[labeled['is_event']].copy()
         if len(ev_hits) == 0:
             logger.info("HDBSCANEventSearch: 0 events")
-            return pd.DataFrame(columns=['event_id', 'scan_idx', 'filename', 'f_start', 'drift_rate', 'snr'])
+            return self.empty_events(extra_columns=('f_start', 'drift_rate', 'snr'))
 
         ev_hits = (
             ev_hits.sort_values('snr', ascending=False, kind='mergesort')
@@ -1315,7 +1351,6 @@ class CadenceResult:
 
     def summary(self) -> pd.DataFrame:
         """Return a per-scan summary DataFrame (role, source, elapsed time, hit count, max S/N)."""
-        import os
         if not self.scans:
             return pd.DataFrame(columns=['scan_idx', 'role', 'source', 't_rel_s', 'n_hits', 'max_snr', 'filename'])
         t0 = self.scans[0].tstart
@@ -1387,6 +1422,8 @@ class CadenceResult:
         """
         import matplotlib.pyplot as plt
         from .plotting import plot_hits
+        ax = kwargs.pop('ax', None)
+        figsize = kwargs.pop('figsize', (9, 4))
         parts = []
         for idx, s in enumerate(self.scans):
             if s.hits is not None and len(s.hits):
@@ -1394,19 +1431,23 @@ class CadenceResult:
                 h['scan_idx'] = idx
                 h['role'] = 'ON' if s.is_on else 'OFF'
                 parts.append(h)
+        fig, ax = (ax.figure, ax) if ax is not None else plt.subplots(figsize=figsize)
         if not parts:
-            fig, ax = plt.subplots()
             ax.text(0.5, 0.5, "No hits in cadence", transform=ax.transAxes, ha='center', va='center')
             return fig, ax
         all_hits = pd.concat(parts, ignore_index=True)
-        ax = kwargs.pop('ax', None)
-        fig, ax = (ax.figure, ax) if ax is not None else plt.subplots(figsize=kwargs.pop('figsize', (9, 4)))
         on_df = all_hits[all_hits['role'] == 'ON']
         off_df = all_hits[all_hits['role'] == 'OFF']
+        color_by = kwargs.pop('color_by', None)
+        off_kw = {'color': 'tab:gray', 'alpha': 0.6, **kwargs, 'color_by': color_by, 'label': 'OFF'}
+        on_kw = {'color': 'tab:red', 'alpha': 0.85, **kwargs, 'color_by': color_by, 'label': 'ON'}
+        if color_by is not None:
+            off_kw.pop('color', None)
+            on_kw.pop('color', None)
         if len(off_df):
-            plot_hits(off_df, ax=ax, color_by=None, color='tab:gray', alpha=0.6, label='OFF', **kwargs)
+            plot_hits(off_df, ax=ax, **off_kw)
         if len(on_df):
-            plot_hits(on_df, ax=ax, color_by=None, color='tab:red', alpha=0.85, label='ON', **kwargs)
+            plot_hits(on_df, ax=ax, **on_kw)
         ax.legend(loc='best')
         ax.set_title(f"Cadence hits ({len(on_df)} ON, {len(off_df)} OFF)")
         return fig, ax
@@ -1424,10 +1465,10 @@ class CadenceResult:
         """
         from .hit_browser import HitBrowser
         from .io.load_data import load_data
-        from .plotting import _resolve_scan_path
         scan = self.scans[int(scan_idx)]
-        ds = load_data(_resolve_scan_path(scan, data_dir))
-        return HitBrowser(ds, scan.hits.copy(), config=self.config)
+        ds = load_data(scan.resolve_path(data_dir))
+        hits_df = scan.hits.copy() if scan.hits is not None else pd.DataFrame()
+        return HitBrowser(ds, hits_df, config=self.config)
 
     def to_db(self, filename: str | os.PathLike, mode: str = 'a', overwrite: bool = False) -> None:
         """Persist all scans' hit tables into a ``HitDatabase``.
@@ -1440,13 +1481,13 @@ class CadenceResult:
             mode (str): HitDatabase open mode, e.g. 'a' (append) or 'w' (overwrite file).
             overwrite (bool): replace observations already in the database.
         """
-        import os
         from .io.hit_db import HitDatabase
         with HitDatabase(filename, mode=mode) as db:
             for idx, s in enumerate(self.scans):
                 obs_id = os.path.basename(s.filename) if s.filename else f"scan_{idx:02d}"
+                hits_df = s.hits if s.hits is not None else pd.DataFrame()
                 db.add_obs(
-                    obs_id, s.hits,
+                    obs_id, hits_df,
                     input_filename=s.filename or None,
                     config=self.config,
                     overwrite=overwrite,

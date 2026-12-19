@@ -8,7 +8,7 @@ import pandas as pd
 from astropy import units as u
 
 from .data_array import DataArray
-from .gpu import cp, is_cupy_array, require_cupy
+from .gpu import array_module, require_cupy
 from .log import get_logger
 
 logger = get_logger('hyperseti.blanking')
@@ -40,7 +40,7 @@ def edge_channel_mask(data_array: DataArray, n_chan: int,
         ``data_array``, on the same backend as its data.
     """
     n_local = data_array.data.shape[-1]
-    xp = cp if is_cupy_array(data_array.data) else np
+    xp = array_module(data_array.data)
     mask = xp.zeros(n_local, dtype=bool)
     if n_chan <= 0 or n_local == 0:
         return mask
@@ -152,7 +152,7 @@ def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
     else:
         dc_off = int(dc_bin)
 
-    first_dc = (offset // nfpc) * nfpc + dc_off
+    first_dc = max(0, (offset - half) // nfpc) * nfpc + dc_off
     for dc_abs in range(first_dc, offset + n_total + half, nfpc):
         dc = dc_abs - offset
         lo, hi = dc - half, dc - half + n_chan
@@ -193,9 +193,10 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
     The path is the one the dedoppler and GPU blanking kernels use: it starts at the
     channel closest to ``f0`` and is offset by ``round(shift * t / (n_time - 1))``
     channels at time step t (rounded half away from zero), where ``shift`` is the hit's
-    total drift in channels (``drift_to_shift``). All beams are blanked. The half-width
-    is ``padding + int(|channels per step| + 1)`` channels either side of the path,
-    clipped to the band edges.
+    total drift in channels (``drift_to_shift``). All beams are blanked. Channels
+    within ``-(padding + int(|channels per step| + 1)) + 1`` .. ``+(padding +
+    int(|channels per step| + 1)) - 1`` around the path are zeroed, clipped to the band
+    edges.
 
     Args:
         data_array (DataArray): Data, shape (time, beam, frequency). Modified in place.
@@ -206,7 +207,7 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
     Returns:
         DataArray: ``data_array``, with the hit blanked.
     """
-    n_time, n_pol, n_chans = data_array.data.shape
+    n_time, _, n_chans = data_array.data.shape
 
     if isinstance(drate, u.Quantity):
         drate = drate.to('Hz/s').value
@@ -218,7 +219,7 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
     i_step = t_step * drate / f_step
 
     from .dedoppler import drift_offsets, drift_to_shift
-    xp = cp if is_cupy_array(data_array.data) else np
+    xp = array_module(data_array.data)
     # Same integer path as blank_hits_gpu and the dedoppler kernels
     shift = int(drift_to_shift(drate, n_time, t_step, f_step))
     i_off = drift_offsets(shift, xp.arange(n_time), n_time, xp=xp) + int(i0)
@@ -256,7 +257,8 @@ def blank_hits(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4) -
 
 
 def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 4,
-                   mm: BlankHitsMan | None = None) -> DataArray:
+                   mm: BlankHitsMan | None = None,
+                   blank_mask: cp.ndarray | None = None) -> DataArray:
     """Blank all hits in a data_array in place on the GPU.
 
     Each hit is blanked along its drift path from ``extent_lower - padding`` to
@@ -274,6 +276,8 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 
         padding (int): Extra channels to blank beyond each side of the extent.
         mm (BlankHitsMan): Optional kernel manager to reuse; a new one is created if
             ``None``.
+        blank_mask (cp.ndarray): Optional bool/uint8 GPU mask of shape ``(time, beam,
+            frequency)``; blanked pixels are marked True/1 in place.
 
     Returns:
         DataArray: ``data_array``, with the hits blanked.
@@ -297,17 +301,11 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 
     from .dedoppler import drift_to_shift
     dd_shift_gpu = cupy.asarray(drift_to_shift(df_hits['drift_rate'].to_numpy(), N_time, dt, df), dtype='int32')
 
-    if isinstance(mm, BlankHitsMan):
-        bm = mm
-    else:
-        bm = BlankHitsMan()
+    bm = mm if isinstance(mm, BlankHitsMan) else BlankHitsMan()
     bm.init(N_time, N_beam, N_chan, N_blank)
 
-    if 'beam_idx' in df_hits.columns:
-        beam_gpu = cupy.asarray(df_hits['beam_idx'], dtype='int32')
-    else:
-        beam_gpu = cupy.zeros(N_blank, dtype='int32')
-    bm.execute(d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper, beam_gpu)
+    beam_gpu = cupy.asarray(df_hits['beam_idx'], dtype='int32') if 'beam_idx' in df_hits.columns else None
+    bm.execute(d_gpu, cidxs_gpu, dd_shift_gpu, N_pad_lower, N_pad_upper, beam_gpu, blank_mask=blank_mask)
 
     data_array.data = d_gpu
     return data_array

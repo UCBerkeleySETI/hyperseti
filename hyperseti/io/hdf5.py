@@ -1,9 +1,8 @@
 """Read filterbank-style HDF5 files into a DataArray."""
 import os
-import numpy as np
 
-from hyperseti.dimension_scale import TimeScale, DimensionScale
-from hyperseti.data_array import DataArray
+from ..dimension_scale import TimeScale, DimensionScale
+from ..data_array import DataArray
 
 # HDF5 reading
 import hdf5plugin
@@ -27,28 +26,32 @@ def from_h5(filename: str | os.PathLike) -> DataArray:
 
     filename = os.fspath(filename)
     h5 = h5py.File(filename, mode='r')
-    data  = h5['data']
-    hdr = data.attrs
-    source = hdr.get('source_name', '')
-    if isinstance(source, bytes):
-        source = source.decode('utf-8', errors='replace')
-    attrs = {'name': os.path.basename(filename),
-             'source': source}
-    if 'src_raj' in hdr and 'src_dej' in hdr:
-        from astropy.coordinates import SkyCoord   # slow import, only when needed
-        attrs['sky_coord'] = SkyCoord(hdr['src_raj'], hdr['src_dej'], unit=('hourangle', 'deg'))
-    # Optional header values used for coarse channel / telescope-specific processing
-    for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
-        if key in hdr:
-            attrs[key] = int(hdr[key])
-    dims  = ('time', 'beam_id', 'frequency')
-    scales = {
-        'time':      TimeScale('time', hdr['tstart'], hdr['tsamp'], data.shape[0], time_format='mjd', time_delta_format='sec'),
-        'beam_id':   DimensionScale('beam_id', 0, 1, data.shape[1], units=''),
-        'frequency': DimensionScale('frequency', hdr['fch1'], hdr['foff'], data.shape[2], units='MHz')
-    }
-    
-    d = DataArray(data, dims, scales, attrs, units='counts')
-    d._filename = filename
-    d.fh = h5
-    return d
+    try:
+        data = h5['data']
+        hdr = data.attrs
+        source = hdr.get('source_name', '')
+        if isinstance(source, bytes):
+            source = source.decode('utf-8', errors='replace')
+        attrs = {'name': os.path.basename(filename),
+                 'source': source}
+        if 'src_raj' in hdr and 'src_dej' in hdr:
+            from astropy.coordinates import SkyCoord   # slow import, only when needed
+            attrs['sky_coord'] = SkyCoord(hdr['src_raj'], hdr['src_dej'], unit=('hourangle', 'deg'))
+        # Optional header values used for coarse channel / telescope-specific processing
+        for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
+            if key in hdr:
+                attrs[key] = int(hdr[key])
+        dims = ('time', 'beam_id', 'frequency')
+        scales = {
+            'time':      TimeScale('time', hdr['tstart'], hdr['tsamp'], data.shape[0], time_format='mjd', time_delta_format='sec'),
+            'beam_id':   DimensionScale('beam_id', 0, 1, data.shape[1], units=''),
+            'frequency': DimensionScale('frequency', hdr['fch1'], hdr['foff'], data.shape[2], units='MHz')
+        }
+
+        d = DataArray(data, dims, scales, attrs, units='counts')
+        d._filename = filename
+        d.fh = h5
+        return d
+    except Exception:
+        h5.close()
+        raise

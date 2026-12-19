@@ -21,7 +21,7 @@ A search runs these stages, each configured from one Python dict or YAML file:
 * screening: optional telescope-specific interference rules, including the seticore2 rules for the Green Bank Telescope;
 * cadence search: matching hits across ON and OFF scans to find events (both `seticore` and `hdbscan` methods).
 
-Hits can be written as CSV, a hyperseti hit database (`.hitdb`), a turboSETI `.dat` file, or a seticore `.hits` file.
+Hits can be written as CSV, a hyperseti hit database (`.hitdb`), a turboSETI `.dat` file, a seticore `.hits` file, or per-hit cutouts (`.stamps.h5`).
 
 ### Installation
 
@@ -51,7 +51,7 @@ Or with `conda` / `mamba`:
 ```bash
 conda create -n hyper -c nvidia -c conda-forge python=3.11 cupy
 conda activate hyper
-pip install --no-deps git+https://github.com/UCBerkeleySETI/hyperseti   # or pip install ...
+pip install git+https://github.com/UCBerkeleySETI/hyperseti
 ```
 
 #### From a clone, for development

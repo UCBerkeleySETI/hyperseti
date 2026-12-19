@@ -15,12 +15,12 @@ from .io.stamps import write_stamps
 from .io.hit_db import HitDatabase
 
 
-def load_hit_table(filename: str, obs_id: str | None = None) -> pd.DataFrame:
+def load_hit_table(filename: str | os.PathLike, obs_id: str | None = None) -> pd.DataFrame:
     """ Load a hit table from a CSV file or a HitDatabase (.hitdb / .h5)
 
     Args:
-        filename (str): Hit table file. Names ending in ``.csv`` are read as CSV; anything
-            else is opened as a HitDatabase.
+        filename (str or PathLike): Hit table file. Names ending in ``.csv`` (case-insensitive)
+            are read as CSV; anything else is opened as a HitDatabase.
         obs_id (str): Observation to read from a hit database. None is allowed only if
             the database holds exactly one observation. Ignored for CSV files.
 
@@ -31,13 +31,14 @@ def load_hit_table(filename: str, obs_id: str | None = None) -> pd.DataFrame:
         ValueError: If ``obs_id`` is None and the database does not hold exactly one
             observation.
     """
-    if filename.endswith('.csv'):
-        return pd.read_csv(filename)
-    with HitDatabase(filename, mode='r') as db:
+    path = os.fspath(filename)
+    if path.lower().endswith('.csv'):
+        return pd.read_csv(path)
+    with HitDatabase(path, mode='r') as db:
         obs_list = db.list_obs()
         if obs_id is None:
             if len(obs_list) != 1:
-                raise ValueError(f"{filename} holds {len(obs_list)} observations; pick one with --obs-id: {obs_list}")
+                raise ValueError(f"{path} holds {len(obs_list)} observations; pick one with --obs-id: {obs_list}")
             obs_id = obs_list[0]
         return db.get_obs(obs_id)
 
@@ -72,19 +73,19 @@ def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
     Raises:
         ValueError: If ``to`` is not a known format, or from load_hit_table.
     """
+    if to not in ('dat', 'hits', 'stamps'):
+        raise ValueError(f"Unknown output type '{to}': use 'dat', 'hits' or 'stamps'")
     hits = load_hit_table(hits_file, obs_id)
     if output is None:
         ext = 'stamps.h5' if to == 'stamps' else to
-        output = os.path.splitext(os.path.basename(input_file))[0] + '.' + ext
+        output = os.path.splitext(os.path.basename(os.fspath(input_file)))[0] + '.' + ext
     if to == 'dat':
         write_dat(hits, output, input_file, max_drift_rate=max_drift_rate, extra_columns=extra_columns,
                   barycentric=barycentric)
     elif to == 'stamps':
         write_stamps(hits, input_file, output, padding=padding, normalized=normalized)
-    elif to == 'hits':
-        write_hits_capnp(hits, output, input_file, stamp_margin=stamp_margin, include_data=not no_data)
     else:
-        raise ValueError(f"Unknown output type '{to}': use 'dat', 'hits' or 'stamps'")
+        write_hits_capnp(hits, output, input_file, stamp_margin=stamp_margin, include_data=not no_data)
     return output
 
 
@@ -95,7 +96,7 @@ def cmd_tool(args: list[str] | None = None) -> None:
         args (list of str): Command-line arguments; None means ``sys.argv[1:]``.
     """
     p = ArgumentParser(description="Convert a hyperseti hit table (CSV or hit database) to a "
-                                   "turboSETI .dat or seticore-compatible .hits file")
+                                   "turboSETI .dat, seticore-compatible .hits, or hyperseti .stamps.h5 file")
     p.add_argument('hits_file', help="hyperseti hit table (.csv, or .hitdb/.h5 hit database)")
     p.add_argument('--input', '-i', required=True, help="Input data file the hits were found in (.h5/.fil)")
     p.add_argument('--to', '-t', required=True, choices=('dat', 'hits', 'stamps'), help="Output format")

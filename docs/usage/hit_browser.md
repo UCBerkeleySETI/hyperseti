@@ -83,10 +83,10 @@ fig, (ax_wf, ax_dd) = hit_browser.view_hit(0, plot='dual', plot_config=plot_conf
 `extract_hit(hit_idx, padding=128, space='cpu', apply_preprocessing=True)` returns the cutout around `hit_idx` as a `DataArray`
 so you can analyse a hit directly. Use `space='gpu'` to keep the cutout as a CuPy array when a GPU is available.
 
-With `apply_preprocessing=True`, the cutout is normalized using the per-beam gulp statistics stored in the hit table
-(`b{beam_idx}_gulp_mean`, `b{beam_idx}_gulp_std`, and any polynomial fit `b{beam_idx}_gulp_poly_c*`).
-Note that this does not reproduce `'moving_average'` bandpass division exactly, so cutouts from a moving-average search
-are only approximately in S/N units.
+With `apply_preprocessing=True`, the cutout is normalized into `S/N` units (and populates `attrs['preprocess']` for CPU/GPU DDSK cutout inspection) using the per-gulp normalization metadata stored in the hit table:
+
+* for polynomial / raw searches: per-beam gulp centre/spread (`b{beam_idx}_gulp_mean`, `b{beam_idx}_gulp_std`) and polynomial coefficients (`b{beam_idx}_gulp_poly_c*`);
+* for moving-average bandpass searches: `bandpass_window`, `b{beam_idx}_bp_centre`, and `b{beam_idx}_bp_spread`, re-estimating the moving-average bandpass over the cutout widened by one window inside the hit's gulp.
 
 ## Saving and exporting hits
 
@@ -94,3 +94,4 @@ are only approximately in S/N units.
 * `to_csv(filename)`: write the hit table to CSV.
 * `to_dat(filename, max_drift_rate=None, extra_columns=False)`: export to turboSETI `.dat` format.
 * `to_hits(filename, stamp_margin=40, include_data=True)`: export to seticore Cap'n Proto `.hits` format (requires `pycapnp`).
+* `to_stamps(filename, padding=40, normalized=False, all_beams=True)`: export per-hit filterbank cutouts to a `.stamps.h5` HDF5 file.

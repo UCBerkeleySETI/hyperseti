@@ -1,6 +1,6 @@
 from __future__ import annotations
+import html
 import numpy as np
-import os
 from typing import Any, Callable, Iterator
 from astropy.units import Quantity
 import itertools
@@ -11,7 +11,7 @@ from .thirdparty.svg import svg
 
 # hyperseti
 from .dimension_scale import DimensionScale, TimeScale, ArrayBasedDimensionScale
-from .gpu import is_cupy_array, to_numpy, as_gpu, cp
+from .gpu import array_module, is_cupy_array, to_numpy, as_gpu
 
 # Logging
 from .log import get_logger
@@ -22,7 +22,7 @@ class DataArray(object):
     """ An N-dimensional array with dimension scales and metadata
 
     Designed for large out-of-memory data to read via iterative chunks.
-    Provides an sel() 
+    Provides ``sel()``, ``sel_freq()``, and ``iterate_through_data()``.
     
     Provides two main methods:
        * sel() - method to read slices into memory, and compute
@@ -57,19 +57,24 @@ class DataArray(object):
             parent_shape (tuple or None): shape of the parent array this was sliced from.
 
         Raises:
-            AssertionError: if attrs or scales is not a dict, or data.ndim != len(dims).
-            ValueError: if a key in scales is not in dims.
+            TypeError: if ``attrs`` or ``scales`` is not a dict.
+            ValueError: if ``len(data.shape) != len(dims)``, a key in ``scales`` is not
+                in ``dims``, or a dimension in ``dims`` is missing from ``scales``.
         """
-        
-        # Check correct setup
-        assert isinstance(attrs, dict)
-        assert len(data.shape) == len(dims)
-        assert isinstance(scales, dict)
-        for key in scales.keys():
-            try:
-                assert key in dims
-            except:
+        if not isinstance(attrs, dict):
+            raise TypeError(f"attrs must be a dict, got {type(attrs).__name__}")
+        if not isinstance(scales, dict):
+            raise TypeError(f"scales must be a dict, got {type(scales).__name__}")
+        if len(data.shape) != len(dims):
+            raise ValueError(
+                f"data.ndim ({len(data.shape)}) does not match len(dims) ({len(dims)})"
+            )
+        for key in scales:
+            if key not in dims:
                 raise ValueError(f"Key {key} not in {dims}")
+        for dim in dims:
+            if dim not in scales:
+                raise ValueError(f"Dimension '{dim}' missing from scales")
                 
         self.attrs  = attrs
         self.data   = data
@@ -117,10 +122,13 @@ class DataArray(object):
         metadata["dims"] = self.dims
 
         for scale_name, scale in self.scales.items():
-            if not isinstance(scale, ArrayBasedDimensionScale):       
+            if isinstance(scale, TimeScale):
+                metadata[f"{scale_name}_step"] = scale.step
+                metadata[f"{scale_name}_start"] = scale.time_start
+            elif not isinstance(scale, ArrayBasedDimensionScale):
                 metadata[f"{scale_name}_step"] = scale.val_step
                 metadata[f"{scale_name}_start"] = scale.val_start
-            
+
                 if scale.units is not None:
                     metadata[f"{scale_name}_step"] *= scale.units
                     metadata[f"{scale_name}_start"] *= scale.units
@@ -128,9 +136,13 @@ class DataArray(object):
                 # Unevenly spaced scale (e.g. the stepped drift-rate plan): keep the values,
                 # as a Quantity if it has units, so from_metadata() can rebuild it
                 metadata[scale_name] = scale.data * scale.units if scale.units is not None else scale.data
-        
+
+        if self.units is not None:
+            metadata['units'] = self.units
         if self.slice_info is not None:
             metadata['slice_info'] = self.slice_info
+            if self.parent_shape is not None:
+                metadata['parent_shape'] = self.parent_shape
 
         return metadata
         
@@ -169,21 +181,26 @@ class DataArray(object):
                        "<thead><tr><th></th><th>Attributes</th></tr></thead>",
                       "<tbody>"]
         for k, v in self.attrs.items():
-            attrs_table.append(f"<tr><th>{k}</th> <td>{str(v).strip('<>')}</td> </tr>")
+            attrs_table.append(f"<tr><th>{html.escape(str(k))}</th> <td>{html.escape(str(v).strip('<>'))}</td> </tr>")
         attrs_table.append("</tbody></table>")
         
-        dims_table = ["<table>", "<thead><tr> <td></td><th>Dimension Scales (start, step) </th></tr></thead>"]
+        dims_table = [
+            "<table>",
+            "<thead><tr> <td></td><th>Dimension Scales (start, step) </th></tr></thead>",
+            "<tbody>",
+        ]
         for k, v in self.scales.items():
             v_units = '' if v.units is None else v.units
             if not isinstance(v, ArrayBasedDimensionScale): 
-                dims_table.append(f"<tr><th>{k}</th> <td>{v.val_start, v.val_step} {v_units}</td> </tr>")
+                dims_table.append(f"<tr><th>{html.escape(str(k))}</th> <td>{v.val_start, v.val_step} {v_units}</td> </tr>")
             else:
-                 dims_table.append(f"<tr><th>{k}</th> <td>{v.data[0], 'non-uniform'} {v_units}</td> </tr>")
+                start_val = v.data[0] if len(v.data) > 0 else 'empty'
+                dims_table.append(f"<tr><th>{html.escape(str(k))}</th> <td>{start_val, 'non-uniform'} {v_units}</td> </tr>")
         dims_table.append("</tbody></table>")
         
         table = "\n".join(table)
         
-        html = [
+        html_parts = [
             "<table>",
             "<tr>",
             "<td>",
@@ -197,7 +214,7 @@ class DataArray(object):
             "</tr>",
             "</table>",
         ]
-        return "\n".join(html)
+        return "\n".join(html_parts)
     
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         """ Returns an evaluated numpy array when np.asarray called. 
@@ -216,15 +233,6 @@ class DataArray(object):
             arr = np.array(arr, copy=True)
         return arr
 
-    def __duckarray__(self) -> Any:
-        """ Returns the underlying data array (not a NumPy copy)
-        
-        Note: proposed in NEP 30 but not yet implemented/supported.
-        Idea is to return this when np.duckarray is called.
-        See https://numpy.org/neps/nep-0030-duck-array-protocol.html
-        """
-        return self.data    
-    
     def sel(self, sel: dict, space: str | None=None) -> DataArray:
         """ Select subset of data using slices along specified dimension.
         
@@ -246,6 +254,9 @@ class DataArray(object):
             d_h5.sel({'frequency': slice(0, 4096), 'time': slice(0, 10)})
             
         """
+        unknown = set(sel) - set(self.dims)
+        if unknown:
+            raise KeyError(f"Unknown dimension(s) {sorted(unknown)}; expected subset of {self.dims}")
         slices = []
         new_scales = {}
         for idx, dim_id in enumerate(self.dims):
@@ -263,8 +274,9 @@ class DataArray(object):
             pass
 
         if self.slice_info is not None:
+            parent_shape = self.parent_shape if self.parent_shape is not None else self.data.shape
             composed = []
-            for p_sl, c_sl, p_len in zip(self.slice_info, slices, self.parent_shape):
+            for p_sl, c_sl, p_len in zip(self.slice_info, slices, parent_shape):
                 p_start, p_stop, p_step = p_sl.indices(p_len)
                 c_len = len(range(p_start, p_stop, p_step))
                 c_start, c_stop, c_step = c_sl.indices(c_len)
@@ -277,7 +289,7 @@ class DataArray(object):
                           None if new_step == 1 else new_step)
                 )
             out_slice_info = tuple(composed)
-            out_parent_shape = self.parent_shape
+            out_parent_shape = parent_shape
         else:
             out_slice_info = slices
             out_parent_shape = self.data.shape
@@ -322,10 +334,12 @@ class DataArray(object):
                 f"DataArray band [{band_lo:.6f}, {band_hi:.6f}] MHz"
             )
 
-        i0 = int(np.floor((f_a - f_start) / f_step))
-        i1 = int(np.ceil((f_b - f_start) / f_step))
-        lo = max(0, min(i0, i1))
-        hi = min(n_chan, max(i0, i1) + 1)
+        idx_a = (f_min_req - f_start) / f_step
+        idx_b = (f_max_req - f_start) / f_step
+        i0 = int(np.floor(min(idx_a, idx_b)))
+        i1 = int(np.ceil(max(idx_a, idx_b)))
+        lo = max(0, i0)
+        hi = min(n_chan, i1 + 1)
         if hi <= lo:
             hi = min(n_chan, lo + 1)
         return self.sel({'frequency': slice(lo, hi)}, space=space)
@@ -381,18 +395,20 @@ class DataArray(object):
             dim_idx = self.dims.index(dim)
             dimsize = self.data.shape[dim_idx]
             size = dims[dim]
+            olap = overlap.get(dim, 0)
             if size <= 0:
                 raise ValueError(f"Chunk size for '{dim}' must be positive, got {size}")
+            if olap < 0 or olap >= size:
+                raise ValueError(f"Overlap must satisfy 0 <= overlap < size ({size}), got {olap}")
             if size >= dimsize:
-                dim_slices.append([slice(0, dimsize, None)]) # Read whole dim
+                dim_slices.append([slice(0, dimsize, None)])  # Read whole dim
             else:
-                olap = overlap.get(dim, 0)
                 dim_slices.append(_slices(dimsize, size, olap))
-        
+
         logger.debug(f"dim_slices len({len(dim_slices)}), {dim_slices}")
-        
+
         for slices in itertools.product(*dim_slices):
-            selector = {key: slice for key, slice in zip(dims, slices)}
+            selector = {key: sl for key, sl in zip(dims, slices)}
             yield self.sel(selector, space=space)
 
     def apply_transform(self, transform: str | Callable[..., Any], *args, **kwargs) -> None:
@@ -413,10 +429,9 @@ class DataArray(object):
         func = None
         if callable(transform):
             func = transform
-        elif is_cupy_array(self.data):
-            func = getattr(cp, transform, None)
         else:
-            func = getattr(np, transform, None)
+            xp = array_module(self.data)
+            func = getattr(xp, transform, None)
         if func is None:
             raise RuntimeError(f"Could not interpret {transform} as cupy/numpy or callable function")
         self.data = func(self.data, *args, **kwargs)
@@ -473,11 +488,16 @@ def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
     """
     scales = {}
     attrs = deepcopy(metadata)
+    md_units = attrs.pop("units", None)
+    if units is None:
+        units = md_units
+    slice_info = attrs.pop("slice_info", None)
+    parent_shape = attrs.pop("parent_shape", None)
 
     if dims is None:
         try:
             dims = attrs.pop("dims")
-        except:
+        except KeyError:
             raise RuntimeError("Dimensions must be supplied in metadata or as kwarg")
 
     for dim_idx, dim in enumerate(dims):
@@ -485,9 +505,14 @@ def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
         if dim == 'time':
             time_start, time_step = attrs.pop("time_start"), attrs.pop("time_step")
             # Handle start time as astropy Quantity, or astropy Time
-            time_format = 'unix' if isinstance(time_start, Quantity) else time_start.format
-            scales[dim] = TimeScale('time', time_start.value, time_step.to('s').value, 
-                                nstep, time_format=time_format, time_delta_format='sec')
+            if isinstance(time_start, Quantity):
+                time_format = 'unix'
+                t0_val = time_start.to('s').value
+            else:
+                time_format = time_start.format
+                t0_val = time_start.value
+            scales[dim] = TimeScale('time', t0_val, time_step.to('s').value,
+                                    nstep, time_format=time_format, time_delta_format='sec')
         elif dim in attrs and f"{dim}_start" not in attrs and np.ndim(attrs[dim]) == 1 \
                 and len(attrs[dim]) == nstep:
             # Values stored by DataArray.metadata for an ArrayBasedDimensionScale
@@ -501,10 +526,11 @@ def from_metadata(darray: np.ndarray, metadata: dict, dims: tuple | None=None,
             scale_unit = None if np.isscalar(scale_start) else scale_start.unit
             scales[dim] = DimensionScale(dim, scale_start, scale_step, 
                                     nstep, units=scale_unit)
-        
-    
-    d = DataArray(darray, dims, scales, attrs, units)
-    return d
+
+    return DataArray(
+        darray, dims, scales, attrs, units=units,
+        slice_info=slice_info, parent_shape=parent_shape,
+    )
 
 def split_metadata(data_array: DataArray) -> tuple[np.ndarray, dict]:
     """ Split off metadata and return array + dict

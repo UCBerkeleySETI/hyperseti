@@ -112,24 +112,14 @@ def load_rules(rules: dict | str | os.PathLike | list | tuple) -> dict | list[di
         return rules
     if isinstance(rules, (list, tuple)):
         return [load_rules(r) for r in rules]
-    path = rules
+    path = os.fspath(rules)
     if not os.path.exists(path):
-        path = os.path.join(RULES_DIR, rules if rules.endswith('.yaml') else rules + '.yaml')
+        path = os.path.join(RULES_DIR, path if path.endswith('.yaml') else path + '.yaml')
     if not os.path.exists(path):
         bundled = sorted(f[:-5] for f in os.listdir(RULES_DIR) if f.endswith('.yaml'))
         raise FileNotFoundError(f"Rule set '{rules}' not found (bundled: {bundled})")
     with open(path) as fh:
         return yaml.safe_load(fh)
-
-
-def _applies(tel, obs_tel_id: int | None) -> bool:
-    """ True if a rule's telescope matches the observation (rules without one always apply) """
-    if tel is None:
-        return True
-    if obs_tel_id is None:
-        return False
-    tels = tel if isinstance(tel, (list, tuple)) else [tel]
-    return any(telescope_id(t) == obs_tel_id for t in tels)
 
 
 def _parse_tel_id(t) -> int | None:
@@ -164,7 +154,7 @@ def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray,
 
     if 'telescope_id' in hits.columns:
         col = hits['telescope_id']
-        if np.issubdtype(col.dtype, np.integer):
+        if pd.api.types.is_integer_dtype(col.dtype) and not col.isna().any():
             tel_ids_arr = col.to_numpy(dtype='int64')
             tel_valid = np.ones(n, dtype=bool)
             first_tid = int(tel_ids_arr[0]) if n > 0 else None
@@ -187,7 +177,8 @@ def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray,
             if parsed is not None:
                 tel_ids_arr[idx] = parsed
                 tel_valid[idx] = True
-        first_tid = int(tel_ids_arr[0]) if (n > 0 and tel_valid[0]) else None
+        valid_idx = np.flatnonzero(tel_valid)
+        first_tid = int(tel_ids_arr[valid_idx[0]]) if valid_idx.size else None
         return tel_ids_arr, tel_valid, first_tid
 
     return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
@@ -242,7 +233,8 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
     d = hits['drift_rate'].to_numpy(dtype='float64')
     s = hits['snr'].to_numpy(dtype='float64')
     b = hits['beam_idx'].to_numpy(dtype='int64') if 'beam_idx' in hits.columns else np.zeros(n, 'int64')
-    nb_key = int(b.max()) + 1 if n else 1
+    _, b_inv = np.unique(b, return_inverse=True)
+    nb_key = int(b_inv.max()) + 1 if n else 1
     tol_mhz = float(freq_tol_hz) / 1e6
 
     if group_by is None:
@@ -251,7 +243,11 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
         groups = list(hits.reset_index(drop=True).groupby(group_by, sort=False).indices.values())
 
     for idx in groups:
-        order = idx[np.argsort(f[idx], kind='stable')]
+        valid = np.isfinite(f[idx]) & np.isfinite(d[idx])
+        idx_v = idx[valid]
+        if idx_v.size == 0:
+            continue
+        order = idx_v[np.argsort(f[idx_v], kind='stable')]
         fs = f[order]
         lo = np.searchsorted(fs, fs - tol_mhz, side='left')
         hi = np.searchsorted(fs, fs + tol_mhz, side='right')
@@ -264,17 +260,19 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
             gi, gj = order[ii], order[jj]                                # rows in hits
             keep = np.abs(d[gi] - d[gj]) <= drift_tol
             gi, gj = gi[keep], gj[keep]
+            ii_loc = ii[keep] - start
             # Distinct beams per hit
-            pair = np.unique(gi * nb_key + b[gj])
-            n_beams[order[start:stop]] = 0
-            np.add.at(n_beams, pair // nb_key, 1)
-            # Strongest coinciding hit in another beam
-            other = b[gj] != b[gi]
-            best = np.zeros(n)
-            np.maximum.at(best, gi[other], s[gj[other]])
+            pair = np.unique(ii_loc * nb_key + b_inv[gj])
+            chunk_beams = np.zeros(stop - start, dtype='int64')
+            np.add.at(chunk_beams, pair // nb_key, 1)
             sel = order[start:stop]
-            has = best[sel] > 0
-            contrast[sel[has]] = s[sel[has]] / best[sel[has]]
+            n_beams[sel] = np.maximum(chunk_beams, 1)
+            # Strongest coinciding hit in another beam
+            other = (b[gj] != b[gi]) & np.isfinite(s[gj])
+            chunk_best = np.zeros(stop - start, dtype='float64')
+            np.maximum.at(chunk_best, ii_loc[other], s[gj[other]])
+            has = chunk_best > 0
+            contrast[sel[has]] = s[sel[has]] / chunk_best[has]
 
     # Per-beam path S/N columns, if the pipeline provided them, give a direct contrast
     path_cols = {int(m.group(1)): c for c in hits.columns if (m := _PATH_SNR_RE.match(str(c)))}
@@ -289,7 +287,8 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
         others[np.arange(n)[ok], own_j[ok]] = np.nan
         with np.errstate(invalid='ignore', divide='ignore'):
             mx = np.nanmax(np.where(np.isnan(others), -np.inf, others), axis=1)
-            contrast = np.where(ok & (mx > 0), own / mx, np.inf)
+            path_contrast = np.where(ok & np.isfinite(mx) & (mx > 0), own / mx, np.inf)
+            contrast = np.where(ok, path_contrast, contrast)
     return n_beams, contrast
 
 
@@ -380,7 +379,11 @@ def screen_hits(
 
     # Per-hit parameters: typed vectors initialized from defaults, then matching regions in order
     base = dict(DEFAULT_PARAMS)
-    base.update(rules.get('defaults', {}) or {})
+    defaults = rules.get('defaults', {}) or {}
+    unknown_defaults = set(defaults) - set(DEFAULT_PARAMS)
+    if unknown_defaults:
+        logger.warning(f"screen_hits: ignoring unknown rule defaults key(s) {sorted(unknown_defaults)}")
+    base.update(defaults)
     params = {}
     for k in _FLOAT_PARAMS:
         val = np.nan if base[k] is None else float(base[k])
@@ -389,7 +392,12 @@ def screen_hits(
         params[k] = np.full(n, bool(base[k]), dtype=bool)
 
     special = np.zeros(n, dtype=bool)
+    known_region_keys = set(DEFAULT_PARAMS) | {'name', 'telescope', 'f_lo', 'f_hi'}
     for reg in rules.get('regions', []) or []:
+        unknown_reg = set(reg) - known_region_keys
+        if unknown_reg:
+            logger.warning(f"screen_hits: ignoring unknown region key(s) {sorted(unknown_reg)} "
+                           f"in region {reg.get('name', '<unnamed>')}")
         tel = reg.get('telescope', None)
         sel = (f_lo_hit >= reg['f_lo']) & (f_lo_hit <= reg['f_hi'])
         if tel is not None:
@@ -426,7 +434,7 @@ def screen_hits(
             bad |= has & np.isnan(blk)
         flags[bad] |= SCREEN_FLAGS['blk_sk']
     elif has.any():
-        logger.debug("screen_hits: no blk_sk column, skipping block SK check")
+        logger.warning("screen_hits: no blk_sk column, skipping block SK check")
 
     hsk = _col('hit_sk')
     has, lim = _limit('hit_sk_limit')
@@ -436,11 +444,14 @@ def screen_hits(
             bad |= has & np.isnan(hsk)
         flags[bad] |= SCREEN_FLAGS['hit_sk']
     elif has.any():
-        logger.debug("screen_hits: no hit_sk column, skipping hit SK check")
+        logger.warning("screen_hits: no hit_sk column, skipping hit SK check")
 
-    in_bb = hits['in_bb_segment'].to_numpy(dtype=bool) if 'in_bb_segment' in hits.columns else np.zeros(n, dtype=bool)
+    has_bb_col = 'in_bb_segment' in hits.columns
+    in_bb = hits['in_bb_segment'].to_numpy(dtype=bool) if has_bb_col else np.zeros(n, dtype=bool)
     has_lo, lo = _limit('zero_drift_low')
     has_hi, hi = _limit('zero_drift_high')
+    if not has_bb_col and n > 0 and (has_lo | has_hi).any():
+        logger.warning("screen_hits: no in_bb_segment column, skipping broadband zero-drift check")
     lo_val = np.where(has_lo, lo, 0.0)
     hi_val = np.where(has_hi, hi, 0.0)
     above_lo = np.where(has_lo, drift > lo_val, drift >= 0.0)
@@ -461,8 +472,18 @@ def screen_hits(
             bad |= has & np.isnan(ff)
         flags[bad] |= SCREEN_FLAGS['flag_frac']
 
-    if rules.get('multibeam', None) is not None and n > 0:
-        _apply_multibeam(hits, rules['multibeam'], flags)
+    if rules.get('multibeam', None) is not None and n > 0 and applies.any():
+        if applies.all():
+            _apply_multibeam(hits, rules['multibeam'], flags)
+        else:
+            sub_hits = hits.loc[applies].copy()
+            sub_flags = flags[applies].copy()
+            _apply_multibeam(sub_hits, rules['multibeam'], sub_flags)
+            flags[applies] = sub_flags
+            hits['mb_n_beams'] = np.ones(n, dtype='int64')
+            hits['mb_snr_contrast'] = np.full(n, np.inf)
+            hits.loc[applies, 'mb_n_beams'] = sub_hits['mb_n_beams'].to_numpy()
+            hits.loc[applies, 'mb_snr_contrast'] = sub_hits['mb_snr_contrast'].to_numpy()
 
     flags[~applies] = 0
     hits['screen_pass'] = flags == 0

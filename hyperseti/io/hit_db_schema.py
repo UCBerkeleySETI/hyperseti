@@ -1,16 +1,13 @@
 import os
-import yaml
 import re
 from pathlib import Path
 from copy import deepcopy
-from . import load_config
-from ..version import HYPERSETI_VERSION
+from ..config import load_config
 
 # READ SCHEMA INFO
 HERE = Path(__file__).parent.absolute()
 SCHEMA_YML_PATH = os.path.join(HERE, 'hit_db_schema.yml')
 SCHEMA_DICT = load_config(SCHEMA_YML_PATH)
-SCHEMA_VERSION = HYPERSETI_VERSION
 
 def get_col_schema(name: str) -> dict:
     """ Read column information from schema 
@@ -53,5 +50,5 @@ def get_col_schema(name: str) -> dict:
     return d
 
 def get_schema() -> dict:
-    """ Return the schema dictionary """
-    return SCHEMA_DICT
+    """ Return a copy of the schema dictionary """
+    return deepcopy(SCHEMA_DICT)

@@ -1,7 +1,7 @@
 preprocess:
   dc_spike: false                 # Set true (or {n_chan: 1, n_avg: 4}) to remove coarse-channel DC spike
   blank_edges:
-    n_chan: 1024                  # Blank 1024 channels at each edge of the gulp
+    n_chan: 1024                  # Blank 1024 channels at each edge of every coarse channel (mode: 'coarse' by default)
   normalize: true                 # Normalize data to S/N
   sk_flag: true                   # Enable spectral kurtosis channel flagging (configured under sk_flag:)
   bandpass: poly                  # 'poly' or 'moving_average' (note: moving_average may attenuate broadband signals)
@@ -22,8 +22,8 @@ hitsearch:
   min_fdistance: null             # Compute minimum channel spacing automatically
   threshold: 20                   # 20-sigma minimum SNR
 pipeline:
-  merge_boxcar_trials: true       # Unused when n_boxcar is 1 / apply_smearing_corr is true
-  n_boxcar: null                  # Unused with apply_smearing_corr approach (do not enable both)
+  merge_boxcar_trials: true       # Merge nearby detections across boxcar widths when n_boxcar > 1
+  n_boxcar: null                  # Optional extra boxcar trials (null/1 disables extra boxcar trials; combines with apply_smearing_corr)
   blank_hits:
     n_blank: 8                    # Do up to 8 rounds of iterative blanking
     padding: 16                   # Apply 16 channels of extra padding around each hit

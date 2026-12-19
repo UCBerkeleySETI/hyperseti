@@ -85,6 +85,22 @@ boxcar_size:
 
 # Preprocessing information 
 # Placehold vars: X runs from [0, N_beam], Y runs from [0, N_poly_coeffs]
+bandpass:
+  description: Bandpass removal method used during normalization (e.g. moving_average or poly)
+  dtype: str
+  mandatory: false
+bandpass_window:
+  description: Moving-average bandpass window in channels
+  dtype: int32
+  mandatory: false
+bX_bp_centre:
+  description: Per-gulp centre of flattened data for moving-average bandpass, beam X (bX)
+  dtype: float32
+  mandatory: false
+bX_bp_spread:
+  description: Per-gulp spread of flattened data for moving-average bandpass, beam X (bX)
+  dtype: float32
+  mandatory: false
 n_poly:
   description: Number of coefficients in polynomial bandpass fit
   dtype: int32
@@ -123,7 +139,7 @@ duration:
   mandatory: false
   units: s
 f_end:
-  description: Frequency of hit at t_end, f_start + drift_rate * duration (MHz)
+  description: Frequency of hit at last sample centre, f_start + drift_rate * (N_time - 1) * tsamp (MHz)
   dtype: float64
   mandatory: false
   units: MHz
@@ -164,6 +180,14 @@ screen_pass:
 screen_flags:
   description: Bitmask of failed screening checks (see hyperseti.screening.SCREEN_FLAGS)
   dtype: int32
+  mandatory: false
+mb_n_beams:
+  description: Number of beams with a coinciding hit (multibeam screening)
+  dtype: int32
+  mandatory: false
+mb_snr_contrast:
+  description: Ratio of hit S/N to strongest coinciding hit in another beam (multibeam screening)
+  dtype: float32
   mandatory: false
 
 # File metadata

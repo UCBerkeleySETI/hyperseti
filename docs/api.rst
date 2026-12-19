@@ -11,16 +11,19 @@ Running a search
 ----------------
 
 .. automodule:: hyperseti.pipeline
-   :members: find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, write_hit_output
+   :members: find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, write_hit_output, Gulp, create_kernel_managers
 
 .. automodule:: hyperseti.config
-   :members: DEFAULT_CONFIG, merge_config
+   :members: DEFAULT_CONFIG, CONFIG_PRESETS, PRESET_CHANGES, preset_config, default_config, load_config, resolve_config, merge_config, max_boxcar
 
 .. automodule:: hyperseti.survey
    :members: find_et_batch, iter_find_et, run_cadence
 
 .. automodule:: hyperseti.cadence
-   :members: find_et_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, prefilter_candidates, midpoint_frequency_diff, find_frequency_combs, register_event_search, get_event_search, parse_cadence, check_cadence
+   :members: find_et_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
+
+.. automodule:: hyperseti.cadence_cluster
+   :members: pairwise_track_distance, cluster_tracks_hdbscan, summarize_tracks, find_frequency_combs, prefilter_candidates, fast_group_off_tracks, cluster_track_properties_hdbscan, midpoint_frequency_diff
 
 Loading data
 ------------
@@ -93,10 +96,10 @@ Working with results
    :members:
 
 .. automodule:: hyperseti.screening
-   :members: screen_hits, load_rules, describe_flags, SCREEN_FLAGS
+   :members: screen_hits, load_rules, describe_flags, multibeam_coincidence, SCREEN_FLAGS
 
 .. automodule:: hyperseti.plotting
-   :members: imshow_waterfall, imshow_dedopp, plot_spectrum, overlay_hits, plot_hits, plot_hit_summary, plot_screening_summary, plot_cadence_diagnostics, plot_waterfall_and_dedopp, plot_event
+   :members: PlotAxes, imshow_waterfall, imshow_dedopp, plot_spectrum, overlay_hits, plot_hits, plot_hit_summary, plot_screening_summary, plot_cadence_diagnostics, plot_waterfall_and_dedopp, plot_event
 
 .. automodule:: hyperseti.convert
    :members: load_hit_table, convert
@@ -115,6 +118,12 @@ Utilities
 
 .. automodule:: hyperseti.utils
    :members:
+
+.. automodule:: hyperseti.gpu
+   :members: HAS_CUPY, require_cupy, is_cupy_array, to_numpy, as_gpu, as_gpu_list, array_module
+
+.. automodule:: hyperseti.findET
+   :members: run, build_parser, build_config, OUTPUT_TYPES
 
 .. autoclass:: hyperseti.kernels.kernel_manager.KernelManager
    :members:

@@ -135,6 +135,82 @@ def _extract_extra_features(df: pd.DataFrame,
     return names, arrays, scales
 
 
+def _cadence_project(f_mid: np.ndarray, t_mid: np.ndarray,
+                     drift: np.ndarray) -> tuple[np.ndarray, float]:
+    """Project hits to the cadence midpoint time and return (f_cadence_mid, cadence_span_s)."""
+    t_min = float(np.min(t_mid))
+    t_max = float(np.max(t_mid))
+    t_cadence_mid = 0.5 * (t_min + t_max)
+    cadence_span_s = t_max - t_min
+    return f_mid + drift * (t_cadence_mid - t_mid), cadence_span_s
+
+
+def _freq_block_width(freq_tol_hz: float, drift_tol: float, accel_tol: float,
+                      cadence_span_s: float, scale: float = 5.0,
+                      min_scale: float = 10.0) -> float:
+    """Frequency gap threshold separating independent cadence frequency blocks."""
+    return max(
+        float(scale) * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
+        float(min_scale) * float(freq_tol_hz),
+    )
+
+
+def _kinematic_distance_sq(f_a: np.ndarray | float, t_a: np.ndarray | float, d_a: np.ndarray | float,
+                           f_b: np.ndarray, t_b: np.ndarray, d_b: np.ndarray,
+                           freq_tol_hz: float, drift_tol: float, accel_tol: float) -> np.ndarray:
+    """Squared dimensionless kinematic distance between broadcastable (a, b) tracks."""
+    dt = t_b - t_a
+    df_mid = (f_b - f_a) - 0.5 * (d_a + d_b) * dt
+    sigma_f = np.maximum(np.hypot(float(freq_tol_hz), float(drift_tol) * np.abs(dt)), 1e-12)
+    if accel_tol > 0:
+        sigma_d = np.maximum(np.hypot(float(drift_tol), float(accel_tol) * np.abs(dt)), 1e-12)
+    else:
+        sigma_d = max(float(drift_tol), 1e-12)
+    return (df_mid / sigma_f) ** 2 + ((d_b - d_a) / sigma_d) ** 2
+
+
+def _build_euclidean_block(f_c_blk: np.ndarray, d_blk: np.ndarray, blk_idx: np.ndarray,
+                           cadence_span_s: float, freq_tol_hz: float, drift_tol: float,
+                           accel_tol: float, feature_arrays: Sequence[np.ndarray],
+                           feature_scales: Sequence[float]) -> np.ndarray:
+    """Build scaled (m, D) Euclidean feature matrix for a large track block."""
+    sigma_f_blk = max(float(freq_tol_hz) + float(drift_tol) * 0.5 * cadence_span_s, 1e-12)
+    sigma_d_blk = max(float(drift_tol) + float(accel_tol) * 0.5 * cadence_span_s, 1e-12)
+    cols = [f_c_blk / sigma_f_blk, d_blk / sigma_d_blk]
+    for arr, scale in zip(feature_arrays, feature_scales):
+        sub = arr[blk_idx]
+        finite = np.isfinite(sub)
+        fill = float(np.median(sub[finite])) if finite.any() else 0.0
+        cols.append(np.where(finite, sub, fill) / float(scale))
+    return np.column_stack(cols)
+
+
+def _radius_adjacency(X: np.ndarray, radius: float) -> csr_matrix:
+    """Build a symmetric sparse boolean adjacency matrix for pairs within Euclidean radius."""
+    pairs = cKDTree(X).query_pairs(float(radius), output_type='ndarray')
+    n = len(X)
+    if len(pairs):
+        rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
+        cols = np.concatenate([pairs[:, 1], pairs[:, 0]])
+        return csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols)), shape=(n, n))
+    return csr_matrix((n, n), dtype=bool)
+
+
+def _has_neighbor_within(sorted_vals: np.ndarray, query_vals: np.ndarray, tol: float) -> np.ndarray:
+    """Boolean mask True where each query value is within tol of an element in sorted_vals."""
+    q = np.asarray(query_vals, dtype='float64')
+    pos = np.searchsorted(sorted_vals, q, side='left')
+    near = np.zeros(q.shape, dtype=bool)
+    n_ref = len(sorted_vals)
+    has_r = pos < n_ref
+    if np.any(has_r):
+        near[has_r] |= (sorted_vals[pos[has_r]] - q[has_r]) <= float(tol)
+    has_l = pos > 0
+    if np.any(has_l):
+        near[has_l] |= (q[has_l] - sorted_vals[pos[has_l] - 1]) <= float(tol)
+    return near
+
+
 def pairwise_track_distance(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
                             freq_tol_hz: float, drift_tol: float, accel_tol: float = 0.0,
                             feature_arrays: Sequence[np.ndarray] | None = None,
@@ -169,15 +245,11 @@ def pairwise_track_distance(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rat
     if m == 0:
         return np.zeros((0, 0), dtype='float64')
 
-    dt = t_mid[None, :] - t_mid[:, None]
-    df_mid = (f_mid[None, :] - f_mid[:, None]) - 0.5 * (drift[:, None] + drift[None, :]) * dt
-    sigma_f = np.maximum(np.hypot(float(freq_tol_hz), float(drift_tol) * np.abs(dt)), 1e-12)
-    if accel_tol > 0:
-        sigma_d = np.maximum(np.hypot(float(drift_tol), float(accel_tol) * np.abs(dt)), 1e-12)
-    else:
-        sigma_d = max(float(drift_tol), 1e-12)
-
-    d2 = (df_mid / sigma_f) ** 2 + ((drift[None, :] - drift[:, None]) / sigma_d) ** 2
+    d2 = _kinematic_distance_sq(
+        f_mid[:, None], t_mid[:, None], drift[:, None],
+        f_mid[None, :], t_mid[None, :], drift[None, :],
+        freq_tol_hz, drift_tol, accel_tol,
+    )
 
     if feature_arrays and feature_scales:
         for arr, scale in zip(feature_arrays, feature_scales):
@@ -197,7 +269,7 @@ def pairwise_track_distance(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rat
 
 def _split_clusters_by_max_distance(D: np.ndarray, labels: np.ndarray,
                                     max_distance: float, min_cluster_size: int) -> np.ndarray:
-    """ Split HDBSCAN clusters whose connected diameter exceeds max_distance """
+    """Split HDBSCAN clusters along single-linkage edges exceeding max_distance."""
     out = np.full(len(labels), -1, dtype='int64')
     next_id = 0
     for lbl in np.unique(labels):
@@ -236,14 +308,7 @@ def _split_euclidean_clusters_by_max_distance(X: np.ndarray, labels: np.ndarray,
                 next_id += 1
         return out
 
-    pairs = cKDTree(X).query_pairs(float(max_distance), output_type='ndarray')
-    n = len(X)
-    if len(pairs):
-        rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
-        cols = np.concatenate([pairs[:, 1], pairs[:, 0]])
-        adj = csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols)), shape=(n, n))
-    else:
-        adj = csr_matrix((n, n), dtype=bool)
+    adj = _radius_adjacency(X, float(max_distance))
 
     next_id = 0
     for lbl in np.unique(labels):
@@ -312,65 +377,60 @@ def cluster_tracks_hdbscan(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate
     feature_arrays = list(feature_arrays or ())
     feature_scales = list(feature_scales or ())
 
-    t_cadence_mid = 0.5 * (float(np.min(t_mid)) + float(np.max(t_mid)))
-    cadence_span_s = float(np.max(t_mid) - np.min(t_mid))
-    f_cadence_mid = f_mid + drift * (t_cadence_mid - t_mid)
-
-    order = np.argsort(f_cadence_mid, kind='mergesort')
-    w_block = max(
-        5.0 * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
-        10.0 * float(freq_tol_hz),
-    )
-    splits = np.flatnonzero(np.diff(f_cadence_mid[order]) > w_block) + 1
-    blocks = np.split(order, splits)
-
+    kin_ok = np.isfinite(f_mid) & np.isfinite(t_mid) & np.isfinite(drift)
+    valid_idx = np.flatnonzero(kin_ok)
     cluster_id = np.full(n, -1, dtype='int64')
     next_cluster = 0
 
-    for blk_idx in blocks:
-        m = len(blk_idx)
-        if m < eff_min_cluster:
-            continue
-        if m <= max_dense_block:
-            blk_feats = [arr[blk_idx] for arr in feature_arrays]
-            D = pairwise_track_distance(
-                f_mid[blk_idx], t_mid[blk_idx], drift[blk_idx],
-                freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
-                feature_arrays=blk_feats, feature_scales=feature_scales,
-            )
-            hdb = _make_hdbscan(
-                metric='precomputed',
-                min_cluster_size=eff_min_cluster,
-                min_samples=min(int(min_samples), m),
-                cluster_selection_epsilon=float(cluster_selection_epsilon),
-                allow_single_cluster=True,
-            )
-            raw = hdb.fit_predict(D)
-            refined = _split_clusters_by_max_distance(D, raw, max_distance, eff_min_cluster)
-        else:
-            sigma_f_blk = max(float(freq_tol_hz) + float(drift_tol) * 0.5 * cadence_span_s, 1e-12)
-            sigma_d_blk = max(float(drift_tol) + float(accel_tol) * 0.5 * cadence_span_s, 1e-12)
-            cols = [f_cadence_mid[blk_idx] / sigma_f_blk, drift[blk_idx] / sigma_d_blk]
-            for arr, scale in zip(feature_arrays, feature_scales):
-                sub = arr[blk_idx]
-                finite = np.isfinite(sub)
-                fill = float(np.median(sub[finite])) if finite.any() else 0.0
-                cols.append(np.where(finite, sub, fill) / float(scale))
-            X_blk = np.column_stack(cols)
-            hdb = _make_hdbscan(
-                metric='euclidean',
-                min_cluster_size=eff_min_cluster,
-                min_samples=min(int(min_samples), m),
-                cluster_selection_epsilon=float(cluster_selection_epsilon),
-                allow_single_cluster=True,
-            )
-            raw = hdb.fit_predict(X_blk)
-            refined = _split_euclidean_clusters_by_max_distance(X_blk, raw, max_distance, eff_min_cluster)
+    if len(valid_idx) >= eff_min_cluster:
+        f_c_valid, cadence_span_s = _cadence_project(f_mid[valid_idx], t_mid[valid_idx], drift[valid_idx])
+        order = valid_idx[np.argsort(f_c_valid, kind='mergesort')]
+        f_cadence_mid = np.empty(n, dtype='float64')
+        f_cadence_mid[valid_idx] = f_c_valid
+        w_block = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s)
+        splits = np.flatnonzero(np.diff(f_cadence_mid[order]) > w_block) + 1
+        blocks = np.split(order, splits)
 
-        valid = refined >= 0
-        if valid.any():
-            cluster_id[blk_idx[valid]] = refined[valid] + next_cluster
-            next_cluster += int(refined[valid].max()) + 1
+        for blk_idx in blocks:
+            m = len(blk_idx)
+            if m < eff_min_cluster:
+                continue
+            if m <= max_dense_block:
+                blk_feats = [arr[blk_idx] for arr in feature_arrays]
+                D = pairwise_track_distance(
+                    f_mid[blk_idx], t_mid[blk_idx], drift[blk_idx],
+                    freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
+                    feature_arrays=blk_feats, feature_scales=feature_scales,
+                )
+                hdb = _make_hdbscan(
+                    metric='precomputed',
+                    min_cluster_size=eff_min_cluster,
+                    min_samples=min(int(min_samples), m),
+                    cluster_selection_epsilon=float(cluster_selection_epsilon),
+                    allow_single_cluster=True,
+                )
+                raw = hdb.fit_predict(D)
+                refined = _split_clusters_by_max_distance(D, raw, max_distance, eff_min_cluster)
+            else:
+                X_blk = _build_euclidean_block(
+                    f_cadence_mid[blk_idx], drift[blk_idx], blk_idx,
+                    cadence_span_s, freq_tol_hz, drift_tol, accel_tol,
+                    feature_arrays, feature_scales,
+                )
+                hdb = _make_hdbscan(
+                    metric='euclidean',
+                    min_cluster_size=eff_min_cluster,
+                    min_samples=min(int(min_samples), m),
+                    cluster_selection_epsilon=float(cluster_selection_epsilon),
+                    allow_single_cluster=True,
+                )
+                raw = hdb.fit_predict(X_blk)
+                refined = _split_euclidean_clusters_by_max_distance(X_blk, raw, max_distance, eff_min_cluster)
+
+            valid = refined >= 0
+            if valid.any():
+                cluster_id[blk_idx[valid]] = refined[valid] + next_cluster
+                next_cluster += int(refined[valid].max()) + 1
 
     track_id = np.empty(n, dtype='int64')
     clustered = cluster_id >= 0
@@ -487,7 +547,8 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
         accel_tol (float): Drift-rate acceleration allowance (Hz/s^2)
         ddsk_tol (float or None): Optional tolerance on transformed SK difference
         min_size (int): Minimum number of distinct comb teeth required
-        max_gap (int): Maximum missing-tooth gap allowed between adjacent teeth
+        max_gap (int): Maximum tooth-index step ``k_next - k_prev`` allowed between
+            consecutive detected teeth (1: contiguous teeth only; 2: up to 1 missing tooth).
         known_spacings_hz (sequence or None): Explicit fundamental spacings (Hz) to test
 
     Returns:
@@ -518,9 +579,7 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
             'combs': [],
         }
 
-    t_cadence_mid = 0.5 * (float(np.min(t_mid)) + float(np.max(t_mid)))
-    cadence_span = float(np.max(t_mid) - np.min(t_mid))
-    f_c = f_mid + drift * (t_cadence_mid - t_mid)
+    f_c, cadence_span = _cadence_project(f_mid, t_mid, drift)
     order = np.argsort(f_c, kind='mergesort')
     f_c_sorted = f_c[order]
 
@@ -592,17 +651,8 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
                 cand_spacings.append(s_med)
             elif max_gap >= 2:
                 # Single fundamental edge + harmonic edge (e.g., 0, 100, 300 Hz)
-                has_mult = False
-                for k_mult in range(2, int(max_gap) + 1):
-                    target = k_mult * s_med
-                    idx_near = np.searchsorted(all_d_sorted, target)
-                    if idx_near < len(all_d_sorted) and abs(all_d_sorted[idx_near] - target) <= float(tol_hz):
-                        has_mult = True
-                        break
-                    if idx_near > 0 and abs(all_d_sorted[idx_near - 1] - target) <= float(tol_hz):
-                        has_mult = True
-                        break
-                if has_mult:
+                targets = s_med * np.arange(2, int(max_gap) + 1, dtype='float64')
+                if _has_neighbor_within(all_d_sorted, targets, float(tol_hz)).any():
                     cand_spacings.append(s_med)
 
     if known_spacings_hz is not None:
@@ -698,25 +748,38 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
             continue
         rem_members = seg_members[unclaimed]
         rem_k = seg_k[unclaimed]
-        if np.unique(rem_k).size < int(min_size):
+        uniq_rem_k = np.unique(rem_k)
+        if uniq_rem_k.size < int(min_size):
             continue
 
-        claimed[rem_members] = True
-        has_off_comb = bool(off_mask[rem_members].any())
-        size_comb = int(len(rem_members))
-        comb_id[rem_members] = next_comb
-        comb_spacing_hz[rem_members] = s_hat
-        comb_size[rem_members] = size_comb
-        comb_has_off[rem_members] = has_off_comb
-        combs.append({
-            'comb_id': next_comb,
-            'spacing_hz': s_hat,
-            'size': size_comb,
-            'n_teeth': int(np.unique(rem_k).size),
-            'has_off': has_off_comb,
-            'member_indices': rem_members,
-        })
-        next_comb += 1
+        # Re-split by max_gap if claiming earlier combs broke tooth contiguity
+        if not unclaimed.all():
+            rem_splits = np.flatnonzero(np.diff(uniq_rem_k) > int(max_gap)) + 1
+            k_segs = np.split(uniq_rem_k, rem_splits)
+        else:
+            k_segs = [uniq_rem_k]
+
+        for k_seg in k_segs:
+            if k_seg.size < int(min_size):
+                continue
+            sub_mask = np.isin(rem_k, k_seg)
+            sub_members = rem_members[sub_mask]
+            claimed[sub_members] = True
+            has_off_comb = bool(off_mask[sub_members].any())
+            size_comb = int(len(sub_members))
+            comb_id[sub_members] = next_comb
+            comb_spacing_hz[sub_members] = s_hat
+            comb_size[sub_members] = size_comb
+            comb_has_off[sub_members] = has_off_comb
+            combs.append({
+                'comb_id': next_comb,
+                'spacing_hz': s_hat,
+                'size': size_comb,
+                'n_teeth': int(k_seg.size),
+                'has_off': has_off_comb,
+                'member_indices': sub_members,
+            })
+            next_comb += 1
 
     return {
         'comb_id': comb_id,
@@ -740,10 +803,7 @@ def _prune_dense_blocks_by_support(idx: np.ndarray, f_cadence_mid: np.ndarray,
     cadence_span_s = float(np.max(t_mid) - np.min(t_mid))
     order = idx[np.argsort(f_cadence_mid[idx], kind='mergesort')]
     w_scale = max(float(max_distance) if max_distance is not None else 2.0, 2.0)
-    w_on = max(
-        w_scale * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
-        5.0 * float(freq_tol_hz),
-    )
+    w_on = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s, scale=w_scale, min_scale=5.0)
     splits = np.flatnonzero(np.diff(f_cadence_mid[order]) > w_on) + 1
     keep = []
 
@@ -840,9 +900,7 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     feature_arrays = [np.asarray(a, dtype='float64') for a in (feature_arrays or ())]
     feature_scales = [float(s) for s in (feature_scales or ())]
 
-    t_cadence_mid = 0.5 * (float(np.min(t_mid)) + float(np.max(t_mid)))
-    cadence_span_s = float(np.max(t_mid) - np.min(t_mid))
-    f_cadence_mid = f_mid + drift * (t_cadence_mid - t_mid)
+    f_cadence_mid, cadence_span_s = _cadence_project(f_mid, t_mid, drift)
 
     # P1: Zero-drift ON pre-filter
     if remove_zero_drift:
@@ -871,10 +929,7 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
         pre_off_d2 = pre_off_d ** 2
         off_order = off_idx[np.argsort(f_cadence_mid[off_idx], kind='mergesort')]
         f_c_off = f_cadence_mid[off_order]
-        w_off = max(
-            pre_off_d * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
-            5.0 * float(freq_tol_hz),
-        )
+        w_off = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s, scale=pre_off_d, min_scale=5.0)
 
         f_c_on = f_cadence_mid[cand_on_idx]
         lo = np.searchsorted(f_c_off, f_c_on - w_off, side='left')
@@ -886,14 +941,11 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
             if b <= a:
                 continue
             j_arr = off_order[a:b]
-            dt = t_mid[j_arr] - t_mid[i]
-            df_mid = (f_mid[j_arr] - f_mid[i]) - 0.5 * (drift[i] + drift[j_arr]) * dt
-            sigma_f = np.maximum(np.hypot(float(freq_tol_hz), float(drift_tol) * np.abs(dt)), 1e-12)
-            if accel_tol > 0:
-                sigma_d = np.maximum(np.hypot(float(drift_tol), float(accel_tol) * np.abs(dt)), 1e-12)
-            else:
-                sigma_d = max(float(drift_tol), 1e-12)
-            d2 = (df_mid / sigma_f) ** 2 + ((drift[j_arr] - drift[i]) / sigma_d) ** 2
+            d2 = _kinematic_distance_sq(
+                f_mid[i], t_mid[i], drift[i],
+                f_mid[j_arr], t_mid[j_arr], drift[j_arr],
+                freq_tol_hz, drift_tol, accel_tol,
+            )
             for arr, scale in zip(feature_arrays, feature_scales):
                 vi = arr[i]
                 if not np.isfinite(vi):
@@ -951,18 +1003,9 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     if len(cand_on_idx) > 0:
         hdbscan_mask[cand_on_idx] = True
         if len(off_idx) > 0:
-            w_block = max(
-                5.0 * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
-                10.0 * float(freq_tol_hz),
-            )
+            w_block = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s)
             f_c_surv = np.sort(f_cadence_mid[cand_on_idx])
-            f_off = f_cadence_mid[off_idx]
-            idx_r = np.searchsorted(f_c_surv, f_off, side='left')
-            near = np.zeros(len(off_idx), dtype=bool)
-            has_r = idx_r < len(f_c_surv)
-            near[has_r] |= (f_c_surv[idx_r[has_r]] - f_off[has_r]) <= w_block
-            has_l = idx_r > 0
-            near[has_l] |= (f_off[has_l] - f_c_surv[idx_r[has_l] - 1]) <= w_block
+            near = _has_neighbor_within(f_c_surv, f_cadence_mid[off_idx], w_block)
             hdbscan_mask[off_idx[near]] = True
 
     return {
@@ -1028,13 +1071,7 @@ def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np
         anc = np.sort(np.asarray(anchor_drifts, dtype='float64'))
         if len(anc) == 0:
             return np.empty(0, dtype='int64'), np.empty(0, dtype='int64')
-        d_off = drift[off_idx]
-        pos = np.searchsorted(anc, d_off, side='left')
-        keep_d = np.zeros(len(off_idx), dtype=bool)
-        has_r = pos < len(anc)
-        keep_d[has_r] |= (anc[pos[has_r]] - d_off[has_r]) <= float(drift_margin)
-        has_l = pos > 0
-        keep_d[has_l] |= (d_off[has_l] - anc[pos[has_l] - 1]) <= float(drift_margin)
+        keep_d = _has_neighbor_within(anc, drift[off_idx], float(drift_margin))
         off_idx = off_idx[keep_d]
         if len(off_idx) == 0:
             return np.empty(0, dtype='int64'), np.empty(0, dtype='int64')
@@ -1044,17 +1081,12 @@ def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np
     feature_arrays = list(feature_arrays or ())
     feature_scales = list(feature_scales or ())
 
-    t_cadence_mid = 0.5 * (float(np.min(t_mid)) + float(np.max(t_mid)))
-    cadence_span_s = float(np.max(t_mid) - np.min(t_mid))
-    f_cadence_mid = f_mid + drift * (t_cadence_mid - t_mid)
+    f_cadence_mid, cadence_span_s = _cadence_project(f_mid, t_mid, drift)
 
     order = np.argsort(f_cadence_mid[off_idx], kind='mergesort')
     sorted_off = off_idx[order]
     w_scale = max(float(max_distance) if max_distance is not None else 2.0, 2.0)
-    w_block = max(
-        w_scale * (float(freq_tol_hz) + (float(drift_tol) + float(accel_tol) * cadence_span_s) * cadence_span_s),
-        5.0 * float(freq_tol_hz),
-    )
+    w_block = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s, scale=w_scale, min_scale=5.0)
     splits = np.flatnonzero(np.diff(f_cadence_mid[sorted_off]) > w_block) + 1
 
     tid_map = np.empty(len(sorted_off), dtype='int64')
@@ -1080,22 +1112,12 @@ def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np
             tid_map[pos_cursor:pos_cursor + m] = comp + next_tid
             next_tid += int(n_comp)
         else:
-            sigma_f_blk = max(float(freq_tol_hz) + float(drift_tol) * 0.5 * cadence_span_s, 1e-12)
-            sigma_d_blk = max(float(drift_tol) + float(accel_tol) * 0.5 * cadence_span_s, 1e-12)
-            cols = [f_cadence_mid[blk] / sigma_f_blk, drift[blk] / sigma_d_blk]
-            for arr, scale in zip(feature_arrays, feature_scales):
-                sub = arr[blk]
-                fin = np.isfinite(sub)
-                fill = float(np.median(sub[fin])) if fin.any() else 0.0
-                cols.append(np.where(fin, sub, fill) / float(scale))
-            X_blk = np.column_stack(cols)
-            pairs = cKDTree(X_blk).query_pairs(float(max_distance), output_type='ndarray')
-            if len(pairs):
-                rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
-                cols_i = np.concatenate([pairs[:, 1], pairs[:, 0]])
-                adj = csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols_i)), shape=(m, m))
-            else:
-                adj = csr_matrix((m, m), dtype=bool)
+            X_blk = _build_euclidean_block(
+                f_cadence_mid[blk], drift[blk], blk,
+                cadence_span_s, freq_tol_hz, drift_tol, accel_tol,
+                feature_arrays, feature_scales,
+            )
+            adj = _radius_adjacency(X_blk, float(max_distance))
             n_comp, comp = connected_components(adj, directed=False)
             tid_map[pos_cursor:pos_cursor + m] = comp + next_tid
             next_tid += int(n_comp)

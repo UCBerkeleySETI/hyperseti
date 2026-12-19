@@ -76,3 +76,57 @@ def as_gpu(arr: Any) -> cp.ndarray:
     """
     cupy = require_cupy("as_gpu")
     return cupy.asarray(arr)
+
+
+def array_module(arr: Any) -> ModuleType:
+    """Return ``cupy`` if ``arr`` is a CuPy array, else ``numpy``.
+
+    Args:
+        arr (Any): Array to inspect.
+
+    Returns:
+        ModuleType: ``cupy`` or ``numpy``.
+    """
+    return cp if is_cupy_array(arr) else np
+
+
+def uniform_filter1d_for(arr: Any):
+    """Return ``uniform_filter1d`` (``cupyx.scipy.ndimage`` or ``scipy.ndimage``) for ``arr``.
+
+    Args:
+        arr (Any): Array whose backend selects the implementation.
+
+    Returns:
+        callable: Matching 1D uniform filter function.
+    """
+    if is_cupy_array(arr):
+        from cupyx.scipy.ndimage import uniform_filter1d
+        return uniform_filter1d
+    from scipy.ndimage import uniform_filter1d
+    return uniform_filter1d
+
+
+def as_gpu_list(gpu_id: int | str | list[int] | tuple[int, ...] | None) -> list[int]:
+    """Normalise a GPU spec (int, list, or '0,1' string) to a list of ints.
+
+    Args:
+        gpu_id (int, list, tuple, str or None): GPU index, sequence of indexes, or a
+            comma-separated string. ``None`` means GPU 0.
+
+    Returns:
+        list[int]: Non-empty list of GPU indexes.
+
+    Raises:
+        ValueError: If the specification yields no GPU indexes.
+    """
+    if gpu_id is None:
+        return [0]
+    if isinstance(gpu_id, (list, tuple)):
+        gpus = [int(g) for g in gpu_id]
+    elif isinstance(gpu_id, str):
+        gpus = [int(g) for g in gpu_id.split(',') if g.strip() != '']
+    else:
+        gpus = [int(gpu_id)]
+    if not gpus:
+        raise ValueError("gpu_id must specify at least one GPU")
+    return gpus

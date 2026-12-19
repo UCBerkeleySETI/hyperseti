@@ -15,7 +15,7 @@ File layout (HDF5, written with h5py):
                                    n_time, n_beam, n_chan (of the source file),
                                    ra_deg / dec_deg (if known), padding, normalized
     /hits/<column>          the hit table, one 1-D dataset per column (row i = stamp i)
-    /stamps/<i:06d>/data    float32 (n_time, n_beam_stamp, n_chan_stamp), gzip + shuffle
+    /stamps/<i:06d>         float32 (n_time, n_beam_stamp, n_chan_stamp), gzip + shuffle
                             attrs: hit_row, chan_start (absolute channel of column 0),
                                    fch1 (MHz, frequency of column 0), foff (MHz),
                                    beam_start, n_clip_lower / n_clip_upper (channels lost
@@ -34,12 +34,12 @@ import numpy as np
 import pandas as pd
 import h5py
 from astropy import units as u
-from astropy.coordinates import SkyCoord
 
 from ..data_array import DataArray
 from ..dimension_scale import DimensionScale, TimeScale
 from ..gpu import to_numpy
 from ..log import get_logger
+from ..normalize import normalize_cutout
 from .hit_writers import _as_data_array, _obs_metadata, signal_channel_range
 
 logger = get_logger('hyperseti.io.stamps')
@@ -54,46 +54,35 @@ def _hit_beam(hit: pd.Series) -> int:
     return 0 if (b is None or pd.isna(b)) else int(b)
 
 
-def _normalize_stamp(x: np.ndarray, hit: pd.Series, gulp_chan0: int, beam_start: int) -> tuple[np.ndarray, str]:
+def _normalize_stamp(x: np.ndarray, hit: pd.Series, chan0: int, chanX: int,
+                     gulp_chan0: int, beam_start: int,
+                     full_data_array: DataArray | None = None) -> tuple[np.ndarray, str]:
     """ Normalise a stamp (time, beam, chan) as the pipeline did, else by robust stamp stats
 
-    Uses the hit's b{beam}_gulp_mean / _std (and b{beam}_gulp_poly_c* if n_poly >= 1), as
-    HitBrowser.extract_data does. Beams without those columns use the median and
-    1.4826 * MAD of the stamp itself.
+    Uses the hit's moving-average bandpass parameters (``bandpass_window``,
+    ``b{beam}_bp_centre`` / ``_spread``) or ``b{beam}_gulp_mean`` / ``_std`` (and
+    ``b{beam}_gulp_poly_c*`` if ``n_poly >= 1``), as ``HitBrowser.extract_hit`` does.
+    Beams without those columns use the median and ``1.4826 * MAD`` of the stamp itself.
     """
-    out = np.empty_like(x, dtype='float32')
-    methods = set()
-    n_poly = hit.get('n_poly', 0)
-    n_poly = 0 if (n_poly is None or pd.isna(n_poly)) else int(n_poly)
-    for jj in range(x.shape[1]):
-        b = beam_start + jj
-        mean, std = hit.get(f'b{b}_gulp_mean', np.nan), hit.get(f'b{b}_gulp_std', np.nan)
-        if pd.notna(mean) and pd.notna(std):
-            pfit = 0.0
-            if n_poly >= 1:
-                coeffs = [float(hit.get(f'b{b}_gulp_poly_c{pc}', 0.0)) for pc in range(n_poly + 1)]
-                xs = np.arange(gulp_chan0, gulp_chan0 + x.shape[2], dtype='float64')
-                pfit = np.poly1d(coeffs)(xs)
-            std = float(std) if float(std) != 0 else 1.0
-            out[:, jj] = (x[:, jj] - pfit - float(mean)) / std
-            methods.add('gulp')
-        else:
-            med = np.median(x[:, jj])
-            mad = 1.4826 * np.median(np.abs(x[:, jj] - med))
-            out[:, jj] = (x[:, jj] - med) / (mad if mad > 0 else 1.0)
-            methods.add('stamp')
-    return out, '+'.join(sorted(methods))
+    out, _, method = normalize_cutout(
+        x, hit, chan0=chan0, chanX=chanX, gulp_chan0=gulp_chan0,
+        beam_start=beam_start, full_data_array=full_data_array, fallback_stamp_stats=True,
+    )
+    return out, method
 
 
 def _write_hit_table(grp: h5py.Group, hits: pd.DataFrame) -> None:
     """ Store a DataFrame as one dataset per column (strings as UTF-8) """
     for col in hits.columns:
         v = hits[col]
-        if v.dtype.kind in 'biuf':
+        if pd.api.types.is_bool_dtype(v) or pd.api.types.is_numeric_dtype(v):
             grp.create_dataset(str(col), data=v.to_numpy())
         else:
-            grp.create_dataset(str(col), data=v.astype(str).to_numpy().astype(object),
-                               dtype=h5py.string_dtype('utf-8'))
+            grp.create_dataset(
+                str(col),
+                data=v.fillna('').astype(str).to_numpy(dtype=object),
+                dtype=h5py.string_dtype('utf-8'),
+            )
     grp.attrs['columns'] = [str(c) for c in hits.columns]
 
 
@@ -173,7 +162,9 @@ def write_stamps(hits: pd.DataFrame, data: DataArray | str | os.PathLike, filena
                 x = to_numpy(ds.data[:, b0:b1, c_lo:c_hi]).astype('float32')
                 norm = 'none'
                 if normalized:
-                    x, norm = _normalize_stamp(x, hit, int(gchan[ii] + (c_lo - chan[ii])), b0)
+                    x, norm = _normalize_stamp(
+                        x, hit, c_lo, c_hi, int(gchan[ii] + (c_lo - chan[ii])), b0, full_data_array=ds,
+                    )
 
                 dset = sgrp.create_dataset(
                     f'{ii:06d}', data=x, compression=compression, compression_opts=copts,
@@ -210,6 +201,7 @@ def _stamp_data_array(x: np.ndarray, root_attrs: h5py.AttributeManager,
              'chan_start': int(stamp_attrs['chan_start']),
              'normalization': str(stamp_attrs['normalization'])}
     if 'ra_deg' in root_attrs:
+        from astropy.coordinates import SkyCoord
         attrs['sky_coord'] = SkyCoord(float(root_attrs['ra_deg']) * u.deg, float(root_attrs['dec_deg']) * u.deg)
     units = 'normalized' if str(stamp_attrs['normalization']) != 'none' else 'counts'
     return DataArray(x, ('time', 'beam_id', 'frequency'), scales, attrs, units=units)

@@ -58,7 +58,7 @@ pixi run -e docs docs
 All non-kernel workflows work on CPU-only systems:
 
 * **Data I/O & slicing**: `load_data`, `from_h5`, `from_fil`, `from_setigen`, `from_metadata`, `DataArray.sel()`, `DataArray.sel_freq()`
-* **Hit databases & browsing**: `HitDatabase` (`summary`, `query`, `to_dataframe`, `browse_obs`) and `HitBrowser` (`summary`, `filter`, `query`, `screen`, `extract_hit`, `view_hit` including `'dedoppler'`, `'ddsk'`, `'dual'`, and `'triple'`, `view_hits`, `plot_hits`, `plot_summary`, `interact`, `to_csv`, `to_dat`, `to_hits`)
+* **Hit databases & browsing**: `HitDatabase` (`summary`, `query`, `to_dataframe`, `browse_obs`) and `HitBrowser` (`summary`, `filter`, `query`, `screen`, `extract_hit`, `view_hit` including `'dedoppler'`, `'ddsk'`, `'dual'`, and `'triple'`, `view_hits`, `plot_hits`, `plot_summary`, `interact`, `to_csv`, `to_dat`, `to_hits`, `to_stamps`)
 * **Plotting**: `imshow_waterfall`, `imshow_dedopp`, `plot_spectrum`, `overlay_hits`, `plot_hits`, `plot_hit_summary`, `plot_screening_summary`, `plot_cadence_diagnostics`, `plot_waterfall_and_dedopp`, `plot_event`
 * **RFI screening & cadence search**: `screen_hits`, `describe_flags`, `find_events`, `SeticoreEventSearch`, `HDBSCANEventSearch`, `CadenceResult`
 * **Preprocessing & CLI conversion**: `normalize`, `apply_boxcar`, `blank_hit`, `blank_hits`, `default_config`, `resolve_config`, `hsconvert`

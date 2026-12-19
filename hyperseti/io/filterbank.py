@@ -1,11 +1,10 @@
 """Read sigproc filterbank (.fil) files into a memory-mapped DataArray."""
 import os
 import numpy as np
-from astropy import units as u
-# Filterbank reading
-from hyperseti.thirdparty import sigproc
-from hyperseti.dimension_scale import TimeScale, DimensionScale
-from hyperseti.data_array import DataArray
+
+from ..thirdparty import sigproc
+from ..dimension_scale import TimeScale, DimensionScale
+from ..data_array import DataArray
 
 # Map sigproc 'nbits' header value to numpy dtype (same convention as blimpy).
 # Sub-byte widths (1, 2, 4 bits) cannot be memory-mapped, so are not supported.
@@ -14,6 +13,21 @@ NBITS_TO_DTYPE = {
     16: 'uint16',
     32: 'float32',
 }
+
+
+def _read_header_and_offset(filename: str) -> tuple[dict, int]:
+    """Read a sigproc filterbank header and return ``(header_dict, data_byte_offset)``."""
+    with open(filename, 'rb') as fh:
+        header_dict = {}
+        keyword, value, _ = sigproc.read_next_header_keyword(fh)
+        if keyword != 'HEADER_START':
+            raise RuntimeError(f"Not a valid sigproc filterbank file: {filename}")
+        while True:
+            keyword, value, _ = sigproc.read_next_header_keyword(fh)
+            if keyword == 'HEADER_END':
+                return header_dict, fh.tell()
+            header_dict[keyword] = value
+
 
 def from_fil(filename: str | os.PathLike, mode: str='r') -> DataArray:
     """ Create a DataArray from a sigproc filterbank file
@@ -39,26 +53,30 @@ def from_fil(filename: str | os.PathLike, mode: str='r') -> DataArray:
         (total beams, and which beam this file holds; e.g. ATA and Parkes write one
         beam per file with nbeams > 1) and are stored in attrs, not used for the shape.
     """
-    from astropy.coordinates import Angle, SkyCoord   # slow import, only when needed
     filename = os.fspath(filename)
-    hdr    = sigproc.read_header(filename)
-    hdrlen = sigproc.len_header(filename)
-    n_int  = sigproc.calc_n_ints_in_file(filename)
-    n_ifs  = hdr.get('nifs', 1)
-    shape  = (n_int, n_ifs, hdr['nchans'])
+    hdr, hdrlen = _read_header_and_offset(filename)
 
     nbits = hdr.get('nbits', 32)
     if nbits not in NBITS_TO_DTYPE:
         raise ValueError(f"from_fil: nbits={nbits} is not supported "
                          f"(supported: {sorted(NBITS_TO_DTYPE)}): {filename}")
-    data   = np.memmap(filename=filename, dtype=NBITS_TO_DTYPE[nbits], mode=mode, offset=hdrlen, shape=shape)
 
+    n_ifs = hdr.get('nifs', 1)
+    n_bytes = nbits // 8
+    n_bytes_data = os.path.getsize(filename) - hdrlen
+    n_int = int(n_bytes_data // (n_bytes * hdr['nchans'] * n_ifs))
+    shape = (n_int, n_ifs, hdr['nchans'])
+
+    data = np.memmap(filename=filename, dtype=NBITS_TO_DTYPE[nbits], mode=mode, offset=hdrlen, shape=shape)
+
+    source = hdr.get('source_name', 'UNKNOWN')
+    if isinstance(source, bytes):
+        source = source.decode('utf-8', errors='replace')
     attrs = {'name': os.path.basename(filename),
-             'source': hdr.get('source_name', 'UNKNOWN'),
-             'sky_coord': SkyCoord(
-                 hdr.get('src_raj', Angle(0, unit=u.hour)),
-                 hdr.get('src_dej', Angle(0, unit=u.deg)),
-             )}
+             'source': source}
+    if 'src_raj' in hdr and 'src_dej' in hdr:
+        from astropy.coordinates import SkyCoord   # slow import, only when needed
+        attrs['sky_coord'] = SkyCoord(hdr['src_raj'], hdr['src_dej'])
     # Optional header values used for coarse channel / telescope-specific processing
     for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
         if key in hdr:

@@ -4,34 +4,6 @@ from astropy.time import Time, TimeDelta
 import numpy as np
 from typing import Any, Callable
 
-
-HANDLED_FUNCTIONS = {}
-
-def implements(numpy_function: Callable[..., Any]) -> Callable[[Callable], Callable]: #pragma: no cover
-    """Register an ``__array_function__`` implementation for DimensionScale objects.
-    
-    See https://numpy.org/neps/nep-0018-array-function-protocol.html
-
-    Args:
-        numpy_function (Callable): the NumPy function (e.g. ``np.mean``) to override.
-
-    Returns:
-        Callable: decorator that stores the decorated function in HANDLED_FUNCTIONS and
-        returns it unchanged.
-    """
-    def decorator(func: Callable) -> Callable:
-        """Store func as the implementation of numpy_function.
-
-        Args:
-            func (Callable): implementation taking the same arguments as numpy_function.
-
-        Returns:
-            Callable: func, unchanged.
-        """
-        HANDLED_FUNCTIONS[numpy_function] = func
-        return func
-    return decorator
-
 def isscalar(x: Any) -> bool:
     """ Check if x is scalar
 
@@ -89,7 +61,6 @@ def check_lengths(a: np.ndarray, b: np.ndarray) -> None:
     Raises:
         ValueError: if the lengths differ.
     """
-    # Quantity does not return True with np.isscalar, even if q.isscalar=True
     if not issamelength(a, b):
         raise ValueError(f"Lengths of DimensionScales do not match: {len(a)} vs {len(b)}")
 
@@ -105,11 +76,19 @@ class ArrayBasedDimensionScale(object):
 
         Args:
             name (str): dimension name, e.g. 'drift_rate'.
-            np_array (np.ndarray): scale value at each index (converted with np.asarray).
-            units (str, Unit or None): units of the values. None means unitless.
+            np_array (np.ndarray or Quantity): scale value at each index.
+            units (str, Unit or None): units of the values. If None and ``np_array`` is a
+                Quantity, its unit is adopted; otherwise None means unitless.
         """
         self.name = name
-        self.data = np.asarray(np_array)
+        if isinstance(np_array, Quantity):
+            if units is None:
+                units = np_array.unit
+            else:
+                np_array = np_array.to(units)
+            self.data = np.asarray(np_array.value)
+        else:
+            self.data = np.asarray(np_array)
         self.units = Unit(units) if isinstance(units, str) else units
         self.shape = self.data.shape
         self.ndim  = self.data.ndim
@@ -124,6 +103,8 @@ class ArrayBasedDimensionScale(object):
     @property
     def start(self) -> Quantity:
         """ First value of the scale, as a Quantity """
+        if len(self.data) == 0:
+            raise ValueError("Empty ArrayBasedDimensionScale has no start value")
         return Quantity(self.data[0], unit=self.units)
 
     def __getitem__(self, i: int | slice | np.ndarray) -> Any:
@@ -183,8 +164,10 @@ class ArrayBasedDimensionScale(object):
             int or np.ndarray: index of the nearest scale value (int64 array for array input).
 
         Raises:
-            ValueError: if any value lies outside [min, max] of the scale.
+            ValueError: if the scale is empty or any value lies outside [min, max] of the scale.
         """
+        if len(self.data) == 0:
+            raise ValueError("Cannot index an empty ArrayBasedDimensionScale")
         if isinstance(val, Quantity):
             val = val.to(self.units).value
         lo, hi = np.min(self.data), np.max(self.data)
@@ -216,7 +199,7 @@ class DimensionScale(object):
     from 1.0-1.1 GHz on a data array d:
     
         d = np.array([1,2,3,4])
-        ds = DimensionScale('frequency', 1.0, 1.1, len(d), 'GHz')
+        ds = DimensionScale('frequency', 1.0, 0.025, len(d), 'GHz')
     
     Indexing a DimensionScale object will return a new DimensionScale with
     updated start/stop/step values:
@@ -234,7 +217,7 @@ class DimensionScale(object):
     Some usage examples:
     
         d = np.arange(0, 1000)
-        ds = DimensionScale('frequency', 1.0, 1.1, len(d), 'GHz')
+        ds = DimensionScale('frequency', 1.0, 0.001, len(d), 'GHz')
         
         # Do some indexing on d to get a subset of data
         d_sub  = d[10:100:2]
@@ -261,22 +244,30 @@ class DimensionScale(object):
 
         Args:
             name (str): dimension name, e.g. 'frequency'.
-            val_start (float or Quantity): value at index 0. A Quantity is converted to units.
-            val_step (float or Quantity): increment per index. A Quantity is converted to units.
+            val_start (float or Quantity): value at index 0. A Quantity is converted to
+                ``units`` (or sets ``units`` when ``units is None``).
+            val_step (float or Quantity): increment per index. A Quantity is converted to
+                ``units`` (or sets ``units`` when ``units is None``).
             n_step (int): number of elements.
-            units (str, Unit or None): units of the scale. None means unitless.
+            units (str, Unit or None): units of the scale. None means unitless unless
+                inferred from a Quantity argument.
         """
         self.name = name
+        if units is None:
+            if isinstance(val_start, Quantity):
+                units = val_start.unit
+            elif isinstance(val_step, Quantity):
+                units = val_step.unit
+        self.units = Unit(units) if isinstance(units, str) else units
         if isinstance(val_start, Quantity):
-            self.val_start = val_start.to(units).value
+            self.val_start = val_start.to(self.units).value
         else:
             self.val_start = val_start
         if isinstance(val_step, Quantity):
-            self.val_step  = val_step.to(units).value
+            self.val_step = val_step.to(self.units).value
         else:
-            self.val_step  = val_step
+            self.val_step = val_step
         self.n_step    = n_step
-        self.units     = Unit(units) if isinstance(units, str) else units
         self.shape = (n_step,)
         self.ndim  = 1
         self.dtype = np.dtype('float64')
@@ -335,24 +326,9 @@ class DimensionScale(object):
             arr = arr.astype(dtype, copy=False)
         return arr
 
-    def __duckarray__(self):
-        """ Returns itself (original object) 
-        
-        Note: proposed in NEP 30 but not yet implemented/supported.
-        Idea is to return this when np.duckarray is called.
-        See https://numpy.org/neps/nep-0030-duck-array-protocol.html
-        """
-        return self
-    
     def __array_function__(self, func: Callable[..., Any], types: tuple, args: tuple, kwargs: dict) -> Any:
-        """ Dispatch NumPy functions registered with implements() (NEP 18) """
-        if func not in HANDLED_FUNCTIONS:
-            return NotImplemented
-        # Note: this allows subclasses that don't override
-        # __array_function__ to handle DimensionScale objects
-        if not all(issubclass(t, DimensionScale) for t in types):
-            return NotImplemented
-        return HANDLED_FUNCTIONS[func](*args, **kwargs)
+        """ Reject NumPy array-function dispatch (NEP 18) cleanly with NotImplemented. """
+        return NotImplemented
     
     def __add__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
         """ Implement element-wise addition support with unit handling
@@ -361,11 +337,23 @@ class DimensionScale(object):
         both start and step values.
         """
         if isscalar(other):
+            if self.units is None:
+                if isinstance(other, Quantity):
+                    new_val = (self.val_start + other).value
+                    return DimensionScale(self.name, new_val, self.val_step, self.n_step, units=other.unit)
+                return DimensionScale(self.name, self.val_start + other, self.val_step, self.n_step, units=None)
             other = to_quantity(other, self.units)
             new_val = (self.val_start + other.value) * self.units
             return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
         else:
             check_lengths(self, other)
+            if self.units is None or other.units is None:
+                if self.units != other.units:
+                    raise ValueError(f"Incompatible units: {self.units!r} vs {other.units!r}")
+                return DimensionScale(
+                    self.name, self.val_start + other.val_start,
+                    self.val_step + other.val_step, self.n_step, units=None,
+                )
             other_val = (other.val_start * other.units).to(self.units).value
             other_val_step = (other.val_step * other.units).to(self.units).value
             new_val      = (self.val_start + other_val) * self.units
@@ -379,11 +367,23 @@ class DimensionScale(object):
         subtracts both start and step values.
         """
         if isscalar(other):
+            if self.units is None:
+                if isinstance(other, Quantity):
+                    new_val = (self.val_start - other).value
+                    return DimensionScale(self.name, new_val, self.val_step, self.n_step, units=other.unit)
+                return DimensionScale(self.name, self.val_start - other, self.val_step, self.n_step, units=None)
             other = to_quantity(other, self.units)
-            new_val = (self.val_start - other.value) * self.units 
+            new_val = (self.val_start - other.value) * self.units
             return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
         else:
             check_lengths(self, other)
+            if self.units is None or other.units is None:
+                if self.units != other.units:
+                    raise ValueError(f"Incompatible units: {self.units!r} vs {other.units!r}")
+                return DimensionScale(
+                    self.name, self.val_start - other.val_start,
+                    self.val_step - other.val_step, self.n_step, units=None,
+                )
             other_val = (other.val_start * other.units).to(self.units).value
             other_val_step = (other.val_step * other.units).to(self.units).value
             new_val      = (self.val_start - other_val) * self.units
@@ -438,7 +438,12 @@ class DimensionScale(object):
 
         Returns:
             DimensionScale: a copy with start and step converted to new_unit.
+
+        Raises:
+            ValueError: if the scale has no units.
         """
+        if self.units is None:
+            raise ValueError("Cannot convert units of a unitless DimensionScale")
         current_val      = self.val_start * self.units
         current_val_step = self.val_step * self.units
         new_val = current_val.to(new_unit)
@@ -475,8 +480,11 @@ class DimensionScale(object):
             (i, j) when val2 is given.
 
         Raises:
-            ValueError: if a value falls outside the scale.
+            ValueError: if ``val_step == 0`` or a value falls outside the scale
+                (``val2`` allows the half-open slice endpoint ``j == n_step``).
         """
+        if self.val_step == 0:
+            raise ValueError("Cannot index a DimensionScale with step 0")
         if isinstance(val, Quantity):
             val = val.to(self.units).value
         if isinstance(val2, Quantity):

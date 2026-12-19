@@ -1,8 +1,8 @@
 """ Lazy imports for heavy optional dependencies
 
-matplotlib.pyplot and scikit-learn take about 1.2 s to import together, and a search
-(find_et, findET) needs neither. LazyModule defers the import to first attribute access,
-so `import hyperseti` and the search path stay fast.
+matplotlib.pyplot takes ~0.5 s to import, and a search (find_et, findET) does not need
+it. LazyModule defers the import to first attribute access, so `import hyperseti` and the
+search path stay fast.
 """
 import importlib
 

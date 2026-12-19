@@ -1,3 +1,4 @@
+from hyperseti.data_array import DataArray
 from hyperseti.dedoppler import dedoppler
 from hyperseti.filter import apply_boxcar
 from hyperseti.normalize import normalize
@@ -78,6 +79,7 @@ def test_hitsearch():
             'merge_boxcar_trials': False
         }
     }
+    darray_copy = DataArray(darray.data.copy(), darray.dims, darray.scales, darray.attrs, units=darray.units)
     pipeline = GulpPipeline(darray, config)
     hits = pipeline.run()
 
@@ -94,8 +96,8 @@ def test_hitsearch():
 
     print("--- run_pipeline with merge --- ")
     config['pipeline']['merge_boxcar_trials'] = True
-    pipeline.config = config
-    hits2 = pipeline.run()
+    pipeline2 = GulpPipeline(darray_copy, config)
+    hits2 = pipeline2.run()
     hits2
     print(hits2)
     assert hits2.iloc[0]['boxcar_size'] == signal_bw

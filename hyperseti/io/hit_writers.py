@@ -48,6 +48,8 @@ def _as_data_array(data: DataArray | str | os.PathLike) -> tuple[DataArray, bool
 
 def _obs_metadata(ds: DataArray) -> dict:
     """ Observation metadata needed by both writers """
+    if ds.dims != ('time', 'beam_id', 'frequency'):
+        raise ValueError(f"Expected dims ('time', 'beam_id', 'frequency'), got {ds.dims}")
     sc = ds.attrs.get('sky_coord', None)
     return {
         'filename': os.path.basename(ds._filename) if ds._filename else ds.attrs.get('name', 'unknown'),
@@ -88,7 +90,11 @@ def drift_steps(drift_rate: np.ndarray, n_time: int, tsamp: float, foff_mhz: flo
 
 def _coarse_index(hits: pd.DataFrame, nfpc: int | None) -> tuple[np.ndarray, np.ndarray]:
     """ (coarse channel, index within coarse channel) for each hit """
-    if 'coarse_channel' in hits.columns and (hits['coarse_channel'] >= 0).all():
+    if (
+        'coarse_channel' in hits.columns
+        and 'coarse_channel_idx' in hits.columns
+        and (hits['coarse_channel'] >= 0).all()
+    ):
         return hits['coarse_channel'].to_numpy(), hits['coarse_channel_idx'].to_numpy()
     ch = hits['channel_idx'].to_numpy()
     if nfpc is None:
@@ -249,6 +255,17 @@ def write_dat_header(fh: IO[str], file_id: str, source_name: str, tstart: float,
     fh.write("# --------------------------\n# " + " \t".join(cols) + " \t\n# --------------------------\n")
 
 
+def format_dat_row(tophit_count: int, drift_rate: float, snr: float, f_start: float,
+                   f_corr: float, channel_idx: int, f_lo: float, f_hi: float,
+                   coarse_channel: int, n_hits: int) -> str:
+    """Format one hit row in the 12-column turboSETI .dat layout (without trailing newline)."""
+    return (
+        f"{tophit_count:06d}\t{drift_rate:10.6f}\t{snr:10.6f}\t{f_start:14.6f}\t"
+        f"{f_corr:14.6f}\t{int(channel_idx)}\t{f_lo:14.6f}\t{f_hi:14.6f}\t"
+        f"0.0\t0.000000\t{int(coarse_channel)}\t{int(n_hits)}"
+    )
+
+
 def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
               max_drift_rate: float | u.Quantity | None=None,
               extra_columns: bool=False, barycentric: bool=True, obs_length: float | None=None,
@@ -308,9 +325,10 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
             drift = hits['drift_rate'].to_numpy(dtype='float64')
             snr = hits['snr'].to_numpy(dtype='float64')
             for ii in range(len(hits)):
-                line = (f"{ii + 1:06d}\t{drift[ii]:10.6f}\t{snr[ii]:10.6f}\t{f_start[ii]:14.6f}\t"
-                        f"{f_corr[ii]:14.6f}\t{int(idx[ii])}\t{f_lo[ii]:14.6f}\t{f_hi[ii]:14.6f}\t"
-                        f"0.0\t0.000000\t{int(cc[ii])}\t{int(n_per_cc[ii])}")
+                line = format_dat_row(
+                    ii + 1, drift[ii], snr[ii], f_start[ii], f_corr[ii],
+                    int(idx[ii]), f_lo[ii], f_hi[ii], int(cc[ii]), int(n_per_cc[ii]),
+                )
                 if extra_columns:
                     line += f"\t{blk[ii]:10.4f}\t{hsk[ii]:10.4f}"
                 fh.write(line + "\n")
@@ -447,8 +465,8 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
         nfpc = md['nfpc'] or md['n_chan']
         cc, idx = _coarse_index(hits, md['nfpc'])
         dsteps = drift_steps(hits['drift_rate'].to_numpy(), md['n_time'], md['tsamp'], md['foff'])
-        beams = hits['beam_idx'].to_numpy() if 'beam_idx' in hits.columns else np.zeros(len(hits), int)
-        power = hits['power'].to_numpy() if 'power' in hits.columns else np.zeros(len(hits))
+        beams = _col_or(hits, 'beam_idx', 0, 'int64')
+        power = _col_or(hits, 'power', 0.0, 'float64')
         if 'incoherent_power' in hits.columns:
             inc_power = _col_or(hits, 'incoherent_power', 0.0)
         elif ds.shape[1] == 1 and 'power' in hits.columns:
@@ -490,10 +508,7 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
                 fb.startChannel = int(lo)
                 fb.beam = int(beams[ii])
                 if include_data:
-                    stamp = ds.data[:, int(beams[ii]), c0 + lo:c0 + hi]
-                    if hasattr(stamp, 'get'):          # cupy array -> numpy
-                        stamp = stamp.get()
-                    stamp = np.asarray(stamp, dtype='float32')
+                    stamp = to_numpy(ds.data[:, int(beams[ii]), c0 + lo:c0 + hi]).astype('float32', copy=False)
                     fb.data = stamp.ravel().tolist()
                 msg.write(fh)
     finally:

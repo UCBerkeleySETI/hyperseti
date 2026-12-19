@@ -2,16 +2,16 @@
 
 Preprocessing converts the raw power in each gulp into units of signal-to-noise ratio (S/N), so that one
 detection threshold applies across the whole band. `GulpPipeline.preprocess()` runs the following steps,
-in this order, each switched on by a key in `config['preprocess']` (steps 1, 2 and 3 are on by default):
+in this order, each switched on by a key in `config['preprocess']` (steps 1, 2, 3 and 4 are on by default):
 
 1. Replace the DC spike at the centre of each coarse channel (`dc_spike`).
 2. Flag channels that are not noise-like, using spectral kurtosis (`sk_flag`).
 3. Remove the bandpass and normalize the data to S/N (`normalize`).
-4. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
-5. Zero the channels at each coarse-channel edge (`blank_edges`).
-6. Zero any extremely bright values (`blank_extrema`).
+4. Zero the channels at each coarse-channel edge (`blank_edges`).
+5. Zero any extremely bright values (`blank_extrema`).
+6. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
 
-Steps 2 and 4 run only when `normalize` is `True`, because both depend on the normalization statistics.
+Steps 2 and 6 run only when `normalize` is `True`, because both depend on the normalization statistics.
 The [preprocessing options](../usage/config.md#preprocessing-options) table lists every setting and its default.
 
 ## DC spike removal
@@ -30,7 +30,7 @@ To find the DC bins, hyperseti needs the number of fine channels per coarse chan
 `nfpc` from the file header if present; otherwise it matches the channel width and sampling time against
 the known Breakthrough Listen channelizations ([Lebofsky et al. 2019](https://arxiv.org/abs/1906.07391)). For example, a file with 2.79 Hz channels
 and 18.25 s samples matches the high-spectral-resolution product, with 1 048 576 fine channels per coarse channel.
-If neither works, hyperseti logs a warning and skips this step.
+If neither works, `dc_spike: 'auto'` skips this step quietly (`dc_spike: True` logs a warning).
 
 ## Spectral kurtosis flagging
 
@@ -153,7 +153,7 @@ Bandpass removal works best when each gulp is much smaller than a coarse channel
 gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
 gulp edge (see [gulps and GPUs](../usage/config.md#gulps-and-gpus)). Set the size with the `gulp_size`
-argument of `find_et` (default `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
+argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 
 ## Block spectral kurtosis and broadband interference

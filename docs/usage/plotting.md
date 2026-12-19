@@ -1,6 +1,6 @@
 # Plotting and visual diagnostics
 
-All `hyperseti.plotting` functions work on **CPU without CuPy** and return `(fig, ax)` or `(fig, axes)` Matplotlib objects so you can customize labels, zoom limits, or save figures directly.
+All `hyperseti.plotting` functions work on **CPU without CuPy**; figure-creating functions return `(fig, ax)` or `(fig, axes)` Matplotlib objects so you can customize labels, zoom limits, or save figures directly, while `overlay_hits` draws onto an existing axes and returns `ax`.
 
 ## 2D Waterfalls and Dedoppler Spectra
 

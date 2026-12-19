@@ -115,20 +115,20 @@ configs expect.
 
 | Key | Default | Description |
 |---|---|---|
-| `dedoppler.kernel` | `'dedoppler'` | `'ddsk'` also computes spectral kurtosis along every drift path (the `ddsk` hit column). |
+| `dedoppler.kernel` | `'ddsk'` | `'ddsk'` also computes spectral kurtosis along every drift path (the `ddsk` hit column). |
 | `dedoppler.max_dd`, `min_dd` | `10.0`, `None` | Drift-rate range in Hz/s; `min_dd` defaults to `-max_dd`. No hit lies outside the range. |
 | `dedoppler.apply_smearing_corr` | `True` | Sum each drift row over the channels a signal sweeps in one time sample, recovering S/N lost to smearing. Combines with boxcar trials (see [dedoppler](../pipeline/dedoppler.md#boxcar-trials-and-the-smearing-correction)). |
 | `dedoppler.plan` | `'stepped'` | `'stepped'` doubles the drift step every N_time trials (less memory); `'optimal'` searches every step. |
-| `hitsearch.threshold` | `10.0` | S/N threshold. |
+| `hitsearch.threshold` | `20.0` | S/N threshold. |
 | `hitsearch.min_fdistance` | `None` | Minimum channel spacing between hits; `None` uses the channels spanned at `max_dd`. |
 | `pipeline.n_boxcar` | `1` | Signal-width trials of 2^0 .. 2^(n-1) channels. Each trial is a filter pass over one dedoppler plane, not another dedoppler. |
-| `pipeline.n_blank`, `blank_hits` | `1`, `None` | Iterative blanking: search, blank the hits found, search again. |
+| `pipeline.n_blank`, `blank_hits` | `1`, `{'n_blank': 4, 'padding': 16}` | Iterative blanking: search, blank the hits found, search again. Set `blank_hits: None` (or `n_blank=1`) to disable. |
 | `pipeline.merge_boxcar_trials` | `True` | Keep the strongest of hits found at the same place in several boxcar trials. |
 | `pipeline.n_overlap` | `'auto'` | Channels of overlap between gulps. See [gulps](#gulps-and-gpus). |
 
 ## Gulps and GPUs
 
-`find_et` splits the band into gulps of `gulp_size` channels (default 2^18) and searches them one at a time.
+`find_et` splits the band into gulps of `gulp_size` channels (default `'auto'`: `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`) and searches them one at a time.
 Gulps never straddle a coarse channel, because bandpass removal needs the coarse channel's shape. Inside a
 coarse channel, consecutive gulps overlap by `n_overlap` channels. The default, `'auto'`, is enough for any
 signal within the drift range (plus the widest boxcar and smearing filter) to lie wholly inside one gulp.
@@ -141,7 +141,7 @@ Other `find_et` arguments:
 
 | Argument | Default | Description |
 |---|---|---|
-| `gulp_size` | `2**18` | Channels per gulp. A value of at least one coarse channel is rounded down to whole coarse channels. |
+| `gulp_size` | `'auto'` | Channels per gulp (`min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). A value of at least one coarse channel is rounded down to whole coarse channels. |
 | `n_overlap` | `'auto'` | Overrides `pipeline.n_overlap`. |
 | `gpu_id` | `0` | A GPU, or a list (`[0, 1]` or `'0,1'`) to split the gulps between one worker process per GPU. The input must then be a file path, and scripts must start work under `if __name__ == '__main__':`, because workers are spawned. |
 | `prefetch` | `True` | Read the next gulp from disk in a background thread while the GPU searches the current one. |

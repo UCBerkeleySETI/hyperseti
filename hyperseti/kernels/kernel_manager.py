@@ -3,7 +3,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-import cupy as cp
+MAX_GRID_YZ = 65535
+
+
+def ceil_div(a: int, b: int) -> int:
+    """Return ``ceil(a / b)`` for non-negative ``a`` and positive ``b``."""
+    return (int(a) + int(b) - 1) // int(b)
 
 
 class KernelManager(ABC):
@@ -33,6 +38,7 @@ class KernelManager(ABC):
         self.name = name
         self._grid = None
         self._block = None
+        self._init_key = None
 
     def __repr__(self) -> str:
         return f"<KernelManager: {self.name}>"
@@ -69,6 +75,7 @@ class KernelManager(ABC):
     def free(self) -> None:
         """Drop workspace buffers (CuPy's pool can then reuse the memory)."""
         self.workspace.clear()
+        self._init_key = None
 
     @abstractmethod
     def init(self, *args, **kwargs) -> None:

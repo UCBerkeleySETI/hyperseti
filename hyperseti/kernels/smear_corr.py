@@ -3,17 +3,11 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
-from .kernel_manager import KernelManager
+from .kernel_manager import KernelManager, MAX_GRID_YZ, ceil_div
 from ..data_array import DataArray
-from ..filter import boxcar_smear_sumsq  # noqa: F401 (re-exported)
 
 # Threads per block along frequency
 SMEAR_BLOCK = 256
-# CUDA limit on gridDim.y / gridDim.z
-MAX_GRID_YZ = 65535
-
-# Widest filter (boxcar + smearing - 1) that uses the shared-memory tile path
-SMEM_MAX_WINDOW = 1024
 
 smear_corr_kernel = cp.RawKernel(r'''
 extern "C" __global__
@@ -112,7 +106,8 @@ class SmearCorrMan(KernelManager):
             raise RuntimeError(f"SmearCorrMan: N_beam={N_beam} exceeds CUDA grid limit ({MAX_GRID_YZ})")
 
         reinit = (
-            N_chan != self.N_chan
+            not self.workspace
+            or N_chan != self.N_chan
             or N_beam != self.N_beam
             or N_dedopp != self.N_dedopp
         )
@@ -125,8 +120,8 @@ class SmearCorrMan(KernelManager):
             self.workspace.clear()
             self.workspace['odata'] = cp.empty((N_dedopp, N_beam, N_chan), dtype=cp.float32)
 
-            F_grid = (N_chan + SMEAR_BLOCK - 1) // SMEAR_BLOCK
-            D_grid = min(N_dedopp, MAX_GRID_YZ) if N_dedopp > 0 else 1
+            F_grid = ceil_div(N_chan, SMEAR_BLOCK) if N_chan > 0 else 0
+            D_grid = min(N_dedopp, MAX_GRID_YZ) if N_dedopp > 0 else 0
             self._grid = (int(F_grid), int(D_grid), int(N_beam))
             self._block = (SMEAR_BLOCK,)
 
@@ -153,8 +148,15 @@ class SmearCorrMan(KernelManager):
         Raises:
             RuntimeError: If the input shape does not match ``init()``.
         """
+        if not self.workspace or self.N_dedopp is None:
+            raise RuntimeError("SmearCorrMan.init() must be called before execute()")
         n_smear = smearing_nchan(dedopp_array) if smear else np.ones(self.N_dedopp, dtype='int32')
         smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
+        if smearing_nchan_gpu.size != self.N_dedopp:
+            raise RuntimeError(
+                f"SmearCorrMan: smearing_nchan length {smearing_nchan_gpu.size} does not match "
+                f"N_dedopp={self.N_dedopp}"
+            )
 
         src = dedopp_array.data if idata is None else idata
         idata = cp.ascontiguousarray(src, dtype=cp.float32)
@@ -163,6 +165,9 @@ class SmearCorrMan(KernelManager):
                 f"SmearCorrMan: data shape {idata.shape} does not match init() "
                 f"({self.N_dedopp}, {self.N_beam}, {self.N_chan})"
             )
+        if self.N_chan == 0 or self.N_beam == 0 or self.N_dedopp == 0:
+            dedopp_array.data = self.workspace['odata']
+            return dedopp_array
         if idata.data.ptr == self.workspace['odata'].data.ptr:
             idata = idata.copy()
 
