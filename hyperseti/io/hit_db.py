@@ -227,7 +227,7 @@ class HitDatabase(object):
             obs_group.attrs[key] = val
 
         if config is not None:
-            obs_group.attrs['pipeline_config'] = yaml.safe_dump(config)
+            obs_group.attrs['pipeline_config'] = yaml.safe_dump(config, sort_keys=False)
 
         if input_filename is not None:
             abs_path = os.path.abspath(os.fspath(input_filename))

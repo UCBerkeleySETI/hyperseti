@@ -105,6 +105,35 @@ The options are:
 Writing `.hits` files needs the optional `pycapnp` package (`pip install pycapnp`). The
 [output formats](outputs.md) page describes all the formats.
 
+## hyperseti_check_config
+
+`hyperseti_check_config` validates a [pipeline config](config.md) against the
+[schema](config.md#validation-and-schema) and prints it with every default filled in, so you can see exactly
+what `find_et` will use before starting a long search. It needs no GPU.
+
+```
+hyperseti_check_config                        # the standard preset
+hyperseti_check_config my_config.yaml         # validate a YAML file
+hyperseti_check_config --preset wideband --max-dd 4 --changed-only
+hyperseti_check_config my_config.yaml --yaml > full_config.yaml
+```
+
+| Option | Description |
+|---|---|
+| `config` | YAML file or preset name (default: the `--preset` preset). |
+| `--preset` | Preset used when no config is given (default `standard`). |
+| `--max-dd`, `--min-dd`, `--threshold`, `--kernel`, `--plan`, `--n-boxcar`, `--smearing-corr` | Overrides, as for `findET`. |
+| `--changed-only`, `-c` | Show only values that differ from the defaults. |
+| `--yaml` | Print the resolved config as plain YAML, for piping or saving. |
+| `--color`, `--no-color` | Force colour on or off. Colour is on only for a terminal, and off if `NO_COLOR` is set. |
+
+A valid config prints `✓ VALID`, each setting with its allowed values, `*` marking values that differ from the
+defaults, and a note for each deprecated key it migrated. An invalid one prints `✗ INVALID` with every problem
+(unknown keys, wrong types, out-of-range values, bad combinations) on standard error and exits with status 1,
+so it can gate a batch job. Settings that depend on the data (`gulp_size`, `bandpass.window_size`,
+`min_fdistance`, ...) show as `null` or `auto`: `find_et` resolves them once it has opened the input file
+and records them with the results.
+
 ## tsdat
 
 `tsdat` is the original converter from a hyperseti CSV file to a turboSETI `.dat` file. It now uses the same

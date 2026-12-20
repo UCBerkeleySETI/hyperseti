@@ -138,8 +138,10 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
             d0 = cidx_s[a:b] - cidx_s[s]
             d1 = c_end_s[a:b] - c_end_s[s]
             min_dist = np.where(d0 * d1 <= 0, 0.0, np.minimum(np.abs(d0), np.abs(d1)))
-            overlap_tol = 0.5 * (box_s[a:b] + box_s[s]) + 1.0
-            wide_enough = box_s[a:b] >= max(int(box_s[s]), int(track_overlap_min_boxcar))
+            overlap_tol = (box_s[a:b] + box_s[s]) + 1.0
+            wide_enough = (box_s[a:b] >= int(track_overlap_min_boxcar)) | (
+                int(box_s[s]) >= int(track_overlap_min_boxcar)
+            )
             matched |= wide_enough & (min_dist <= overlap_tol)
         alive[a:b] &= ~matched
 

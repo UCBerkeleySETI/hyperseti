@@ -431,7 +431,9 @@ class HitBrowser(object):
             from .normalize import normalize, normalize_cutout
 
             pp_conf = (self.config or {}).get('preprocess', {})
-            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else pp_conf.get('bandpass', None)
+            bp_raw = pp_conf.get('bandpass', None)
+            bp_conf = bp_raw if isinstance(bp_raw, dict) else {'method': bp_raw}
+            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else bp_conf.get('method', None)
             norm_arr, pp_dict, norm_method = normalize_cutout(
                 to_numpy(data_sel.data), hit, chan0, chanX, gulp_chan0,
                 full_data_array=self.data_array, fallback_stamp_stats=False,
@@ -440,15 +442,17 @@ class HitBrowser(object):
                 data_sel.data = as_gpu(norm_arr) if space == 'gpu' else norm_arr
                 data_sel.attrs['preprocess'] = pp_dict
                 data_sel.units = 'S/N'
-            elif bp_mode == 'moving_average':
+            elif bp_mode in ('moving_average', 'moving_median'):
                 # No stored bandpass statistics (older hit tables): re-normalise the cutout alone
                 data_sel.data = data_sel.data.astype('float32', copy=True)
                 data_sel = normalize(
                     data_sel,
-                    bandpass='moving_average',
-                    bandpass_n_points=pp_conf.get('bandpass_n_points', 10000),
-                    bandpass_window=pp_conf.get('bandpass_window', None),
-                    noise=pp_conf.get('noise', 'std'),
+                    bandpass=bp_mode,
+                    bandpass_n_points=bp_conf.get('n_points', pp_conf.get('bandpass_n_points', 10000)),
+                    bandpass_window=bp_conf.get('window_size', pp_conf.get('bandpass_window', None)),
+                    noise=pp_conf.get('noise_model', pp_conf.get('noise', 'mad')),
+                    bandpass_n_iter=int(bp_conf.get('n_iter', 3)),
+                    bandpass_clip_sigma=float(bp_conf.get('clip_sigma', 5.0)),
                 )
                 data_sel.units = 'S/N'
             else:

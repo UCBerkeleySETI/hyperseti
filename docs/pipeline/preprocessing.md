@@ -106,28 +106,29 @@ normalized = (data - level(f)) / scale(f)
 ```
 
 where `level(f)` and `scale(f)` are the bandpass level and noise at frequency `f`. You choose how hyperseti
-estimates them with two settings: `bandpass` selects the bandpass model and `noise` selects the noise
-estimator. Both ignore flagged channels.
+estimates them with two settings under `preprocess`: `bandpass.method` selects the bandpass model and
+`noise_model` selects the noise estimator. Both ignore flagged channels.
 
-The two bandpass models are:
+The three bandpass models are:
 
-* `None` or `'poly'`: fit a polynomial of degree `poly_fit` to the time-averaged spectrum and subtract it, then subtract the mean and divide by the noise. With `poly_fit = 0` no polynomial is fitted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
-* `'moving_average'` (default): divide by a robust moving average of the time-averaged spectrum, then normalize by the noise of the flattened data. The moving average is recomputed three times, each time masking points more than 5 standard deviations from it, so narrowband signals do not pull it up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
+* `None` or `'poly'`: fit a polynomial of degree `poly_fit` to the time-averaged spectrum and subtract it, then subtract the centre and divide by the noise. With `poly_fit = 0` no polynomial is fitted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
+* `'moving_median'` (default): divide by a moving median of the time-averaged spectrum (with masked channels excluded and linearly interpolated, and linear edge extrapolation from the un-clamped interior), then normalize by the noise of the flattened data. Narrowband spikes and RFI do not pull the median up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
+* `'moving_average'`: divide by a robust moving average of the time-averaged spectrum, recomputed three times while masking points more than 5 standard deviations from it, then normalize by the noise of the flattened data.
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
 a gulp adds up along high-drift paths and produces many false hits. For example, the YAML example in the
 [pipeline config](../usage/config.md#yaml-config) page, run on the Voyager file with `gulp_size=2**18`, finds
 378 hits without `poly_fit` and 4 with `poly_fit: 5`, of which 3 are the Voyager carrier and its two sidebands.
 
-The moving-average window holds `bandpass_n_points` data points (default 10 000), that is
-`bandpass_n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
-For example, the 16-sample Voyager file gives a window of 625 channels. Set `bandpass_window` to give the
+The moving-median / moving-average window holds `bandpass.n_points` data points (default 10 000), that is
+`bandpass.n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
+For example, the 16-sample Voyager file gives a window of 625 channels. Set `bandpass.window_size` to give the
 window in channels directly.
 
-Because this moving-mean bandpass fits the local continuum over `window` channels, it may follow and remove
+Because these local moving bandpasses fit the continuum over `window_size` channels, they may follow and remove
 broadband signals (or fast-drifting signals whose power is spread across a large fraction of the window).
-That doesn't matter for a narrowband search. For a wideband search, make `bandpass_window` (or
-`bandpass_n_points`) much wider than the widest signal you want to detect, or use the polynomial
+That doesn't matter for a narrowband search. For a wideband search, make `bandpass.window_size` (or
+`bandpass.n_points`) much wider than the widest signal you want to detect, or use the polynomial
 (`'poly'`) bandpass model.
 
 Each hit also stores the moving-average window and the per-gulp centre and spread of the flattened data
@@ -138,8 +139,8 @@ which used statistics from the whole gulp.
 
 The two noise estimators are:
 
-* `'std'` (default): the mean and standard deviation.
-* `'mad'`: the median, and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
+* `'mad'` (default): the median, and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
+* `'std'`: the mean and standard deviation.
 
 Normalization stores the per-channel `level` and `scale` arrays in `data_array.attrs['preprocess']`,
 so that `raw = normalized × scale + level`. Later steps use them to recover raw power: `blk_sk`, and the

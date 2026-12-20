@@ -47,9 +47,13 @@ def _search_file(filename: str, config: dict, gpu_id: int | None, find_et_kwargs
     hb = find_et(filename, config, gpu_id=gpu, filename_out=per_file_out, **find_et_kwargs)
     try:
         hits = hb.hit_table
+        resolved_cfg = hb.config
     finally:
         hb.close()
-    return {'filename': os.fspath(filename), 'hits': hits, 'elapsed': time.perf_counter() - t0, 'gpu': gpu}
+    return {
+        'filename': os.fspath(filename), 'hits': hits, 'config': resolved_cfg,
+        'elapsed': time.perf_counter() - t0, 'gpu': gpu,
+    }
 
 
 def _per_file_output(filename: str, out_dir: str | None, filetype: str | None) -> str | None:
@@ -211,7 +215,8 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
             with HitDatabase(filename_out, mode='a') as db:
                 if obs_id in db.list_obs() and not overwrite_obs:
                     raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-                db.add_obs(obs_id, hits, input_filename=res['filename'], config=config, overwrite=overwrite_obs)
+                db.add_obs(obs_id, hits, input_filename=res['filename'], config=res.get('config', config),
+                           overwrite=overwrite_obs)
         rows.append({
             'filename': res['filename'], 'obs_id': obs_id,
             'n_hits': len(hits) if hits is not None else np.nan,
@@ -276,7 +281,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
             with HitDatabase(filename_out, mode='a') as db:
                 if obs_id in db.list_obs() and not overwrite_obs:
                     raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-                db.add_obs(obs_id, res['hits'], input_filename=fn, config=cfg_by_file[fn],
+                db.add_obs(obs_id, res['hits'], input_filename=fn, config=res.get('config', cfg_by_file[fn]),
                            overwrite=overwrite_obs)
 
     scans = []

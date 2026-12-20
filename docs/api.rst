@@ -54,7 +54,7 @@ Pipeline stages
 ---------------
 
 .. automodule:: hyperseti.normalize
-   :members: normalize, moving_average_bandpass
+   :members: normalize, moving_average_bandpass, moving_median_bandpass
 
 .. automodule:: hyperseti.kurtosis
    :members:

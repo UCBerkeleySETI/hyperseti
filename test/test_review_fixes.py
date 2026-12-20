@@ -95,7 +95,8 @@ def test_metadata_round_trip_array_based_scale():
 
 def test_resolve_config_none_overrides():
     cfg = resolve_config('gbt', screening=None, min_dd=None, threshold=None)
-    assert 'screening' not in cfg or not cfg['screening']
+    assert not cfg['screening']['enabled']
+    assert cfg['screening']['rules'] is None
     assert cfg['dedoppler']['min_dd'] is None
     # None keeps the configured value for overrides with no 'off' meaning
     assert cfg['hitsearch']['threshold'] == resolve_config('gbt')['hitsearch']['threshold']
@@ -106,7 +107,7 @@ def test_resolve_config_none_overrides():
 def test_normalize_rejects_unknown_noise():
     darr = _darr()
     darr.data += np.random.default_rng(1).normal(size=darr.data.shape).astype('float32')
-    for bandpass in (None, 'poly', 'moving_average'):
+    for bandpass in (None, 'poly', 'moving_average', 'moving_median'):
         with pytest.raises(ValueError, match='noise estimator'):
             normalize(darr, bandpass=bandpass, noise='rms')
 
@@ -133,5 +134,6 @@ def test_find_et_overrides(tmp_path):
     with pytest.raises(ValueError, match='Unknown config override'):
         find_et(str(h5_path), 'standard', not_an_option=1, verbose=False)
     hb = find_et(str(h5_path), 'gbt', screening=None, min_dd=None, verbose=False)
-    assert not hb.config.get('screening')
-    assert hb.config['dedoppler']['min_dd'] is None
+    assert not hb.config['screening']['enabled']
+    assert hb.config['screening']['rules'] is None
+    assert hb.config['dedoppler']['min_dd'] == -10.0

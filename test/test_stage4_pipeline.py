@@ -156,7 +156,7 @@ def test_normalize_high_order_poly_and_2d_mask():
     mask2d = cp.zeros((n_b, n_f), dtype=bool)
     mask2d[0, 1000:1010] = True
     da = _make_array(noise, on_gpu=True)
-    out = normalize(da, mask=mask2d, poly_fit=5)
+    out = normalize(da, mask=mask2d, poly_fit=5, noise="std")
     assert np.isclose(float(out.data[:, 0, ~cp.asnumpy(mask2d[0])].mean()), 0.0, atol=1e-4)
     assert np.isclose(float(out.data[:, 0, ~cp.asnumpy(mask2d[0])].std()), 1.0, atol=1e-3)
     assert len(out.attrs["preprocess"]["flagged_fraction_per_beam"]) == 2
@@ -239,3 +239,32 @@ def test_block_sk_zero_level_and_find_et_custom_log(tmp_path):
         assert "screen_pass" in hb.hit_table.columns
         assert "screen_flags" in hb.hit_table.columns
     assert log_path.exists()
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
+def test_blank_hits_uses_merged_peaks():
+    from hyperseti.pipeline import GulpPipeline
+
+    # Bright narrow tone at ch 512 with a weaker sideband at ch 620 (108 ch away).
+    # With min_fdistance=200, iteration 1 hides ch 620 behind ch 512. Wide boxcars
+    # (up to 256) also trigger on ch 512 with large extents; blanking must use only
+    # the merged hit so ch 620 survives to be found in iteration 2.
+    rng = np.random.default_rng(42)
+    data = rng.normal(100.0, 1.0, (16, 1, 1024)).astype("float32")
+    data[:, 0, 512] += 200.0
+    data[:, 0, 620] += 40.0
+    da = _make_array(data, df=1.0, dt=1.0, on_gpu=True)
+    cfg = {
+        "preprocess": {"normalize": True, "bandpass": None, "sk_flag": False, "blank_edges": 0, "dc_spike": False},
+        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": False},
+        "hitsearch": {"threshold": 10.0, "min_fdistance": 200},
+        "pipeline": {
+            "n_boxcar": 9,
+            "merge_boxcar_trials": True,
+            "blank_hits": {"n_blank": 3, "padding": 4},
+        },
+    }
+    hits = GulpPipeline(da, cfg).run()
+    chans = set(int(c) for c in hits["channel_idx"])
+    assert 512 in chans
+    assert 620 in chans

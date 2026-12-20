@@ -122,6 +122,9 @@ def build_parser() -> ArgumentParser:
                    help="Logger names to set to DEBUG level.")
     g.add_argument("--logfile", "-L", type=str, default=None,
                    help="Also write the log to this file (single-file searches).")
+    g.add_argument("--log-config", action="store_true",
+                   help="Write the full resolved config (including defaults) to <output>.yaml "
+                        "(single-file searches).")
     g.add_argument("--quiet", "-q", action="store_true", help="Only print warnings and the summary.")
     p.add_argument("--version", "-v", default=False, action="store_true",
                    help="Display version ID and exit to O/S.")
@@ -158,7 +161,12 @@ def build_config(args: Namespace) -> dict:
             overrides[key] = val
     config = resolve_config(args.config, preset=preset, **overrides)
     if args.screening is not None:
-        config['screening'] = {'rules': args.screening, 'drop': bool(args.screening_drop)}
+        config['screening'] = {
+            **config.get('screening', {}),
+            'enabled': True,
+            'rules': args.screening,
+            'drop': bool(args.screening_drop),
+        }
     elif getattr(args, 'screening_drop', False) and isinstance(config.get('screening'), dict):
         config['screening']['drop'] = True
     return config
@@ -266,8 +274,8 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
     from .pipeline import find_et
     hit_browser = find_et(
         inputs[0], config, filename_out=out, filetype_out=args.output_type,
-        log_output=args.logfile if args.logfile else False, gpu_id=args.gpu_id,
-        overwrite_obs=args.overwrite_obs, **find_et_kwargs,
+        log_config=args.log_config, log_output=args.logfile if args.logfile else False,
+        gpu_id=args.gpu_id, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
     )
     try:
         print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")

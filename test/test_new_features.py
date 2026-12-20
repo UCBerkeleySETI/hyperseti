@@ -12,7 +12,7 @@ from astropy.time import Time
 from hyperseti.data_array import from_metadata
 from hyperseti.coarse_channel import infer_nfpc, telescope_id, get_nfpc
 from hyperseti.blanking import remove_dc_spike
-from hyperseti.normalize import normalize, moving_average_bandpass
+from hyperseti.normalize import normalize, moving_average_bandpass, moving_median_bandpass, normalize_cutout
 from hyperseti.rfi import block_sk, hit_features, n_accumulations
 from hyperseti.screening import screen_hits, load_rules, SCREEN_FLAGS
 from hyperseti.cadence import (Scan, find_events, register_event_search, EventSearch,
@@ -104,6 +104,88 @@ def test_moving_average_window_from_n_points():
     spec[5000] = 1000
     bp = moving_average_bandpass(spec, 625)
     assert np.allclose(cp.asnumpy(bp), 1.0, atol=1e-3)
+
+
+def test_moving_median_normalisation_and_edge_behavior():
+    """ Strongly varying gain: moving-median bandpass gives unit noise and ignores edge/interior spikes """
+    F = 65536
+    gain = 1 + 0.5 * np.sin(np.linspace(0, 6 * np.pi, F)) + np.linspace(0, 1, F)
+    x = _noise(F=F) * gain[None, None, :].astype('float32')
+    x[:, 0, 30000] *= 5                    # bright narrowband signal
+    x[:, 0, 10] *= 50                      # bright unmasked edge spike
+    d = normalize(_make_array(x), bandpass='moving_median')
+    out = cp.asnumpy(d.data)[:, 0]
+    pp = d.attrs['preprocess']
+    assert pp['bandpass'] == 'moving_median'
+    assert pp['noise'] == 'mad'
+    assert 'bandpass_window' in pp and 'bp_centre' in pp and 'bp_spread' in pp
+    noise_only = np.delete(out, [10, 30000], axis=1)[:, :F // 4096 * 4096 - 4096]
+    seg_std = noise_only.reshape(16, -1, 4096).std(axis=(0, 2))
+    assert np.allclose(seg_std, 1.0, atol=0.05)
+    assert out[:, 30000].mean() > 30
+    assert np.allclose(cp.asnumpy(d.data * pp['scale'][0] + pp['level'][0])[:, 0], x[:, 0], rtol=1e-4)
+
+    # Sloped ramp with unmasked edge outlier (CPU and GPU backends match)
+    n = 4096
+    ramp = 1e6 + 5e5 * np.linspace(0.0, 1.0, n, dtype='float64')
+    noisy_ramp = ramp.copy()
+    noisy_ramp[5] = 1e9
+    noisy_ramp[2000] = 1e9
+    bp_cpu = moving_median_bandpass(noisy_ramp, 625)
+    bp_gpu = moving_median_bandpass(cp.asarray(noisy_ramp), 625)
+    assert isinstance(bp_cpu, np.ndarray) and isinstance(bp_gpu, cp.ndarray)
+    assert np.allclose(bp_cpu, cp.asnumpy(bp_gpu))
+    assert np.max(np.abs(bp_cpu - ramp) / ramp) < 1e-3
+
+    # Masked interior gap and edge channels are excluded and extrapolated cleanly
+    mask = np.zeros(n, dtype=bool)
+    mask[:32] = True
+    mask[-32:] = True
+    mask[1500:1800] = True
+    gap_ramp = ramp.copy()
+    gap_ramp[mask] = 1e9
+    bp_mask = moving_median_bandpass(gap_ramp, 625, mask=mask)
+    assert np.max(np.abs(bp_mask - ramp) / ramp) < 1e-3
+
+    # All-masked returns zeros without NaNs
+    assert np.all(moving_median_bandpass(ramp, 625, mask=np.ones(n, dtype=bool)) == 0.0)
+
+    # Window >= n_chan returns constant median (immune to broadband outlier)
+    flat = np.ones(1024, dtype='float64')
+    flat[500:600] = 100.0
+    assert np.allclose(moving_median_bandpass(flat, 4096), 1.0)
+
+    # normalize_cutout dispatches to moving_median_bandpass for moving_median hit rows
+    hit_row = pd.Series({
+        'beam_idx': 0,
+        'bandpass': 'moving_median',
+        'bandpass_window': pp['bandpass_window'],
+        'gulp_size': F,
+        'b0_bp_centre': pp['bp_centre'][0],
+        'b0_bp_spread': pp['bp_spread'][0],
+    })
+    raw_da = _make_array(x)
+    c0, c1 = 29500, 30500
+    norm_cut, cut_pp, method = normalize_cutout(x[:, :, c0:c1], hit_row, c0, c1, c0, full_data_array=raw_da)
+    assert method == 'gulp' and cut_pp is not None
+    assert norm_cut[:, 0, 30000 - c0].mean() > 30
+    # Matches full-gulp normalization closely away from clipped outliers
+    assert np.allclose(norm_cut[:, 0, :400], out[:, c0:c0 + 400], atol=0.15)
+
+
+def test_moving_median_bandpass_noisy_sloped_edges():
+    """ Noisy sloped spectrum keeps edge boxcar unbiased (no nearest-clamping noise pinning) """
+    rng = np.random.default_rng(7)
+    T, F = 16, 8192
+    base = (1e6 + 5e5 * np.linspace(0.0, 1.0, F)).astype('float32')
+    n_acc = max(1, int(round(2.0 * DT * DF)))
+    data = (base[None, None, :] * (1.0 + rng.normal(0.0, 1.0, (T, 1, F)) / np.sqrt(n_acc))).astype('float32')
+    da = normalize(_make_array(data), bandpass='moving_median', bandpass_window=625, noise='mad')
+    spec_norm = cp.asnumpy(da.data.mean(axis=0)[0]) * np.sqrt(T)
+    assert abs(float(spec_norm[:64].mean())) < 1.0
+    assert abs(float(spec_norm[-64:].mean())) < 1.0
+    assert np.max(np.abs(spec_norm[:64])) < 4.5
+    assert np.max(np.abs(spec_norm[-64:])) < 4.5
 
 
 def test_mad_robust_to_rfi():

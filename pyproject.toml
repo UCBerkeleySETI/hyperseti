@@ -45,6 +45,7 @@ capnp = ["pycapnp>=2.0"]              # seticore .hits (Cap'n Proto) output
 findET = "hyperseti.findET:cmd_tool"
 tsdat = "hyperseti.tsdat:cmd_tool"
 hsconvert = "hyperseti.convert:cmd_tool"
+hyperseti_check_config = "hyperseti.check_config:cmd_tool"
 
 [project.urls]
 Homepage = "https://hyperseti.readthedocs.io"

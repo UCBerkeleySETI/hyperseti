@@ -562,12 +562,12 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     parameters.
 
     Injected power also limits how many signals share a batch. With
-    ``preprocess: noise: 'std'`` (the default) the pipeline's noise estimate is the RMS of
+    ``preprocess: noise: 'std'``, the pipeline's noise estimate is the RMS of
     all pixels, signals included, and a signal of S/N s adds s**2 / N_time to the summed
     variance. A batch therefore holds at most
     ``max_noise_bias * N_time * n_chan / mean(snr**2)`` signals, which keeps the
     variance inflation below max_noise_bias (1 % by default, about 0.5 % in S/N).
-    With ``noise: 'mad'`` this limit is not applied.
+    With ``noise: 'mad'`` (the default) this limit is not applied.
 
     Args:
         config (dict): Pipeline config for find_et. Pass a complete config: the test
@@ -653,7 +653,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         raise ValueError("injection_recovery: empty grid")
 
     # Channels per signal needed to keep the injected power within the noise budget
-    noise_mode = (full_cfg.get('preprocess') or {}).get('noise', 'std')
+    noise_mode = (full_cfg.get('preprocess') or {}).get('noise_model', 'mad')
     if max_noise_bias is None or noise_mode == 'mad':
         chans_per_power = 0.0
     else:
