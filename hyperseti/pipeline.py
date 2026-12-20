@@ -15,7 +15,7 @@ from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_m
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
 from .config import max_boxcar, merge_config, resolve_config
-from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_to_shift
+from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_denominator, drift_to_shift
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
 from .io.load_data import load_data
@@ -340,7 +340,17 @@ class GulpPipeline(object):
             if merge:
                 logger.info("GulpPipeline.run: merging hits")
                 _, delta_dd = calc_delta_dd(self.data_array)
-                self.peaks = merge_hits(self.peaks, use_physical_drift=True, delta_dd=delta_dd)
+                n_int = int(self.data_array.attrs.get('n_integration', self.data_array.shape[0]))
+                t_step = float(self.data_array.time.step.to('s').value)
+                f_step_hz = float(self.data_array.frequency.step.to('Hz').value)
+                track_duration = t_step * drift_denominator(n_int)
+                self.peaks = merge_hits(
+                    self.peaks,
+                    use_physical_drift=True,
+                    delta_dd=delta_dd,
+                    track_duration=track_duration,
+                    f_step_hz=f_step_hz,
+                )
 
             if n_blank > 1:
                 if n_hits_blanking_iter > 0:

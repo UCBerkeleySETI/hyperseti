@@ -74,6 +74,30 @@ def test_merge_hits_physical_drift_option():
     assert len(merge_hits(df, use_physical_drift=True, delta_dd=0.05)) == 2
 
 
+def test_merge_hits_track_overlap():
+    # Bright narrow carrier at ch 659989, drift -0.367 Hz/s; wide boxcar duplicate
+    # starts 410 ch away at -3.99 Hz/s and sweeps over the carrier track by t_end.
+    df = pd.DataFrame({
+        "snr": [1064.0, 31.6, 18.8],
+        "driftrate_idx": [48, 0, 53],
+        "drift_rate": [-0.367, -3.99, -0.265],
+        "channel_idx": [659989, 659579, 684149],
+        "boxcar_size": [2, 256, 128],
+        "beam_idx": [0, 0, 0],
+    })
+    # Without track overlap params, the 410-ch-away ghost survives
+    assert len(merge_hits(df, use_physical_drift=True, delta_dd=0.02)) == 3
+    # With track overlap enabled, the ghost is merged while the distant sideband stays
+    merged = merge_hits(
+        df,
+        use_physical_drift=True,
+        delta_dd=0.02,
+        track_duration=292.057776 * 15 / 16,
+        f_step_hz=-2.7939677238464355,
+    )
+    assert list(merged["channel_idx"]) == [659989, 684149]
+
+
 def test_get_signal_extents_cpu_series_index():
     data = np.zeros((3, 1, 32), dtype="float32")
     data[1, 0, 10:17] = 20.0

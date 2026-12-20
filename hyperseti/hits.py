@@ -44,7 +44,10 @@ def create_empty_hits_table(sk_col: bool = False) -> pd.DataFrame:
 
 
 def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
-               delta_dd: float | None = None) -> pd.DataFrame:
+               delta_dd: float | None = None,
+               track_duration: float | None = None,
+               f_step_hz: float | None = None,
+               track_overlap_min_boxcar: int = 16) -> pd.DataFrame:
     """Group hits corresponding to different boxcar widths and return hit with max SNR.
 
     Greedy merge in descending SNR order: the strongest remaining hit is kept, and
@@ -53,7 +56,12 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         |driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
         |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1
 
-    is dropped. Repeat until no hits remain.
+    is dropped. When ``track_duration`` and ``f_step_hz`` are given, weaker
+    wide-boxcar hits (``boxcar_b >= max(boxcar_a, track_overlap_min_boxcar)``)
+    whose linear time-frequency drift track overlaps the stronger hit's footprint
+    (within half the combined boxcar width plus 1 channel) are also dropped. This
+    removes sidelobe duplicates created when a wide boxcar at a steep drift rate
+    (often pinned at ``±max_drift``) sweeps across a bright signal.
 
     Args:
         hitlist (pd.DataFrame): Hits with ``snr``, ``driftrate_idx``, ``channel_idx``
@@ -64,6 +72,12 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
             ``drift_rate`` column; otherwise ``driftrate_idx`` is used.
         delta_dd (float): Drift-rate grid step in Hz/s, used with
             ``use_physical_drift``.
+        track_duration (float): Time span of the drift track in seconds (typically
+            ``t_step * drift_denominator(n_time)``). If given with ``f_step_hz``,
+            enables time-frequency track-overlap suppression for wide-boxcar hits.
+        f_step_hz (float): Channel frequency step in Hz (signed).
+        track_overlap_min_boxcar (int): Minimum ``boxcar_size`` for a weaker hit to
+            be eligible for track-overlap suppression (default 16).
 
     Returns:
         pd.DataFrame: The kept hits, in descending SNR order (a copy).
@@ -84,9 +98,24 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
     else:
         beam = np.zeros(len(hitlist), dtype='int64')
 
+    use_track_overlap = (
+        track_duration is not None
+        and f_step_hz is not None
+        and f_step_hz != 0
+        and 'drift_rate' in hitlist.columns
+    )
+    if use_track_overlap:
+        shift = hitlist['drift_rate'].to_numpy(dtype='float64') * float(track_duration) / float(f_step_hz)
+        c_end = cidx.astype('float64') + shift
+        max_shift = int(np.ceil(np.max(np.abs(shift))))
+    else:
+        c_end = None
+        max_shift = 0
+
     order = np.lexsort((cidx, beam))
     cidx_s, didx_s, box_s = cidx[order], didx[order], box[order]
-    radius = int(box.max()) + 1
+    c_end_s = c_end[order] if use_track_overlap else None
+    radius = int(box.max()) + 1 + max_shift
     beam_gap = int(cidx.max() - cidx.min()) + 2 * radius + 1
     key = beam[order] * beam_gap + (cidx_s - cidx.min())
     lo = np.searchsorted(key, key - radius, side='left')
@@ -105,6 +134,13 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         a, b = lo[s], hi[s]
         tol = np.maximum(box_s[a:b], box_s[s]) + 1
         matched = (np.abs(didx_s[a:b] - didx_s[s]) <= tol) & (np.abs(cidx_s[a:b] - cidx_s[s]) <= tol)
+        if use_track_overlap:
+            d0 = cidx_s[a:b] - cidx_s[s]
+            d1 = c_end_s[a:b] - c_end_s[s]
+            min_dist = np.where(d0 * d1 <= 0, 0.0, np.minimum(np.abs(d0), np.abs(d1)))
+            overlap_tol = 0.5 * (box_s[a:b] + box_s[s]) + 1.0
+            wide_enough = box_s[a:b] >= max(int(box_s[s]), int(track_overlap_min_boxcar))
+            matched |= wide_enough & (min_dist <= overlap_tol)
         alive[a:b] &= ~matched
 
     hits = hitlist.iloc[keep].copy()
