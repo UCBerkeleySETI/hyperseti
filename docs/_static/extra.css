@@ -16,7 +16,7 @@
 --sienna: #DE7342;
 }
 
-h1 h2 h3 h4 h5 h6 {
+h1, h2, h3, h4, h5, h6 {
     color: var(--jet);
 }
 
@@ -45,7 +45,7 @@ h1 h2 h3 h4 h5 h6 {
 }
 
 .wy-breadcrumbs a:hover {
-    color: var(--cinerous);
+    color: var(--cinereous);
 }
 
 .document a {
@@ -67,3 +67,7 @@ footer a:visited {color: var(--wengelite);}
 footer a:hover { color: var(--cinereouslite);}
 
 footer p { color: var(--jet);}
+
+.cell_output {
+    overflow-x: auto;
+}

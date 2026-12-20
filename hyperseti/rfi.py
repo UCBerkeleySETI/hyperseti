@@ -16,6 +16,7 @@ import pandas as pd
 
 from .data_array import DataArray
 from .gpu import cp, require_cupy
+from .dedoppler import drift_offsets, drift_to_shift
 from .log import get_logger
 
 logger = get_logger('hyperseti.rfi')
@@ -58,9 +59,11 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
     level, scale = pp['level'], pp['scale']
     n_time, n_beam, n_chan = data_array.shape
     nf = int(min(n_chan_subband, n_chan))
-    n_sb = n_chan // nf
-    if n_sb == 0:
+    n_full = n_chan // nf
+    if n_full == 0:
         raise RuntimeError("block_sk: no complete subbands")
+    has_tail = (n_chan % nf) != 0
+    n_sb = n_full + (1 if has_tail else 0)
 
     n_avg_x2 = n_accumulations(data_array) * n_time
     std_nominal = 1.0 / np.sqrt(n_avg_x2)
@@ -72,8 +75,13 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
     bb_flag = np.zeros((n_beam, n_sb), dtype=bool)
     for b in range(n_beam):
         spec = data_array.data[:, b].mean(axis=0)
-        flat = 1.0 + spec * scale[b] / level[b]
-        flat = cupy.nan_to_num(flat, nan=1.0, posinf=1.0, neginf=1.0)[:n_sb * nf].reshape(n_sb, nf)
+        pos = cupy.isfinite(level[b]) & (level[b] > 0) & cupy.isfinite(scale[b])
+        safe_lvl = cupy.where(pos, level[b], 1.0)
+        raw_flat = cupy.where(pos, 1.0 + spec * scale[b] / safe_lvl, 1.0)
+        raw_flat = cupy.nan_to_num(raw_flat, nan=1.0, posinf=1.0, neginf=1.0)
+        flat = raw_flat[:n_full * nf].reshape(n_full, nf)
+        if has_tail:
+            flat = cupy.concatenate([flat, raw_flat[n_chan - nf:][None, :]], axis=0)
 
         mean, std = _clipped_mean_std(flat)
         mean_nc, std_nc = flat.mean(axis=-1), flat.std(axis=-1, ddof=1)
@@ -116,8 +124,14 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
 
     chan0_all = hits['gulp_channel_idx'].to_numpy(dtype='int64')
     beam_all = hits['beam_idx'].to_numpy(dtype='int64')
-    shift_all = np.round(hits['drift_rate'].to_numpy() * n_time * dt / df).astype('int64')
+    shift_all = drift_to_shift(hits['drift_rate'].to_numpy(), n_time, dt, df)
     n_hits = len(hits)
+    boxcar_all = (
+        np.maximum(hits['boxcar_size'].to_numpy(dtype='float64'), 1.0)
+        if 'boxcar_size' in hits.columns
+        else np.ones(n_hits, dtype='float64')
+    )
+    snr_all = hits['snr'].to_numpy(dtype='float64')
 
     t = cupy.arange(n_time, dtype='int64')
     hit_sk_out = np.empty(n_hits, dtype='float32')
@@ -132,9 +146,8 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
         beam = cupy.asarray(beam_all[start:stop])
         shift = cupy.asarray(shift_all[start:stop])
 
-        # Offset round(|shift| * t / n_time), half away from zero, as in the dedoppler kernel
-        off = (cupy.abs(shift)[:, None] * t[None, :] + n_time // 2) // n_time
-        chan = chan0[:, None] + cupy.sign(shift)[:, None] * off
+        # Same drift-path offsets as the dedoppler kernel
+        chan = chan0[:, None] + drift_offsets(shift[:, None], t[None, :], n_time, xp=cupy)
         on_band = (chan >= 0) & (chan < n_chan)
         chan_c = cupy.clip(chan, 0, n_chan - 1)
         bb = cupy.broadcast_to(beam[:, None], chan.shape)
@@ -164,10 +177,11 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask=None,
             flag_frac_out[start:stop] = cupy.asnumpy(flagged.sum(axis=1) / cupy.maximum(n, 1)).astype('float32')
 
         if power_out is not None:
-            sc = pp['scale'][beam, cupy.clip(chan0, 0, n_chan - 1)]
-            power_out[start:stop] = (
-                hits['snr'].to_numpy()[start:stop] * cupy.asnumpy(sc) / np.sqrt(n_time)
-            ).astype('float32')
+            sc_path = cupy.where(on_band, pp['scale'][bb, chan_c].astype(cupy.float64), 0.0)
+            n_pos = cupy.maximum(n, 1)
+            sc_mean = cupy.asnumpy(sc_path.sum(axis=1) / n_pos)
+            denom = np.sqrt(cupy.asnumpy(n_pos) * boxcar_all[start:stop])
+            power_out[start:stop] = (snr_all[start:stop] * sc_mean / denom).astype('float32')
 
     hits['hit_sk'] = hit_sk_out
     hits['flag_frac'] = flag_frac_out

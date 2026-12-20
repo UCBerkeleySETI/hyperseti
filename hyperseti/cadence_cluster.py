@@ -14,17 +14,14 @@ import pandas as pd
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
-from sklearn.cluster import HDBSCAN
 
 from .log import get_logger
 logger = get_logger('hyperseti.cadence_cluster')
 
-_HDBSCAN_HAS_COPY = 'copy' in inspect.signature(HDBSCAN).parameters
-
-
-def _make_hdbscan(**kwargs) -> HDBSCAN:
+def _make_hdbscan(**kwargs):
     """ Instantiate sklearn HDBSCAN without triggering FutureWarning on sklearn >= 1.9 """
-    if _HDBSCAN_HAS_COPY:
+    from sklearn.cluster import HDBSCAN   # slow import, so only when clustering
+    if 'copy' in inspect.signature(HDBSCAN).parameters:
         kwargs.setdefault('copy', True)
     return HDBSCAN(**kwargs)
 

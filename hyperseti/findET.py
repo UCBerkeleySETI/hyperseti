@@ -1,96 +1,225 @@
-""" Command-line utility for hyperseti find_et """
+""" Command-line utility for hyperseti searches: single files, surveys and cadences """
 
+import os
 import sys
-import time
-from datetime import timedelta
-from argparse import ArgumentParser, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, BooleanOptionalAction, RawDescriptionHelpFormatter
+
 import logbook
+
 from .log import update_levels
 from .gpu import require_cupy
-from .io import load_config
+from .io import CONFIG_PRESETS
 from hyperseti.version import HYPERSETI_VERSION
 
 
 HELP_EPILOGUE = \
 """
-Parameters expressed as exponents
----------------------------------
-The --gulp_exponent (-z) parameter value is an integer N such that the actual gulp size used is 2^N.
-For example, if the -z value is 4, then the gulp size used by hyperseti is 16.
+Examples
+--------
+Search one file with the built-in 'standard' preset, writing obs.hitdb (hit database):
+  findET obs.h5
 
-Command-line note about --debug_list (-d)
------------------------------------------
-This parameter is a variable-length list. As such, it should be specified at the end of the command line (E.g. bash).
-Specified at the end would avoid confusion on the part of argument parsing (Python ArgParser).
-E.g. findET Voyager1.single_coarse.fine_res.h5 -g 3 -d hyperseti.hits hyperseti.normalize
+Use a preset, override max drift and S/N threshold, and write a turboSETI .dat file:
+  findET obs.h5 --preset wideband --max-dd 5.0 --threshold 15 -o obs.dat
+
+Survey: search many files on two GPUs with a YAML config, appending every file's hits
+to one hit database:
+  findET data/*.h5 -c config.yaml -g 0,1 -o survey.hitdb
+
+Cadence: search an ABACAD cadence (default preset: cadence) and find events seen only in
+the ON scans:
+  findET A1.h5 B.h5 A2.h5 C.h5 A3.h5 D.h5 --cadence ABACAD --events-out events.csv
+
+Options left out of a YAML file take the defaults (hyperseti.config.DEFAULT_CONFIG, which is
+the 'standard' preset); command-line overrides such as --max-dd win over both.
+
+--debug_list takes several logger names, so put it last on the command line,
+e.g. findET obs.h5 -d hyperseti.hits hyperseti.normalize
 """
 
 brief_desc = f"Hyperseti findET command-line utility, version {HYPERSETI_VERSION}."
 
+OUTPUT_TYPES = ('csv', 'dat', 'hits', 'hitdb')
+
+
+def _overlap(value: str):
+    return value if value == 'auto' else int(value)
+
+
+def build_parser() -> ArgumentParser:
+    """Argument parser for findET."""
+    p = ArgumentParser(description=brief_desc, formatter_class=RawDescriptionHelpFormatter,
+                       epilog=HELP_EPILOGUE)
+    p.add_argument("input_path", type=str, nargs="*", help="Input file(s) (.h5 or .fil).")
+    p.add_argument("--config", "-c", type=str, default=None,
+                   help="YAML configuration file, or a preset name. Missing options take the defaults.")
+    p.add_argument("--preset", type=str, default=None, choices=sorted(CONFIG_PRESETS),
+                   help="Built-in preset used when --config is omitted. "
+                        "Default: standard (cadence with --cadence).")
+
+    g = p.add_argument_group("search overrides (applied on top of the config)")
+    g.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
+    g.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
+    g.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
+                   help="S/N detection threshold.")
+    g.add_argument("--kernel", choices=["dedoppler", "ddsk"], default=None, help="Dedoppler kernel.")
+    g.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
+    g.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
+    g.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
+                   help="Apply (or with --no-smearing-corr, skip) the doppler smearing correction.")
+    g.add_argument("--screening", type=str, default=None,
+                   help="Screening rule set: a bundled name (e.g. gbt_seticore2) or a YAML path.")
+    g.add_argument("--screening-drop", action="store_true",
+                   help="Drop screened hits instead of flagging them.")
+
+    g = p.add_argument_group("gulps and hardware")
+    g.add_argument("--gulp_exponent", "-z", type=int, default=None,
+                   help="Gulp size is 2^N fine channels. Default: auto (a quarter of a coarse "
+                        "channel, at most 2^18).")
+    g.add_argument("--n-overlap", type=_overlap, default='auto',
+                   help="Channels of overlap between gulps, or 'auto' (default: enough for max-dd).")
+    g.add_argument("--gpu_id", "-g", type=str, default="0",
+                   help="GPU ID, or a comma-separated list (e.g. 0,1) to run one worker per GPU.")
+    g.add_argument("--no-prefetch", dest="prefetch", action="store_false",
+                   help="Don't read the next gulp from disk while the GPU searches the current one.")
+
+    g = p.add_argument_group("output")
+    g.add_argument("--output", "-o", "--output_csv_path", dest="output_path", type=str, default=None,
+                   help="Output file. Type from --output-type or the extension (.csv, .dat, .hits, "
+                        "else a hit database). Default: <input>.hitdb for one file, hits.hitdb for several.")
+    g.add_argument("--output-type", "-t", choices=OUTPUT_TYPES, default=None, help="Output type.")
+    g.add_argument("--out-dir", type=str, default=None,
+                   help="With several inputs: also write one file per input here (see --per-file-type).")
+    g.add_argument("--per-file-type", choices=('csv', 'dat', 'hits'), default='csv',
+                   help="Type of the per-input files written to --out-dir. Default: csv.")
+    g.add_argument("--no-overwrite-obs", dest="overwrite_obs", action="store_false",
+                   help="Fail instead of replacing an observation already in the hit database.")
+
+    g = p.add_argument_group("cadence search")
+    g.add_argument("--cadence", type=str, default=None,
+                   help="Cadence pattern for the inputs in time order, e.g. ABACAD (ON = first letter).")
+    g.add_argument("--cadence-method", choices=("seticore", "hdbscan"), default="seticore",
+                   help="Event search method. Default: seticore.")
+    g.add_argument("--off-threshold", type=float, default=None,
+                   help="S/N threshold for OFF scans (lower makes the OFF veto stricter).")
+    g.add_argument("--events-out", type=str, default=None,
+                   help="CSV file for the events table. Default: events.csv.")
+
+    g = p.add_argument_group("logging")
+    g.add_argument("--group_level", "-l", type=str, default="info", choices=["debug", "info", "warning"],
+                   help="Level for all loggers not in --debug_list. Default: info.")
+    g.add_argument("--debug_list", "-d", nargs="+", default=[],
+                   help="Logger names to set to DEBUG level.")
+    g.add_argument("--logfile", "-L", type=str, default=None,
+                   help="Also write the log to this file (single-file searches).")
+    g.add_argument("--quiet", "-q", action="store_true", help="Only print warnings and the summary.")
+    p.add_argument("--version", "-v", default=False, action="store_true",
+                   help="Display version ID and exit to O/S.")
+    return p
+
+
+def build_config(args) -> dict:
+    """Pipeline config from --config (or --preset) plus command-line overrides."""
+    from .io import resolve_config
+    preset = args.preset or ('cadence' if getattr(args, 'cadence', None) else 'standard')
+    config = resolve_config(args.config, preset=preset)   # complete: defaults fill the gaps
+    dd, hs, pl = config['dedoppler'], config['hitsearch'], config['pipeline']
+    if args.max_dd is not None:
+        dd['max_dd'] = args.max_dd
+    if args.min_dd is not None:
+        dd['min_dd'] = args.min_dd
+    if args.kernel is not None:
+        dd['kernel'] = args.kernel
+    if args.plan is not None:
+        dd['plan'] = args.plan
+    if args.smearing_corr is not None:
+        dd['apply_smearing_corr'] = args.smearing_corr
+    if args.threshold is not None:
+        hs['threshold'] = args.threshold
+    if args.n_boxcar is not None:
+        pl['n_boxcar'] = args.n_boxcar
+    if args.screening is not None:
+        config['screening'] = {'rules': args.screening, 'drop': bool(args.screening_drop)}
+    return config
+
+
+def _default_output(inputs: list, output_type: str = None) -> str:
+    ext = output_type or 'hitdb'
+    if len(inputs) == 1:
+        stem = os.path.splitext(os.path.basename(inputs[0]))[0]
+        return f"{stem}.{ext}"
+    return f"hits.{ext}"
+
 
 def cmd_tool(args=None):
-    r"""Coomand line parser"""
-    parser = ArgumentParser(description=brief_desc,
-                formatter_class=RawDescriptionHelpFormatter,
-                epilog=HELP_EPILOGUE)
-    parser.add_argument("input_path", type=str, help="Path of input file.", nargs="?", default=None)
-    parser.add_argument("--config", "-c", type=str, 
-                        help="YAML configuration file to load")
-    parser.add_argument("--gulp_exponent", "-z", type=int, default=18,
-                        help="The power of 2 used in calculating the gulp size = number of fine channels to process in one gulp. Defaults to 18 (i.e. 2^18=262144).")
-    parser.add_argument("--output_csv_path", "-o", type=str, default="./hits.csv",
-                        help="Output path of CSV file.  Default: ./hits.csv.")
-    parser.add_argument("--gpu_id", "-g", type=int, default=0,
-                        help="ID of GPU device.  Default: 0.")
-    parser.add_argument("--group_level", "-l", type=str, default="info", choices=["debug", "info", "warning"],
-                        help="Level for all functions that are not being debugged.  Default: info.")
-    parser.add_argument("--debug_list", "-d", nargs="+", default=[],
-                        help="List of logger names to use level=logbook.DEBUG.  Default: nil.")
-    parser.add_argument("--logfile", "-L", type=str, default="hits.log",
-                        help="Name of logfile to write to")
-    parser.add_argument("--version", "-v", default=False, action="store_true",
-                        help="Display version ID and exit to O/S.")
+    """Console entry point (returns None, so the exit status is 0 on success)."""
+    run(args)
 
-    if args is None:
-        args = parser.parse_args()
-    else:
-        args = parser.parse_args(args)
+
+def run(args=None):
+    """Parse args and run the search; returns the hit table, survey summary or events table."""
+    parser = build_parser()
+    args = parser.parse_args(args)
 
     if args.version:
         print(brief_desc)
         sys.exit(0)
 
-    if args.input_path is None:
-        print("*** An input file path must be supplied !")
+    if not args.input_path:
+        print("*** At least one input file must be supplied !")
         sys.exit(1)
 
-    if args.config is None:
-        print("*** A YAML configuration file (--config / -c) must be supplied !")
-        sys.exit(1)
+    level_map = {"debug": logbook.DEBUG, "info": logbook.INFO, "warning": logbook.WARNING}
+    update_levels(logbook.WARNING if args.quiet else level_map[args.group_level], args.debug_list)
 
-    if args.group_level == "debug":
-        int_level = logbook.DEBUG
-    else:
-        if args.group_level == "info":
-            int_level = logbook.INFO
-        else:
-            int_level = logbook.WARNING
-    update_levels(int_level, args.debug_list)
-
-    # Create pipeline configuration object for find_et.
     require_cupy("findET")
-    from .pipeline import find_et
-    pipeline_config = load_config(args.config)
-    
-    # Find E.T.
-    hit_browser = find_et(args.input_path, 
-                    pipeline_config,
-                    filename_out=args.output_csv_path,
-                    log_output=args.logfile,
-                    gulp_size=2**args.gulp_exponent,
-                    gpu_id=args.gpu_id)
+    config = build_config(args)
+    inputs = args.input_path
+    gulp_size = 2 ** args.gulp_exponent if args.gulp_exponent is not None else 'auto'
+    out = args.output_path or _default_output(inputs, args.output_type)
+    find_et_kwargs = dict(gulp_size=gulp_size, n_overlap=args.n_overlap, prefetch=args.prefetch)
 
-    print("findET: Output dataframe:\n", hit_browser.hit_table)
+    if args.cadence is not None:
+        from .survey import run_cadence
+        if args.output_type not in (None, 'hitdb') or os.path.splitext(out)[1].lower() in ('.csv', '.dat', '.hits'):
+            parser.error("--cadence stores scan hits in a hit database; use a .hitdb --output")
+        events_out = args.events_out or 'events.csv'
+        events, scans = run_cadence(
+            inputs, config, pattern=args.cadence, method=args.cadence_method,
+            off_threshold=args.off_threshold, gpu_id=args.gpu_id, filename_out=out,
+            events_out=events_out, **find_et_kwargs,
+        )
+        n_events = events['event_id'].nunique() if len(events) else 0
+        print(f"findET: {n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
+        return events
+
+    if len(inputs) > 1:
+        from .survey import find_et_batch
+        if args.output_type not in (None, 'hitdb') or os.path.splitext(out)[1].lower() in ('.csv', '.dat', '.hits'):
+            parser.error("several inputs are gathered in a hit database; use a .hitdb --output "
+                         "(and --out-dir for per-file csv/dat/hits files)")
+        summary = find_et_batch(
+            inputs, config, filename_out=out, gpu_id=args.gpu_id, out_dir=args.out_dir,
+            per_file_type=args.per_file_type if args.out_dir else None,
+            overwrite_obs=args.overwrite_obs, **find_et_kwargs,
+        )
+        print(f"findET: searched {len(summary)} files; hits -> {out}")
+        print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
+        return summary
+
+    from .pipeline import find_et
+    hit_browser = find_et(
+        inputs[0], config, filename_out=out, filetype_out=args.output_type,
+        log_output=args.logfile if args.logfile else False, gpu_id=args.gpu_id,
+        overwrite_obs=args.overwrite_obs, verbose=not args.quiet, **find_et_kwargs,
+    )
+    try:
+        print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")
+        if not args.quiet:
+            print(hit_browser.hit_table.head(20).to_string())
+    finally:
+        hit_browser.close()
+    return hit_browser.hit_table
 
 
 if __name__ == "__main__":

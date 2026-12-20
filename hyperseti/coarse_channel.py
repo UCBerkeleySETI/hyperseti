@@ -97,11 +97,12 @@ def gulp_channel_offset(data_array) -> int:
     return 0 if fs.start is None else int(fs.start)
 
 
-def check_gulp_size(nfpc: int, gulp_size: int, n_chan: int):
+def check_gulp_size(nfpc: int, gulp_size: int, n_chan: int, n_overlap: int = 0):
     """ Warn if gulps straddle coarse channel boundaries """
     if nfpc is None or gulp_size >= n_chan:
         return
-    if nfpc % gulp_size != 0:
-        logger.warning(f"gulp_size ({gulp_size}) does not divide fine channels per coarse channel "
-                       f"({nfpc}): some gulps will straddle a coarse channel edge, which degrades "
-                       f"bandpass removal there.")
+    stride = gulp_size - n_overlap
+    if stride <= 0 or nfpc % stride != 0:
+        logger.warning(f"gulp_size ({gulp_size}) with overlap ({n_overlap}, step {stride}) does not divide "
+                       f"fine channels per coarse channel ({nfpc}): some gulps will straddle a coarse channel "
+                       f"edge, which degrades bandpass removal there.")

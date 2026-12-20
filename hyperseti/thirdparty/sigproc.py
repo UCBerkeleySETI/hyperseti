@@ -4,7 +4,7 @@
 import struct
 import numpy as np
 from astropy import units as u
-from astropy.coordinates import Angle
+# astropy.coordinates.Angle is imported where used (slow import)
 import os
 
 ###
@@ -55,6 +55,7 @@ header_keyword_types = {
     'nifs'         : '<l',
     'nbeams'       : '<l',
     'ibeam'        : '<l',
+    'nfpc'         : '<l',
     'rawdatafile'  : 'str',
     'source_name'  : 'str',
     'az_start'     : '<d',
@@ -80,19 +81,21 @@ def len_header(filename):
         idx_end (int): length of header, in bytes
     """
     GULP = 4096
+    marker = b'HEADER_END'
+    overlap = len(marker) - 1
     with open(filename, 'rb') as f:
-        header_sub_count = 0
-        eoh_found = False
-        while not eoh_found:
-            header_sub = f.read(GULP)
-            header_sub_count += 1
-            if b'HEADER_END' in header_sub:
-                idx_end = header_sub.index(b'HEADER_END') + len(b'HEADER_END')
-                eoh_found = True
-                break
-
-        idx_end = (header_sub_count -1) * GULP + idx_end
-    return idx_end
+        tail = b''
+        offset = 0
+        while True:
+            chunk = f.read(GULP)
+            if not chunk:
+                raise ValueError(f"HEADER_END not found in file: {filename}")
+            buf = tail + chunk
+            pos = buf.find(marker)
+            if pos != -1:
+                return offset - len(tail) + pos + len(marker)
+            offset += len(chunk)
+            tail = buf[-overlap:] if len(buf) >= overlap else buf
 
 
 def read_next_header_keyword(fh):
@@ -103,12 +106,18 @@ def read_next_header_keyword(fh):
 
     Returns:
     """
-    n_bytes = np.frombuffer(fh.read(4), dtype='uint32')[0]
+    raw_len = fh.read(4)
+    if len(raw_len) < 4:
+        raise EOFError("Unexpected EOF reading sigproc header keyword length")
+    n_bytes = np.frombuffer(raw_len, dtype='uint32')[0]
 
     if n_bytes > 255:
         n_bytes = 16
 
-    keyword = fh.read(n_bytes).decode('ascii')
+    kw_bytes = fh.read(n_bytes)
+    if len(kw_bytes) < n_bytes:
+        raise EOFError("Unexpected EOF reading sigproc header keyword")
+    keyword = kw_bytes.decode('ascii')
 
     if keyword in ('HEADER_START', 'HEADER_END'):
         return keyword, 0, fh.tell()
@@ -119,9 +128,13 @@ def read_next_header_keyword(fh):
     if dtype == '<d':
         val = struct.unpack(dtype, fh.read(8))[0]
     if dtype == 'str':
-        str_len = np.frombuffer(fh.read(4), dtype='uint32')[0]
+        raw_slen = fh.read(4)
+        if len(raw_slen) < 4:
+            raise EOFError("Unexpected EOF reading sigproc string length")
+        str_len = np.frombuffer(raw_slen, dtype='uint32')[0]
         val = fh.read(str_len).decode('ascii')
     if dtype == 'angle':
+        from astropy.coordinates import Angle
         val = struct.unpack('<d', fh.read(8))[0]
         val = fil_double_to_angle(val)
         if keyword == 'src_raj':
@@ -134,18 +147,12 @@ def read_next_header_keyword(fh):
 def is_filterbank(filename):
     """ Open file and confirm if it is a filterbank file or not. """
     with open(filename, 'rb') as fh:
-        is_fil = True
-
-        # Check this is a blimpy file
         try:
-            keyword, value, idx = read_next_header_keyword(fh)
-            try:
-                assert keyword == 'HEADER_START'
-            except AssertionError:
-                is_fil = False
-        except KeyError:
-            is_fil = False
-        return is_fil
+            keyword, _, _ = read_next_header_keyword(fh)
+            return keyword == 'HEADER_START'
+        except (KeyError, AssertionError, EOFError, UnicodeDecodeError,
+                IndexError, struct.error, ValueError):
+            return False
 
 
 def read_header(filename, return_idxs=False):
@@ -311,26 +318,27 @@ def generate_sigproc_header(f):
 
 
 def to_sigproc_angle(angle_val):
-    """ Convert an astropy.Angle to the ridiculous sigproc angle format string. """
-    x = str(angle_val)
-
-    if '.' in x:
-        if 'h' in x:
-            d, m, s, ss = int(x[0:x.index('h')]), int(x[x.index('h')+1:x.index('m')]), \
-            int(x[x.index('m')+1:x.index('.')]), float(x[x.index('.'):x.index('s')])
-        if 'd' in x:
-            d, m, s, ss = int(x[0:x.index('d')]), int(x[x.index('d')+1:x.index('m')]), \
-            int(x[x.index('m')+1:x.index('.')]), float(x[x.index('.'):x.index('s')])
+    """ Convert an astropy.Angle to the ridiculous sigproc angle format double. """
+    from astropy.coordinates import Angle   # slow import, only when needed
+    if isinstance(angle_val, Angle):
+        target_unit = u.hourangle if angle_val.unit in (u.hourangle, u.hour) else u.deg
+        val = float(angle_val.to_value(target_unit))
     else:
-        if 'h' in x:
-            d, m, s = int(x[0:x.index('h')]), int(x[x.index('h')+1:x.index('m')]), \
-            int(x[x.index('m')+1:x.index('s')])
-        if 'd' in x:
-            d, m, s = int(x[0:x.index('d')]), int(x[x.index('d')+1:x.index('m')]), \
-            int(x[x.index('m')+1:x.index('s')])
-        ss = 0
-    num = str(d).zfill(2) + str(m).zfill(2) + str(s).zfill(2)+ '.' + str(ss).split(".")[-1]
-    return np.float64(num).tobytes()
+        val = float(angle_val)
+    sign = -1.0 if val < 0 else 1.0
+    mag = abs(val)
+    d = int(mag)
+    rem_m = (mag - d) * 60.0
+    m = int(rem_m)
+    s = (rem_m - m) * 60.0
+    if s >= 60.0 - 1e-12:
+        s = 0.0
+        m += 1
+        if m >= 60:
+            m = 0
+            d += 1
+    sigproc_double = sign * (d * 10000.0 + m * 100.0 + s)
+    return np.float64(sigproc_double).tobytes()
 
 
 def calc_n_ints_in_file(filename):

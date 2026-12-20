@@ -2,7 +2,6 @@ from __future__ import annotations
 import numpy as np
 import os
 from typing import Any, Callable
-from astropy.coordinates import SkyCoord
 from astropy.units import Quantity
 import itertools
 from copy import deepcopy
@@ -258,6 +257,45 @@ class DataArray(object):
                         slice_info=out_slice_info, parent_shape=out_parent_shape)
         out._filename = self._filename
         return out
+
+    def sel_freq(self, f_lo_mhz: float, f_hi_mhz: float, space: str = None) -> DataArray:
+        """Select a frequency sub-band in MHz (handles ascending or descending ``foff``).
+
+        Args:
+            f_lo_mhz (float): One frequency boundary in MHz.
+            f_hi_mhz (float): Other frequency boundary in MHz.
+            space (str, optional): Target array space (``'cpu'`` or ``'gpu'``).
+
+        Returns:
+            DataArray: Sliced DataArray covering ``[min(f_lo_mhz, f_hi_mhz), max(f_lo_mhz, f_hi_mhz)]``.
+        """
+        if 'frequency' not in self.dims:
+            raise ValueError("DataArray has no 'frequency' dimension")
+        f_scale = self.frequency
+        f_start = float(f_scale.start.to('MHz').value)
+        f_step = float(f_scale.step.to('MHz').value)
+        n_chan = self.shape[self.dims.index('frequency')]
+        if n_chan == 0:
+            raise ValueError("Cannot slice an empty frequency axis")
+
+        f_a, f_b = float(f_lo_mhz), float(f_hi_mhz)
+        f_min_req, f_max_req = min(f_a, f_b), max(f_a, f_b)
+        f_edge0 = f_start
+        f_edge1 = f_start + (n_chan - 1) * f_step
+        band_lo, band_hi = min(f_edge0, f_edge1), max(f_edge0, f_edge1)
+        if f_max_req < band_lo or f_min_req > band_hi:
+            raise ValueError(
+                f"Requested frequency range [{f_min_req:.6f}, {f_max_req:.6f}] MHz is outside "
+                f"DataArray band [{band_lo:.6f}, {band_hi:.6f}] MHz"
+            )
+
+        i0 = int(np.floor((f_a - f_start) / f_step))
+        i1 = int(np.ceil((f_b - f_start) / f_step))
+        lo = max(0, min(i0, i1))
+        hi = min(n_chan, max(i0, i1) + 1)
+        if hi <= lo:
+            hi = min(n_chan, lo + 1)
+        return self.sel({'frequency': slice(lo, hi)}, space=space)
     
 
     def iterate_through_data(self, dims: tuple, overlap: dict=None, space: str=None):
@@ -280,13 +318,15 @@ class DataArray(object):
 
         def _slices(dimsize, size, overlap=0):
             """ return a list of slices to chop up a single dimension """
+            if size <= 0:
+                raise ValueError(f"Chunk size must be positive, got {size}")
+            if overlap < 0 or overlap >= size:
+                raise ValueError(f"Overlap must satisfy 0 <= overlap < size ({size}), got {overlap}")
             slices = []
             stride = size - overlap
-            assert stride > 0
-            assert stride < dimsize
             for start in range(0, dimsize, stride):
                 end = start + size
-                if end <= dimsize:
+                if end < dimsize:
                     slices.append(slice(start, end))
                 else:
                     slices.append(slice(start, dimsize))
@@ -297,6 +337,8 @@ class DataArray(object):
             dim_idx = self.dims.index(dim)
             dimsize = self.data.shape[dim_idx]
             size = dims[dim]
+            if size <= 0:
+                raise ValueError(f"Chunk size for '{dim}' must be positive, got {size}")
             if size >= dimsize:
                 dim_slices.append([slice(0, dimsize, None)]) # Read whole dim
             else:

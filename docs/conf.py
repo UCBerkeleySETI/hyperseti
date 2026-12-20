@@ -46,12 +46,18 @@ _metadata.version = _version
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
 # ones.
 extensions = [
-    'myst_parser',
+    'myst_nb',
     'sphinx_rtd_theme',
+    'sphinx_copybutton',
     'sphinx.ext.autodoc',
     'sphinx.ext.napoleon',      # Google-style docstrings (Args:, Returns:)
     'sphinx.ext.mathjax',
+    'sphinx.ext.viewcode',
 ]
+
+# Notebook rendering (render pre-executed notebook outputs without requiring a GPU on RTD/CI)
+nb_execution_mode = "off"
+nb_merge_streams = True
 
 # autodoc: mock packages that need a GPU or are optional, so the API reference builds
 # on machines without CUDA (e.g. Read the Docs)
@@ -68,17 +74,15 @@ myst_heading_anchors = 3
 myst_enable_extensions = [
     'dollarmath',
     'amsmath',
+    'colon_fence',
 ]
-
-# Add any paths that contain templates here, relative to this directory.
-templates_path = ['_templates']
 
 html_css_files = ["extra.css"]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
+exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', '**.ipynb_checkpoints']
 
 html_logo = "_static/hyperseti-logo-128px.png"
 

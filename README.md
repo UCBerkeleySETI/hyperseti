@@ -63,36 +63,20 @@ This example searches one coarse channel of a Green Bank Telescope observation o
 the unit tests use the same file.
 
 ```python
-from hyperseti.pipeline import find_et
+import hyperseti
+from hyperseti.test_data import voyager_h5
 
-voyager_h5 = 'single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5'
+# Use a built-in preset (or a dict: keys you leave out take the defaults in hyperseti.DEFAULT_CONFIG)
+with hyperseti.find_et(voyager_h5, 'wideband', max_dd=5.0, threshold=15.0) as hb:
+    print(hb.summary())
+    print(hb.hit_table[['f_start', 'drift_rate', 'snr', 'boxcar_size', 'ddsk']])
+    fig, axes = hb.view_hit(0, padding=128, plot='dual', overlay_hit=True)
+```
 
-config = {
-    'preprocess': {
-        'sk_flag': True,                        # Apply spectral kurtosis flagging
-        'normalize': True,                      # Normalize data
-        'blank_edges': {'n_chan': 32},          # Blank edge channels
-        'blank_extrema': {'threshold': 10000},  # Blank ridiculously bright signals before search
-        'poly_fit': 5                           # Subtract a 5th-order polynomial bandpass
-    },
-    'dedoppler': {
-        'kernel': 'ddsk',                       # Doppler + kurtosis doppler (ddsk)
-        'max_dd': 10.0,                         # Maximum drift rate, 10 Hz/s
-        'apply_smearing_corr': True,            # Correct for smearing within dedoppler kernel
-        'plan': 'stepped'                       # Dedoppler trial spacing plan (stepped = less memory)
-    },
-    'hitsearch': {
-        'threshold': 20,                        # SNR threshold above which to consider a hit
-    },
-    'pipeline': {
-        'merge_boxcar_trials': True             # Merge hits at same frequency that are found in multiple boxcars
-    }
-}
+Or from the command line without writing Python:
 
-hit_browser = find_et(voyager_h5, config, gulp_size=2**18)
-display(hit_browser.hit_table)
-
-hit_browser.view_hit(0, padding=128, plot='dual')
+```bash
+findET single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 --preset wideband --max-dd 5.0 --threshold 15 -o hits.hitdb
 ```
 
 #### 2. Inspecting saved hits without a GPU
@@ -104,16 +88,21 @@ import hyperseti
 
 with hyperseti.HitDatabase('survey.hitdb') as db:
     print(db.summary())
-    browser = db.browse_obs('voyager')
-    top_hits = browser.filter(min_snr=25, abs_min_drift=0.05)
-    top_hits.view_hits(plot='waterfall')
-    top_hits.view_hit(0, padding=128, plot='dual', overlay_hit=True)
+    with db.browse_obs('voyager') as browser:
+        top_hits = browser.filter(min_snr=25, abs_min_drift=0.05)
+        top_hits.plot_summary()
+        top_hits.view_hits(plot='waterfall')
+        top_hits.view_hit(0, padding=128, plot='dual', overlay_hit=True)
 ```
 
-### Documentation & Changelog
+### Documentation & Tutorials
 
 * See [CHANGELOG.md](CHANGELOG.md) for recent changes and bug fixes.
+* See the Voyager 1 Jupyter tutorials in [docs/tutorials/](docs/tutorials/):
+  * `01_voyager_quickstart.ipynb` — single-file search, boxcars, `HitBrowser`, and CPU reload
+  * `02_voyager_cadence.ipynb` — 6-scan ABACAD cadence, Voyager acceleration, `seticore` vs `hdbscan`, `plot_event`
+  * `03_rfi_screening_and_diagnostics.ipynb` — SK features, `gbt_seticore2` screening, HDBSCAN comb/property RFI vetoing
 * Full documentation is at [hyperseti.readthedocs.io](https://hyperseti.readthedocs.io). Good places to start are:
   * the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, CPU vs GPU usage, loading data and a first search;
-  * the [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) page, for every search option;
+  * the [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) page, for every search option and preset;
   * the [command-line tools](https://hyperseti.readthedocs.io/en/latest/usage/cli.html), for running a search or converting outputs without writing Python.

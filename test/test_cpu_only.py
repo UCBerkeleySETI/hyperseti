@@ -66,8 +66,10 @@ def test_apply_boxcar_cpu():
     out_gauss = apply_boxcar(arr.copy(), boxcar_size=4, axis=1, mode="gaussian")
     assert out_mean.dtype == np.dtype("float32")
     assert np.allclose(out_mean, 1.0)
-    assert np.allclose(out_sum, 4.0)
-    assert np.allclose(out_gauss, 2.0)
+    assert np.allclose(out_sum[:, 2:-2], 4.0)
+    assert float(out_sum[0, 0]) < 4.0 and float(out_sum[0, -1]) < 4.0
+    assert np.allclose(out_gauss[:, 2:-2], 2.0)
+    assert float(out_gauss[0, 0]) < 2.0 and float(out_gauss[0, -1]) < 2.0
 
 
 def test_normalize_and_moving_average_cpu():

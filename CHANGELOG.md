@@ -4,6 +4,56 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [Unreleased]
 
+### Search behaviour (changes results)
+- **Defaults** (`hyperseti/config.py`, new): every option now has one default in `DEFAULT_CONFIG`, which is the `standard` preset, merged into every config by `merge_config()` (used by `find_et`, `GulpPipeline`, `findET`, the survey functions and `resolve_config()`). The other presets are defined as changes to it (`PRESET_CHANGES`), so `None`, `{}` and `'standard'` give the same search. The `wideband` preset now keeps the smearing correction on, since it combines correctly with boxcar trials. Normalisation, SK flagging of the noise statistics, the moving-average bandpass, DC-spike removal when the channelisation is known (`dc_spike: 'auto'`) and the smearing correction are now on by default; set a key to `False` to turn a step off. Configs that set `poly_fit` without a `bandpass` keep the polynomial bandpass. On Voyager 1 the defaults find all 5 Voyager signals with the carrier at S/N 1064 (788 without the smearing correction; ~450 false hits without bandpass flattening).
+- **Drift-rate grid**: a drift path is now defined by its total shift between the first and last samples, `(N_time - 1)` intervals apart, so the drift step is `foff / ((N_time - 1) * tsamp)` (as in bliss) instead of `foff / (N_time * tsamp)`. One helper, `dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and CPU stamp code. The Voyager carrier is reported at -0.3674 Hz/s (bliss: -0.3674). `f_end` is now the frequency at the last sample centre.
+- **Gulp overlap and ownership** (`pipeline.plan_gulps`, `auto_overlap`): gulps never straddle a coarse channel, overlap inside it by enough channels for any signal within the drift range (`n_overlap: 'auto'`, the new default), and each hit is kept only by the gulp holding the midpoint of its drift path. Signals crossing a gulp edge are no longer cut short or lost, and are not duplicated. Every gulp is full size, so GPU buffers are allocated once.
+- **Edge blanking** (`blanking.blank_edges`): `blank_edges` now zeroes channels at each coarse-channel edge, located by absolute channel index, instead of at every gulp edge, which left holes inside each coarse channel. `mode='gulp'` keeps the old behaviour.
+- **Boxcar trials and the smearing correction** (`dedoppler.apply_matched_filter`, `kernels/smear_corr.py`): the dedoppler runs once per gulp (and blanking pass); each boxcar width is then a filter pass on the dedoppler plane, since a frequency boxcar commutes with the shift-and-sum. The width and smearing boxcars are applied as one CUDA filter (their convolution), normalised by the root sum of squared weights, so S/N stays calibrated when both are used. The "Not sure yet" warning is gone. DDSK is computed on the unfiltered plane.
+- The `stepped` plan docs wrongly said it searched beyond `max_dd`; it stops at `max_dd`, and the docs now say so.
+
+### New features
+- **Parallel and multi-file searches**: `find_et(..., prefetch=True)` reads the next gulp in a background thread while the GPU searches the current one; `gpu_id=[0, 1]` splits the gulps of one file between one worker process per GPU. `hyperseti.survey` (new) adds `find_et_batch()` (many files, one worker per GPU, hits gathered in one hit database), `iter_find_et()` and `run_cadence()` (scans searched in parallel, then a cadence event search).
+- **`findET`**: takes several inputs (a survey into one hit database), `--cadence ABACAD` (end-to-end cadence search with `--cadence-method`, `--off-threshold`, `--events-out`), `--output-type`, `--n-overlap`, `--screening`, a GPU list (`-g 0,1`), `--out-dir` per-file outputs and search overrides (`--max-dd`, `--threshold`, `--kernel`, ...). A config file is optional, and the default output is `<input>.hitdb` instead of `./hits.csv`. `findET.run()` returns the results for scripting; the console entry point exits with status 0.
+- **Hit databases append**: `find_et` opens hit databases in append mode and stores each search as one observation (`obs_id`, default the file basename), replacing only that observation (`overwrite_obs=False` raises instead).
+- **Barycentric `.dat` frequencies** (`hyperseti/barycentric.py`, new): `Corrected_Frequency` in `.dat` files is the barycentric frequency (offline astropy, built-in telescope locations); `freq_start`/`freq_end` are the frequency range the signal occupies (drift path plus extent). `tsdat` now uses the same writer and no longer needs blimpy. `--no-barycentric` / `config['output']['barycentric']` turn it off.
+- **Stamps** (`hyperseti/io/stamps.py`, new): `write_stamps()` / `read_stamps()` store per-hit cutouts (raw or S/N-normalised) in one HDF5 file; `HitBrowser.to_stamps()`, `hsconvert --to stamps`, and `find_et` output `*.stamps.h5`. (seticore's `.stamps` hold raw voltages, which filterbank input cannot provide.)
+- **Injection-recovery and sensitivity** (`hyperseti/injection.py`, new): `make_background`, `inject_signals`, `injection_recovery`, `recovery_summary`, `plot_recovery`, and `min_flux_density` / `min_eirp` / `sensitivity` (Enriquez et al. 2017).
+- **Multi-beam**: `incoherentPower` in `.hits` output is the incoherent sum over beams along the hit's drift path (`hit_writers.incoherent_power`); screening rule sets can include a `multibeam:` section that flags signals seen in many beams (new `multibeam` and `beam_contrast` flags and a bundled `multibeam` rule set). Rule sets can be combined as a list.
+- **Moving-average cutouts**: hits record the moving-average window and per-gulp centre and spread, so `HitBrowser.extract_hit()` / `view_hit()` re-normalise cutouts as the search did.
+
+### Performance and internals
+- **Start-up**: `import hyperseti` loads public names on first use, and scikit-learn, matplotlib.pyplot and astropy.coordinates are imported only when needed: `import hyperseti` drops from 2.5 s to about 1 s, and a Voyager `findET` run in the comparison harness from 6.9 s to about 3 s.
+- Extra boxcar widths no longer need extra dedoppler-plane-sized buffers.
+- `KernelManager` and `EventSearch` are abstract base classes with documented contracts (`grid`, `block`, `nbytes`, `free()`; `EventSearch.empty_events()`); `hyperseti.filter` exposes `boxcar_filter`, `boxcar_smear_sumsq` and `matched_filter_norm` as pure array functions; `apply_boxcar` raises `ValueError` for an unknown mode.
+- `find_et_cadence` accepts configs without a `hitsearch` section.
+### Plotting & Visualisation Overhaul
+- **Fixes** (`hyperseti/plotting.py`, `hyperseti/hit_browser.py`):
+  - Image pixels are now centred on their channel / frequency / drift-rate value. Before, every extent was off by half a pixel, so overlaid hits sat on pixel edges. Channel extents now start at `c0 - 0.5`.
+  - `overlay_hits()` no longer zooms the plot out to fit hits that lie outside it (`keep_limits=True`).
+  - `overlay_hits()` on a `driftidx` axis now maps each hit's drift rate onto that plot's own drift grid. Before, it used the pipeline's `driftrate_idx`, which is wrong for postage-stamp dedoppler plots.
+  - Waterfall drift paths now use the plotted observation's length, not the hit's `f_end`.
+  - `overlay_hits()` draws all drift paths as one artist, so overlays with thousands of hits stay fast.
+  - `overlay_hits()` now raises a clear error when the axis mode needs plot metadata it doesn't have. Before, it silently drew MHz values on a Hz axis.
+  - `plot_event()`: every panel uses one frequency reference (the event frequency), so `sharex` is correct across scans with different `fch1`.
+  - `plot_event()`: a scan whose band misses the event window shows a note instead of unrelated channels.
+  - `plot_event()`: the highest-S/N matched hit is overlaid in each scan, and file-backed cutouts are copied before the file is closed.
+  - `view_hit()`: the dedoppler is computed on a stamp widened by the maximum drift, then cropped back to the waterfall's channels. Dual panels now line up and have no edge artefacts.
+  - `view_hit()` calls `tight_layout()` only on figures it creates, and checks the `ax` tuple in dual mode.
+  - Bad `plot=` values now raise `ValueError` (was `RuntimeError`).
+  - Wrong axis and data combinations (e.g. `time_elapsed` on a dedoppler array) and out-of-range `beam_id` now raise clear errors.
+  - `imshow_*` arguments after `yaxis` are keyword-only. Before, stray positional `*args` reached `pcolormesh`.
+  - `transform=` replaces the undocumented `apply_transform` kwarg; `apply_transform=` still works.
+- **New features**:
+  - `PlotAxes`: one coordinate model, stored on each axes, that converts channels, frequencies, drift rates and times to plot coordinates.
+  - `fbin=` (int or `'auto'`) and `fbin_func=` (`'max'` by default) bin channels for full-band images without losing narrowband signals.
+  - `f_ref=` sets the reference frequency for `xaxis='frequency'`. Also new: `show_spectrum=True` (a time-integrated spectrum panel aligned above the image), `colorbar_label=` and `title=`.
+  - `plot_spectrum()`: 1D spectra (mean, max, sum or std over time or drift). `overlay_hits()` draws hits on it as vertical lines.
+  - `plot_hits()` / `HitBrowser.plot_hits()`: a hit-table overview scatter (frequency vs drift rate, coloured by S/N).
+  - `overlay_hits()` options: `color_by=` (colour by a hit-table column), `annotate=` (label hit indexes) and `show_extent=` (draw `extent_lower`/`extent_upper`, on by default in `view_hit`).
+  - `plot_event()` options: `share_clim=True` (one colour scale and colorbar across scans) and an event title.
+  - `HitBrowser.view_hits(plot='dual')`: two-panel contact sheets.
+
 ### CPU-Only Installation & Non-GPU Support
 - Made `cupy` optional in `pyproject.toml`, adding optional extras (`gpu`, `cuda12`, `cuda13`, `cuda11`, `capnp`) so users can install and import `hyperseti` on CPU-only machines (e.g., laptops, macOS, login nodes).
 - Decoupled top-level `cupy` imports via `hyperseti.gpu` (`HAS_CUPY`, `require_cupy`, `is_cupy_array`, `to_numpy`, `as_gpu`) with actionable `ImportError` guidance when GPU-only entry points (`find_et`, `GulpPipeline`, `hitsearch`, `findET`) are invoked without CuPy.

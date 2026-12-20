@@ -1,43 +1,88 @@
 # Command-line tools
 
-Hyperseti installs three command-line tools. `findET` runs a GPU search on one file (requires CUDA/CuPy to run a search; `--help` and `--version` work on CPU), `hsconvert` converts a hit
-table to the turboSETI or seticore file formats on CPU without CuPy, and `tsdat` is an older converter that `hsconvert` replaces.
-For anything beyond a single file, such as a cadence or a survey, use the Python interface instead.
+Hyperseti installs three command-line tools. `findET` runs GPU searches on one file, many files (a survey) or
+an ON-OFF cadence (requires CUDA/CuPy to run a search; `--help` and `--version` work on CPU). `hsconvert`
+converts a hit table to the turboSETI, seticore or hyperseti stamps formats on CPU without CuPy, and `tsdat`
+is an older converter that `hsconvert` replaces.
 
 ## findET
 
-`findET` runs [`find_et`](quickstart.md) on one input file, with a pipeline config read from a
-[YAML file](config.md#yaml-config):
+`findET` runs [`find_et`](quickstart.md) on its input files, using a built-in preset (`standard`,
+`cadence`, `gbt`, `wideband`) or a [YAML config](config.md#yaml-config). Options a YAML file leaves out take
+the [defaults](config.md#defaults) (the `standard` preset), and command-line overrides such as `--max-dd`
+win over both.
 
 ```bash
-findET single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 -c config.yaml -z 18 -o voyager_hits.csv
+# One file, standard preset: writes <input stem>.hitdb
+findET single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5
+
+# Another preset, with drift-rate and S/N overrides, writing a turboSETI .dat file
+findET obs.h5 --preset wideband --max-dd 5.0 --threshold 15 -o obs.dat
+
+# Survey: many files on two GPUs with a YAML config, every file's hits appended to one
+# hit database, plus one CSV per input in per_file/
+findET data/*.h5 -c config.yaml -g 0,1 -o survey.hitdb --out-dir per_file
+
+# Cadence (cadence preset by default): search an ABACAD cadence, then find events seen
+# only in the ON scans
+findET A1.h5 B.h5 A2.h5 C.h5 A3.h5 D.h5 --cadence ABACAD --events-out events.csv
 ```
+
+With one input, the output type comes from `--output-type` or the extension: `.csv`, `.dat`, `.hits`,
+`.stamps.h5`, or otherwise a hit database. With several inputs, or `--cadence`, the hits go into one hit
+database (one observation per input file, named by its basename). Hit databases are opened in append mode,
+so a database can collect several runs; an observation that is already there is replaced, unless
+`--no-overwrite-obs` is given.
 
 The options are:
 
 | Option | Default | Description |
 |---|---|---|
-| `input_path` | - | Input file (HDF5 or sigproc filterbank). |
-| `--config`, `-c` | - | YAML pipeline config file. Required: `findET` has no built-in config. |
-| `--gulp_exponent`, `-z` | `18` | Gulp size as a power of two: `-z 18` processes 2^18 = 262 144 channels at a time. |
-| `--output_csv_path`, `-o` | `./hits.csv` | Output file. Despite the name, the extension sets the [format](outputs.md): `.csv`, `.dat`, `.hits`, or `.hitdb`/`.h5`. |
-| `--gpu_id`, `-g` | `0` | GPU device to use. |
+| `input_path` | - | Input file(s) (HDF5 or sigproc filterbank), in time order for `--cadence`. |
+| `--config`, `-c` | - | YAML pipeline config file, or a preset name. Missing options take the defaults. |
+| `--preset` | `standard` (`cadence` with `--cadence`) | Built-in preset (`standard`, `cadence`, `gbt`, `wideband`) used when `-c` is omitted. |
+| `--max-dd`, `--min-dd` | config | Drift-rate range (Hz/s). |
+| `--threshold`, `--snr` | config | S/N threshold. |
+| `--kernel` | config | `dedoppler` or `ddsk`. |
+| `--plan` | config | `stepped` or `optimal`. |
+| `--n-boxcar` | config | Boxcar trials 2^0 .. 2^(n-1) channels. |
+| `--smearing-corr`, `--no-smearing-corr` | config | Turn the smearing correction on or off (it is on by default). |
+| `--screening` | - | Screening rule set: a bundled name (e.g. `gbt_seticore2`, `multibeam`) or a YAML path. |
+| `--screening-drop` | off | Drop screened hits instead of flagging them. |
+| `--gulp_exponent`, `-z` | auto | Gulp size as a power of two: `-z 18` processes 2^18 = 262 144 channels at a time. By default, a quarter of a coarse channel, at most 2^18. |
+| `--n-overlap` | `auto` | Channels of overlap between gulps (see [gulps and GPUs](config.md#gulps-and-gpus)). |
+| `--gpu_id`, `-g` | `0` | GPU, or a comma-separated list (`0,1`) to run one worker per GPU: over gulps for one file, over files for several. |
+| `--no-prefetch` | off | Don't read the next gulp while the GPU searches the current one. |
+| `--output`, `-o`, `--output_csv_path` | `<input stem>.hitdb`, or `hits.hitdb` for several inputs | Output file. The extension sets the [format](outputs.md) unless `-t` is given. |
+| `--output-type`, `-t` | from extension | `csv`, `dat`, `hits` or `hitdb`. |
+| `--out-dir` | - | With several inputs, also write one file per input here. |
+| `--per-file-type` | `csv` | Type of those per-input files: `csv`, `dat` or `hits`. |
+| `--no-overwrite-obs` | off | Fail instead of replacing an observation already in the hit database. |
+| `--cadence` | - | Cadence pattern, e.g. `ABACAD` (ON = first letter). Runs a cadence search. |
+| `--cadence-method` | `seticore` | Event search method: `seticore` or `hdbscan` (see [cadence search](cadence.md)). |
+| `--off-threshold` | ON threshold | S/N threshold for OFF scans; lower makes the OFF veto stricter. |
+| `--events-out` | `events.csv` | CSV file for the events table. |
 | `--group_level`, `-l` | `info` | Log level for all loggers: `debug`, `info` or `warning`. |
 | `--debug_list`, `-d` | - | Names of loggers to set to `debug`, e.g. `hyperseti.hits hyperseti.normalize`. Put this option last, because it takes a list. |
-| `--logfile`, `-L` | `hits.log` | Turns on logging to the specified log file path. |
+| `--logfile`, `-L` | - | Also write the log to this file (single-file searches). |
+| `--quiet`, `-q` | off | Hide progress output; print only warnings and the summary. |
 | `--version`, `-v` | - | Print the hyperseti version and exit. |
 
-`findET` prints the hit table when it finishes.
+`findET` prints the first hits (one file), a per-file summary (several files) or the number of events
+(cadence) when it finishes. From Python, `hyperseti.findET.run(args)` runs the same command and returns
+the hit table, summary or events table.
 
 ## hsconvert
 
 `hsconvert` converts a hyperseti hit table, either a CSV file or a [hit database](hit_db.md), into a
-turboSETI `.dat` file or a seticore-compatible `.hits` file. Both formats need metadata from the input data
-file, such as the source name and coordinates, so you must also give the file that the hits came from:
+turboSETI `.dat` file, a seticore-compatible `.hits` file, or a hyperseti stamps file of per-hit cutouts.
+All need data or metadata from the input data file, such as the source name and coordinates, so you must
+also give the file that the hits came from:
 
 ```bash
 hsconvert voyager_hits.csv --input single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 --to dat
 hsconvert survey.hitdb --input obs.h5 --to hits --obs-id obs.h5 -o obs.hits
+hsconvert voyager_hits.csv --input obs.h5 --to stamps --padding 64 --normalized
 ```
 
 The options are:
@@ -46,26 +91,29 @@ The options are:
 |---|---|---|
 | `hits_file` | - | Hit table to convert: `.csv`, or a `.hitdb`/`.h5` hit database. |
 | `--input`, `-i` | - | Data file the hits were found in (`.h5` or `.fil`). Required. |
-| `--to`, `-t` | - | Output format, `dat` or `hits`. Required. |
-| `--output`, `-o` | `<input>.<to>` | Output file name. |
+| `--to`, `-t` | - | Output format: `dat`, `hits` or `stamps`. Required. |
+| `--output`, `-o` | `<input>.<to>` (`<input>.stamps.h5` for stamps) | Output file name. |
 | `--obs-id` | - | Observation to convert, when the hit database holds more than one. |
 | `--max-drift-rate` | largest \|drift rate\| in the table | `.dat` only: maximum drift rate (Hz/s) written in the header. |
 | `--extra-columns` | off | `.dat` only: add the seticore2 `BlkSK` and `SK` columns. |
+| `--no-barycentric` | off | `.dat` only: write `Corrected_Frequency` equal to the uncorrected frequency. |
 | `--stamp-margin` | `40` | `.hits` only: channels kept either side of each hit's drift path. |
 | `--no-data` | off | `.hits` only: leave out the filterbank data around each hit. |
+| `--padding` | `40` | stamps only: channels kept either side of the signal. |
+| `--normalized` | off | stamps only: store S/N-normalised cutouts instead of raw power. |
 
 Writing `.hits` files needs the optional `pycapnp` package (`pip install pycapnp`). The
-[output formats](outputs.md) page describes both formats.
+[output formats](outputs.md) page describes all the formats.
 
 ## tsdat
 
-`tsdat` is the original converter from a hyperseti CSV file to a turboSETI `.dat` file. It needs the
-`blimpy` package, which hyperseti does not install, and it writes less information than `hsconvert`:
-every hit gets coarse channel 0 and a hit count of 0. Use `hsconvert --to dat` for new work.
+`tsdat` is the original converter from a hyperseti CSV file to a turboSETI `.dat` file. It now uses the same
+writer as `hsconvert --to dat`; use `hsconvert` for new work.
 
 ```bash
-tsdat voyager_hits.csv single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 -M 10 -l 292 -o ./
+tsdat voyager_hits.csv single_coarse_guppi_59046_80036_DIAG_VOYAGER-1_0011.rawspec.0000.h5 -o ./
 ```
 
-Here `-M` is the maximum drift rate (Hz/s) and `-l` is the observation length (s), both required. The
-output is written to the `-o` directory, named after the HDF5 file with a `.dat` extension.
+`-M` (maximum drift rate, Hz/s) and `-l` (observation length, s) are optional: by default they come from
+the hit table and the data file. `--no-barycentric` writes `Corrected_Frequency` equal to the uncorrected
+frequency. The output is written to the `-o` directory, named after the HDF5 file with a `.dat` extension.

@@ -15,38 +15,38 @@ see [Cadence filtering](../pipeline/cadence_filtering.md).
 `find_et_cadence` runs `find_et` on every scan, then searches the hit tables for events:
 
 ```python
-from hyperseti.cadence import find_et_cadence
+import hyperseti
 
-config['dedoppler']['plan'] = 'optimal'                        # see note below
-events, scans = find_et_cadence(filenames, config, pattern='ABACAD',
-                                off_threshold=10,                  # lower threshold for OFFs
-                                method='seticore',                 # event search method
-                                method_kwargs={'drift_tol': 0.0},  # 0 = seticore's fixed window
-                                gulp_size=2**18)
+cadence = hyperseti.find_et_cadence(
+    filenames,
+    config='cadence',                # built-in cadence preset (uses plan='optimal')
+    pattern='ABACAD',
+    off_threshold=10,                # lower threshold for OFFs
+    method='seticore',               # event search method
+    method_kwargs={'drift_tol': 0.05},  # allow for drift uncertainty / acceleration
+    gulp_size=2**18,
+)
+events, scans = cadence              # tuple unpacking works, or use cadence.events / cadence.summary()
 ```
 
 The arguments are:
 
 * `filenames`: the scans, in time order.
-* `config`: the [pipeline config](config.md), used for every scan.
+* `config`: the [pipeline config](config.md), preset name (`'cadence'`, `'gbt'`, ...), YAML path, or `None` (defaults to `'cadence'`).
 * `pattern`: the cadence, as a string with one letter per scan, in which the first letter marks the ON scans, or as a list of booleans (`True` for ON).
 * `off_threshold`: the hitsearch threshold for OFF scans. A lower threshold than the ON scans' makes the OFF veto stricter, because weaker interference in an OFF scan then counts against an event; seticore2 uses 5. By default, OFF scans use the same threshold as ON scans.
 * `method` and `method_kwargs`: the event search method and its settings, described below.
-* Any other keyword arguments, such as `gulp_size` and `gpu_id`, go to `find_et`.
+* `db_out`: optional `.hitdb` path to save every scan's hit table into a `HitDatabase`.
+* Any other keyword arguments, such as `gulp_size`, `gpu_id`, and `verbose`, go to `find_et`.
 
-`find_et_cadence` returns two things: `events`, a DataFrame with one row for each ON-scan hit of each event,
-and `scans`, a list of `Scan` objects holding each scan's hit table and metadata. The `events` table has an
+`find_et_cadence` returns a `CadenceResult` object that unpacks cleanly as `events, scans = find_et_cadence(...)` and also provides helper methods: `.summary()`, `.find_events(...)`, `.label_hits(...)`, `.view_event(...)`, `.plot_hits()`, `.browse_scan(idx)`, and `.to_db(...)`. The `events` table has an
 `event_id`, the `scan_idx` and `filename` of the scan, and every column of the matched hit.
 
 All scans must have the same channel width and sampling time, or `find_et_cadence` raises an error. It logs a
 warning if the scans have different numbers of time steps, if the ON scans have different source names, or
 if an OFF scan has the ON source name.
 
-Use the `optimal` [dedoppler plan](../pipeline/dedoppler.md#drift-rate-plans) for cadence searches. The
-event search extrapolates each hit's drift rate across several scans, and the `stepped` plan's coarser
-drift-rate steps at high drift rates make that extrapolation less accurate. For example, on a six-scan
-Green Bank Telescope cadence of Voyager 1, with the example config from the README and `gulp_size=2**18`, the example above
-finds the Voyager carrier as an event with the `optimal` plan, but finds no events with the `stepped` plan.
+Use the `optimal` [dedoppler plan](../pipeline/dedoppler.md#drift-rate-plans) for cadence searches, and set a non-zero `drift_tol` (e.g. `0.05` Hz/s) for real spacecraft or accelerating targets. For example, across the 25-minute 6-scan Green Bank Telescope cadence of Voyager 1, Earth's rotation causes Voyager's drift rate to accelerate from `-0.3635 Hz/s` in scan 0 to `-0.4305 Hz/s` in scan 4 ($\ddot{f} \approx -5.3\times 10^{-5}\text{ Hz/s}^2$). A fixed linear extrapolation (`drift_tol=0.0`) misses scan 4 by ~12.5 channels (`> wiggle_on=10`) and returns 0 events, whereas `drift_tol=0.05` recovers the Voyager carrier cleanly (see [Tutorial 2](../tutorials/02_voyager_cadence.ipynb)).
 
 If you [screen](screening.md) hits with `drop: False`, the hits that fail screening still take part in the
 event search, including in the OFF-scan veto.
@@ -100,9 +100,9 @@ The `'hdbscan'` method (`HDBSCANEventSearch`) uses a fast $O(N \log N)$ pre-filt
 3. **Non-local property clustering**: Tracks are clustered with HDBSCAN in normalized `(drift_rate, SK, ...)` space regardless of frequency. Any ON track falling in a property cluster with at least `property_min_off_tracks` OFF-contaminated tracks is vetoed as `property_rfi`.
 
 ```python
-events, scans = find_et_cadence(filenames, config, pattern='ABACAD',
+events, scans = find_et_cadence(filenames, 'cadence', pattern='ABACAD',
                                 method='hdbscan',
-                                method_kwargs={'drift_tol': 0.05, 'ddsk_tol': 0.75})
+                                method_kwargs={'drift_tol': 0.05, 'accel_tol': 1e-4, 'ddsk_tol': None})
 ```
 
 For full per-hit diagnostics (`prefilter_pass`, `cluster_id`, `track_id`, `comb_id`, `comb_spacing_hz`, `comb_size`, `property_cluster_id`, `is_rfi`, `rfi_reason`, `is_event`, `event_id`), call `HDBSCANEventSearch(...).label_hits(scans)` directly (summary counts are also stored in `last_prefilter_stats_`).

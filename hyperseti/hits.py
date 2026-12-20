@@ -214,7 +214,10 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
         hits['t_start'] = t0
         hits['t_end'] = t0 + duration / 86400.0
     hits['duration'] = duration
-    hits['f_end'] = hits['f_start'] + hits['drift_rate'] * duration / 1e6
+    # Frequency on the drift path at the centre of the last time sample
+    n_int = int(attrs.get('n_integration', 1))
+    path_len = duration * max(n_int - 1, 1) / max(n_int, 1)
+    hits['f_end'] = hits['f_start'] + hits['drift_rate'] * path_len / 1e6
 
     nfpc = get_nfpc(dedopp_array)
     if nfpc is not None:

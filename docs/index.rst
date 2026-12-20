@@ -12,9 +12,9 @@ Hyperseti: a narrowband radio technosignature search code
    :align: center
 
 
-`Hyperseti` is a GPU-accelerated code for searching radio astronomy spectral datasets for 
+`Hyperseti` is a GPU-accelerated code for searching radio astronomy spectral datasets for
 narrowband technosignatures that indicate the presence of intelligent (i.e. technologically capable)
-life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to 
+life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to
 quantify the prevalence of intelligent life within the Universe.
 
 .. toctree::
@@ -26,10 +26,20 @@ quantify the prevalence of intelligent life within the Universe.
    usage/cli
    usage/data_array
    usage/hit_browser
+   usage/plotting
    usage/hit_db
    usage/outputs
    usage/screening
    usage/cadence
+   usage/injection
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Tutorials (Voyager 1)
+
+   tutorials/01_voyager_quickstart
+   tutorials/02_voyager_cadence
+   tutorials/03_rfi_screening_and_diagnostics
 
 .. toctree::
    :maxdepth: 2

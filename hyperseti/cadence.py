@@ -23,7 +23,8 @@ Bundled methods:
     'hdbscan': HDBSCAN track, comb, and property clustering with midpoint-frequency
                matching, see HDBSCANEventSearch.
 """
-from dataclasses import dataclass
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
@@ -73,10 +74,21 @@ class Scan:
                    filename=ds._filename or ds.attrs.get('name', ''))
 
 
-class EventSearch(object):
-    """ Base class for cadence event search methods """
-    name = None
+class EventSearch(ABC):
+    """ Abstract base class for cadence event search methods
 
+    Contract for subclasses:
+        name (str): registry name (class attribute), used by find_et_cadence(method=...)
+        find_events(scans) -> DataFrame: pure function of the scans' hit tables and
+            metadata; it must not read data files, so methods run anywhere a hit table does.
+    The returned DataFrame has one row per (event, ON scan) and at least the columns in
+    EVENT_COLUMNS, plus the matched hit's columns; it is empty (with those columns) when
+    there are no events. empty_events() builds that.
+    """
+    name = None
+    EVENT_COLUMNS = ('event_id', 'scan_idx', 'filename')
+
+    @abstractmethod
     def find_events(self, scans: list) -> pd.DataFrame:
         """ Find events in a cadence
 
@@ -88,7 +100,12 @@ class EventSearch(object):
                 event_id, scan_idx, filename, plus the matched hit's columns.
                 Empty DataFrame if no events.
         """
-        raise NotImplementedError
+
+    @classmethod
+    def empty_events(cls, extra_columns=()) -> pd.DataFrame:
+        """ Empty events table with the required columns """
+        return pd.DataFrame({c: pd.Series([], dtype='int64' if c != 'filename' else 'object')
+                             for c in tuple(cls.EVENT_COLUMNS) + tuple(extra_columns)})
 
 
 def register_event_search(cls):
@@ -261,6 +278,11 @@ class SeticoreEventSearch(EventSearch):
             if s.is_on and self.remove_zero_drift and len(h):
                 h = h[h['drift_rate'] != 0]
             h = h.copy()
+            if len(h) == 0:
+                h['_i0'] = np.empty(0, dtype='int64')
+                h['_i1'] = np.empty(0, dtype='int64')
+                prepared.append(h)
+                continue
             f_start = h['f_start'].to_numpy(dtype='float64')
             drift_rate = h['drift_rate'].to_numpy(dtype='float64')
             f_end = f_start + drift_rate * s.duration / 1e6
@@ -310,33 +332,39 @@ class SeticoreEventSearch(EventSearch):
     def find_events(self, scans: list) -> pd.DataFrame:
         if not scans:
             return self._empty_events()
-        if not scans[0].is_on:
-            raise ValueError("SeticoreEventSearch: the first scan must be an ON scan")
+        on_scan_indices = [i for i, s in enumerate(scans) if s.is_on]
+        if not on_scan_indices:
+            return self._empty_events()
+        first_on = on_scan_indices[0]
         hits = self._prepare(scans)
-        if len(hits[0]) == 0:
+        if len(hits[first_on]) == 0:
             logger.info("SeticoreEventSearch: 0 events from 0 candidate ON hits")
-            return self._empty_events(hits[0])
+            return self._empty_events(hits[first_on])
 
         ref = scans[0]
-        use_beams = 'beam_idx' in hits[0].columns
+        ref_on = scans[first_on]
+        use_beams = any('beam_idx' in hits[i].columns for i in on_scan_indices)
         scan_indices = [self._build_scan_index(h, use_beams) for h in hits]
-        dt_s = [(s.tstart - ref.tstart) * 86400.0 for s in scans]
+        dt_s = [(s.tstart - ref_on.tstart) * 86400.0 for s in scans]
         denom_hz = abs(ref.foff * 1e6)
         wiggles = [
             self.wiggle_on + int(np.ceil(abs(dt) * self.drift_tol / denom_hz))
             for dt in dt_s
         ]
 
-        f0_arr = hits[0]['f_start'].to_numpy(dtype='float64')
-        dr0_arr = hits[0]['drift_rate'].to_numpy(dtype='float64')
-        beam0_arr = hits[0]['beam_idx'].to_numpy(dtype='int64') if use_beams else None
+        f0_arr = hits[first_on]['f_start'].to_numpy(dtype='float64')
+        dr0_arr = hits[first_on]['drift_rate'].to_numpy(dtype='float64')
+        beam0_arr = (
+            hits[first_on]['beam_idx'].to_numpy(dtype='int64')
+            if (use_beams and 'beam_idx' in hits[first_on].columns)
+            else None
+        )
 
-        by_scan = {i: ([], []) for i, s in enumerate(scans) if s.is_on}
+        by_scan = {i: ([], []) for i in on_scan_indices}
         n_events = 0
         n_scans = len(scans)
-        on_scan_indices = [i for i, s in enumerate(scans) if s.is_on]
 
-        for pos0 in range(len(hits[0])):
+        for pos0 in range(len(hits[first_on])):
             f0 = float(f0_arr[pos0])
             dr0 = float(dr0_arr[pos0])
             beam0 = int(beam0_arr[pos0]) if beam0_arr is not None else None
@@ -393,9 +421,9 @@ class SeticoreEventSearch(EventSearch):
                 positions.append(row_pos)
             n_events += 1
 
-        logger.info(f"SeticoreEventSearch: {n_events} events from {len(hits[0])} candidate ON hits")
+        logger.info(f"SeticoreEventSearch: {n_events} events from {len(hits[first_on])} candidate ON hits")
         if n_events == 0:
-            return self._empty_events(hits[0])
+            return self._empty_events(hits[first_on])
 
         parts = []
         for i, (eids, positions) in by_scan.items():
@@ -529,6 +557,63 @@ class HDBSCANEventSearch(EventSearch):
 
     def label_hits(self, scans: list) -> pd.DataFrame:
         """ Label every hit in scans with track, comb, property-cluster, RFI, and event info """
+        if not scans:
+            return self._label_hits_single_beam(scans)
+
+        has_beam = any(
+            s.hits is not None and len(s.hits) > 0 and 'beam_idx' in s.hits.columns
+            for s in scans
+        )
+        if not has_beam:
+            return self._label_hits_single_beam(scans)
+
+        beam_vals = sorted({
+            int(b)
+            for s in scans
+            if s.hits is not None and len(s.hits) > 0 and 'beam_idx' in s.hits.columns
+            for b in s.hits['beam_idx'].dropna().unique()
+        })
+        if len(beam_vals) <= 1:
+            return self._label_hits_single_beam(scans)
+
+        id_cols = ('cluster_id', 'track_id', 'comb_id', 'property_cluster_id', 'event_id')
+        offsets = {c: 0 for c in id_cols}
+        stats_sum = {
+            'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
+            'n_incomplete_on': 0, 'n_pre_off_veto': 0,
+            'n_cand_on': 0, 'n_to_hdbscan': 0,
+        }
+        beam_parts = []
+        for b in beam_vals:
+            b_scans = []
+            for s in scans:
+                if s.hits is not None and 'beam_idx' in s.hits.columns:
+                    h_b = s.hits[s.hits['beam_idx'] == b].reset_index(drop=True)
+                else:
+                    h_b = pd.DataFrame(columns=s.hits.columns) if s.hits is not None else None
+                b_scans.append(replace(s, hits=h_b))
+            df_b = self._label_hits_single_beam(b_scans)
+            if self.last_prefilter_stats_ is not None:
+                for k in stats_sum:
+                    stats_sum[k] += int(self.last_prefilter_stats_.get(k, 0))
+            if len(df_b) > 0:
+                for c in id_cols:
+                    vals = df_b[c].to_numpy(dtype='int64', copy=True)
+                    nonneg = vals >= 0
+                    if nonneg.any():
+                        n_ids = int(vals[nonneg].max()) + 1
+                        vals[nonneg] += offsets[c]
+                        df_b[c] = vals
+                        offsets[c] += n_ids
+                beam_parts.append(df_b)
+
+        self.last_prefilter_stats_ = stats_sum
+        if not beam_parts:
+            return self._empty_labeled_table()
+        return pd.concat(beam_parts, ignore_index=True)
+
+    def _label_hits_single_beam(self, scans: list) -> pd.DataFrame:
+        """ Label hits for a single beam (or beamless cadence). """
         if not scans:
             self.last_prefilter_stats_ = {
                 'n_total': 0, 'n_on': 0, 'n_zero_drift': 0,
@@ -1006,40 +1091,171 @@ def find_events(scans: list, method='seticore', **kwargs) -> pd.DataFrame:
     return get_event_search(method, **kwargs).find_events(scans)
 
 
-def find_et_cadence(filenames: list, pipeline_config: dict, pattern='ABACAD',
-                    off_threshold: float=None, method='seticore', method_kwargs: dict=None,
-                    **find_et_kwargs) -> (pd.DataFrame, list):
-    """ Run find_et on every scan of a cadence, then search for events
+class CadenceResult:
+    """Result container returned by ``find_et_cadence()``.
+
+    Supports tuple unpacking ``events, scans = find_et_cadence(...)`` for full
+    backward compatibility, while also providing convenient inspection, re-analysis,
+    plotting, and database export methods.
+    """
+
+    def __init__(self, events: pd.DataFrame, scans: list, pattern='ABACAD',
+                 method: str = 'seticore', config: dict = None):
+        self.events = events
+        self.scans = scans
+        self.pattern = pattern
+        self.method = method
+        self.config = config
+
+    def __iter__(self):
+        yield self.events
+        yield self.scans
+
+    def __len__(self) -> int:
+        if self.events is None or len(self.events) == 0:
+            return 0
+        if 'event_id' in self.events.columns:
+            return int(self.events['event_id'].nunique())
+        return len(self.events)
+
+    def __repr__(self) -> str:
+        return f"<CadenceResult: {len(self.scans)} scans, {len(self)} event(s) ({self.method})>"
+
+    def _repr_html_(self) -> str:
+        import html
+        header = (
+            f"<div><strong>CadenceResult</strong>: {len(self.scans)} scans | "
+            f"<strong>{len(self)}</strong> event(s) (<code>{html.escape(str(self.method))}</code>)</div>"
+        )
+        return header + self.summary()._repr_html_()
+
+    def summary(self) -> pd.DataFrame:
+        """Return a per-scan summary DataFrame (role, source, elapsed time, hit count, max S/N)."""
+        import os
+        if not self.scans:
+            return pd.DataFrame(columns=['scan_idx', 'role', 'source', 't_rel_s', 'n_hits', 'max_snr', 'filename'])
+        t0 = self.scans[0].tstart
+        rows = []
+        for idx, s in enumerate(self.scans):
+            n_hits = len(s.hits) if s.hits is not None else 0
+            max_snr = float(s.hits['snr'].max()) if (n_hits > 0 and 'snr' in s.hits.columns) else np.nan
+            rows.append({
+                'scan_idx': idx,
+                'role': 'ON' if s.is_on else 'OFF',
+                'source': s.source,
+                't_rel_s': round((s.tstart - t0) * 86400.0, 1),
+                'n_hits': n_hits,
+                'max_snr': max_snr,
+                'filename': os.path.basename(s.filename) if s.filename else '',
+            })
+        return pd.DataFrame(rows)
+
+    def find_events(self, method: str = 'seticore', **kwargs) -> pd.DataFrame:
+        """Re-run event search on the already-extracted scans (CPU-only)."""
+        self.events = find_events(self.scans, method=method, **kwargs)
+        self.method = method
+        return self.events
+
+    def label_hits(self, **kwargs) -> pd.DataFrame:
+        """Run ``HDBSCANEventSearch(**kwargs).label_hits(self.scans)`` (CPU-only)."""
+        check_cadence(self.scans)
+        return HDBSCANEventSearch(**kwargs).label_hits(self.scans)
+
+    def view_event(self, event_id: int = 0, **kwargs):
+        """Plot stacked ON/OFF waterfalls for ``event_id`` via ``plot_event``."""
+        from .plotting import plot_event
+        return plot_event(self.events, self.scans, event_id=event_id, **kwargs)
+
+    def plot_hits(self, **kwargs):
+        """Scatter plot of all hits across all scans colored by ON/OFF role."""
+        import matplotlib.pyplot as plt
+        from .plotting import plot_hits
+        parts = []
+        for idx, s in enumerate(self.scans):
+            if s.hits is not None and len(s.hits):
+                h = s.hits.copy()
+                h['scan_idx'] = idx
+                h['role'] = 'ON' if s.is_on else 'OFF'
+                parts.append(h)
+        if not parts:
+            fig, ax = plt.subplots()
+            ax.text(0.5, 0.5, "No hits in cadence", transform=ax.transAxes, ha='center', va='center')
+            return fig, ax
+        all_hits = pd.concat(parts, ignore_index=True)
+        ax = kwargs.pop('ax', None)
+        fig, ax = (ax.figure, ax) if ax is not None else plt.subplots(figsize=kwargs.pop('figsize', (9, 4)))
+        on_df = all_hits[all_hits['role'] == 'ON']
+        off_df = all_hits[all_hits['role'] == 'OFF']
+        if len(off_df):
+            plot_hits(off_df, ax=ax, color_by=None, color='tab:gray', alpha=0.6, label='OFF', **kwargs)
+        if len(on_df):
+            plot_hits(on_df, ax=ax, color_by=None, color='tab:red', alpha=0.85, label='ON', **kwargs)
+        ax.legend(loc='best')
+        ax.set_title(f"Cadence hits ({len(on_df)} ON, {len(off_df)} OFF)")
+        return fig, ax
+
+    def browse_scan(self, scan_idx: int, data_dir=None):
+        """Open a ``HitBrowser`` for scan ``scan_idx``."""
+        from .hit_browser import HitBrowser
+        from .io.load_data import load_data
+        from .plotting import _resolve_scan_path
+        scan = self.scans[int(scan_idx)]
+        ds = load_data(_resolve_scan_path(scan, data_dir))
+        return HitBrowser(ds, scan.hits.copy(), config=self.config)
+
+    def to_db(self, filename, mode: str = 'a', overwrite: bool = False):
+        """Persist all scans' hit tables into a ``HitDatabase``."""
+        import os
+        from .io.hit_db import HitDatabase
+        with HitDatabase(filename, mode=mode) as db:
+            for idx, s in enumerate(self.scans):
+                obs_id = os.path.basename(s.filename) if s.filename else f"scan_{idx:02d}"
+                db.add_obs(
+                    obs_id, s.hits,
+                    input_filename=s.filename or None,
+                    config=self.config,
+                    overwrite=overwrite,
+                )
+
+
+def find_et_cadence(filenames: list, pipeline_config: dict | str = None, pattern='ABACAD',
+                    off_threshold: float = None, method='seticore', method_kwargs: dict = None,
+                    db_out: str = None, **find_et_kwargs) -> CadenceResult:
+    """Run ``find_et`` on every scan of a cadence, then search for events.
 
     Args:
-        filenames (list): data files in time order
-        pipeline_config (dict): find_et config, used for every scan
-        pattern (str or list): cadence pattern, e.g. 'ABACAD' (ON = first letter), or bools
-        off_threshold (float): hitsearch threshold for OFF scans. A lower threshold than
-                               the ON scans' makes the OFF veto stricter (seticore2 uses 5).
-                               Default: same as ON.
-        method (str or EventSearch): event search method
-        method_kwargs (dict): arguments for the event search method
-        find_et_kwargs: passed to find_et (gulp_size, gpu_id, ...)
+        filenames (list): Data files in time order.
+        pipeline_config (dict, str, or None): Config dict, preset name, YAML path, or ``None``
+            (defaults to ``default_config('cadence')``).
+        pattern (str or list): Cadence pattern, e.g. ``'ABACAD'`` (ON = first letter), or bools.
+        off_threshold (float): Hitsearch threshold for OFF scans. A lower threshold than
+            the ON scans' makes the OFF veto stricter (seticore2 uses 5). Default: same as ON.
+        method (str or EventSearch): Event search method (``'seticore'`` or ``'hdbscan'``).
+        method_kwargs (dict): Arguments for the event search method.
+        db_out (str, optional): Optional ``.hitdb`` path to persist all scans' hit tables.
+        find_et_kwargs: Passed to ``find_et`` (``gulp_size``, ``gpu_id``, ``verbose``, ...).
 
     Returns:
-        events (pd.DataFrame), scans (list of Scan)
+        CadenceResult: Supports both ``events, scans = find_et_cadence(...)`` unpacking
+        and rich methods (``.summary()``, ``.view_event()``, ``.find_events()``, ``.to_db()``).
     """
     from copy import deepcopy
+    from .io.load_config import resolve_config
     from .pipeline import find_et
 
     if find_et_kwargs.get('filename_out') is not None and len(filenames) > 1:
         raise ValueError(
             "find_et_cadence: passing a single filename_out would overwrite the same file on every scan; "
-            "omit filename_out or write per-scan outputs from the returned scans."
+            "omit filename_out, pass db_out=, or write per-scan outputs from the returned scans."
         )
 
+    base_config = resolve_config(pipeline_config, preset='cadence')
     on_flags = parse_cadence(pattern, len(filenames))
     scans = []
     for fn, is_on in zip(filenames, on_flags):
-        cfg = deepcopy(pipeline_config)
+        cfg = deepcopy(base_config)
         if not is_on and off_threshold is not None:
-            cfg['hitsearch']['threshold'] = off_threshold
+            cfg.setdefault('hitsearch', {})['threshold'] = off_threshold
         logger.info(f"find_et_cadence: {'ON ' if is_on else 'OFF'} {fn}")
         hb = find_et(fn, cfg, **find_et_kwargs)
         try:
@@ -1050,4 +1266,7 @@ def find_et_cadence(filenames: list, pipeline_config: dict, pattern='ABACAD',
                 close()
 
     events = find_events(scans, method=method, **(method_kwargs or {}))
-    return events, scans
+    result = CadenceResult(events=events, scans=scans, pattern=pattern, method=method, config=base_config)
+    if db_out is not None:
+        result.to_db(db_out, mode='w', overwrite=True)
+    return result

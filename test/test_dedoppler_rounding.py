@@ -1,5 +1,8 @@
 """ Dedoppler drift paths round, rather than truncate, the per-timestep channel offset
 
+(The path offset is now round(shift * t / (T - 1)), so shift is the total offset between the
+first and last samples; the history below used the earlier T denominator.)
+
 With offset = trunc(shift * t / T), shifts of +-1 never move (trunc(t / T) = 0 for t < T), so
 they sum exactly the same samples as shift 0. A stationary tone then ties across shifts -1, 0,
 +1, the argmax picks whichever comes first in the plan, and the tone is reported at drift
@@ -17,9 +20,13 @@ from hyperseti.kernels.blank_hits import BlankHitsMan
 
 
 def _path(shift: int, T: int) -> np.ndarray:
-    """ Reference drift path: round(|shift| * t / T) half away from zero, signed """
+    """ Reference drift path: round(|shift| * t / (T - 1)) half away from zero, signed.
+
+    shift is the total offset between the first and last samples, (T - 1) intervals apart.
+    """
     t = np.arange(T)
-    return np.sign(shift) * ((abs(shift) * t + T // 2) // T)
+    Tm = max(T - 1, 1)
+    return np.sign(shift) * ((abs(shift) * t + Tm // 2) // Tm)
 
 
 def _array(data, foff=1.0):

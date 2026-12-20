@@ -10,21 +10,80 @@ from .log import get_logger
 logger = get_logger('hyperseti.blanking')
 
 
-def blank_edges(data_array: DataArray, n_chan: int) -> DataArray:
-    """Blank n_chan at left and right edges of data array."""
+def edge_channel_mask(data_array: DataArray, n_chan: int,
+                      coarse_only: bool = False, nfpc: int = None):
+    """Return a 1D boolean mask (True = edge channel) for ``data_array``.
+
+    When ``coarse_only=False``, marks the outer ``n_chan`` channels at both ends of the
+    gulp. When ``coarse_only=True``, marks only the outer ``n_chan`` channels at true
+    coarse-channel boundaries, located by absolute channel index, so interior gulp seams
+    stay unmasked. If the coarse-channel width ``nfpc`` is unknown, the whole file is
+    treated as one band and only its two outer edges are marked.
+    """
+    n_local = data_array.data.shape[-1]
+    xp = cp if is_cupy_array(data_array.data) else np
+    mask = xp.zeros(n_local, dtype=bool)
+    if n_chan <= 0 or n_local == 0:
+        return mask
+
+    if not coarse_only:
+        mask[:n_chan] = True
+        mask[max(0, n_local - n_chan):] = True
+        return mask
+
+    from .coarse_channel import get_nfpc, gulp_channel_offset
+    offset = gulp_channel_offset(data_array)
+    n_total = data_array.parent_shape[-1] if data_array.parent_shape is not None else n_local
+    if nfpc is None:
+        nfpc = get_nfpc(data_array)
+    if nfpc is None or nfpc <= 0:
+        nfpc = n_total
+    for cc in range(offset // nfpc, (offset + n_local - 1) // nfpc + 1):
+        lo_edge = cc * nfpc
+        hi_edge = min((cc + 1) * nfpc, n_total)
+        for a, b in ((lo_edge, lo_edge + n_chan), (hi_edge - n_chan, hi_edge)):
+            a_l, b_l = max(a - offset, 0), min(b - offset, n_local)
+            if a_l < b_l:
+                mask[a_l:b_l] = True
+    return mask
+
+
+def blank_edges(data_array: DataArray, n_chan: int, mode: str = 'coarse', nfpc: int = None,
+                coarse_only: bool = None) -> DataArray:
+    """Blank n_chan channels at band edges.
+
+    Args:
+        data_array (DataArray): data, possibly a gulp sliced from a larger array
+        n_chan (int): channels to blank at each edge
+        mode (str): 'coarse' (default) blanks the edges of every coarse channel, located by
+                    absolute channel index, so gulps inside a coarse channel are untouched.
+                    If the number of fine channels per coarse channel is unknown, the whole
+                    file is treated as one band and only its two outer edges are blanked.
+                    'gulp' blanks the edges of this array (the old behaviour).
+        nfpc (int): fine channels per coarse channel (default: inferred with get_nfpc)
+        coarse_only (bool): alias for mode ('coarse' if True, 'gulp' if False)
+    """
     if n_chan <= 0:
         return data_array
-    data_array.data[..., :n_chan] = 0
-    data_array.data[..., max(0, data_array.data.shape[-1] - n_chan):] = 0
+    if coarse_only is not None:
+        mode = 'coarse' if coarse_only else 'gulp'
+    if mode not in ('coarse', 'gulp'):
+        raise ValueError(f"blank_edges: mode must be 'coarse' or 'gulp', got {mode!r}")
+    mask = edge_channel_mask(data_array, n_chan, coarse_only=(mode == 'coarse'), nfpc=nfpc)
+    if bool(mask.any()):
+        data_array.data[..., mask] = 0
     return data_array
 
 
-def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4, nfpc: int = None) -> DataArray:
+def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4,
+                    nfpc: int = None, dc_bin: int = None) -> DataArray:
     """Replace the DC spike at the centre of each coarse channel.
 
     FFT-based fine channelisation (e.g. rawspec) leaves a spike in the centre bin of
-    every coarse channel. The n_chan bins centred on it are replaced, separately for
-    each timestep and beam, by the mean of the n_avg bins on either side.
+    every coarse channel. The ``n_chan`` bins centred on ``dc_bin`` (default ``nfpc // 2``,
+    or ``nfpc - 1 - nfpc // 2`` on frequency-flipped ``foff > 0`` files when power peaks
+    there) are replaced, separately for each timestep and beam, by the mean of ``n_avg``
+    neighbouring bins on either side.
     """
     from .coarse_channel import get_nfpc, gulp_channel_offset
     if nfpc is None:
@@ -38,7 +97,28 @@ def remove_dc_spike(data_array: DataArray, n_chan: int = 1, n_avg: int = 4, nfpc
     n_total = d.shape[-1]
     offset = gulp_channel_offset(data_array)
     half = n_chan // 2
-    first_dc = (offset // nfpc) * nfpc + nfpc // 2
+
+    if dc_bin is None:
+        dc_fwd = nfpc // 2
+        dc_rev = nfpc - 1 - dc_fwd
+        dc_off = dc_fwd
+        foff = float(data_array.frequency.step.to('Hz').value)
+        if foff > 0 and dc_rev != dc_fwd and dc_rev >= 0:
+            k_start = (offset // nfpc) * nfpc
+            fwd_sum, rev_sum, n_chk = 0.0, 0.0, 0
+            for base in range(k_start, offset + n_total, nfpc):
+                lf = base + dc_fwd - offset
+                lr = base + dc_rev - offset
+                if 0 <= lf < n_total and 0 <= lr < n_total:
+                    fwd_sum += float(d[..., lf].mean())
+                    rev_sum += float(d[..., lr].mean())
+                    n_chk += 1
+            if n_chk > 0 and rev_sum > 1.5 * fwd_sum:
+                dc_off = dc_rev
+    else:
+        dc_off = int(dc_bin)
+
+    first_dc = (offset // nfpc) * nfpc + dc_off
     for dc_abs in range(first_dc, offset + n_total + half, nfpc):
         dc = dc_abs - offset
         lo, hi = dc - half, dc - half + n_chan
@@ -119,10 +199,8 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 
 
     df = data_array.frequency.step.to('Hz').value
     dt = data_array.time.step.to('s').value
-    dd_shift_gpu = cupy.asarray(
-        np.round(df_hits['drift_rate'].to_numpy() * N_time * dt / df),
-        dtype='int32',
-    )
+    from .dedoppler import drift_to_shift
+    dd_shift_gpu = cupy.asarray(drift_to_shift(df_hits['drift_rate'].to_numpy(), N_time, dt, df), dtype='int32')
 
     if isinstance(mm, BlankHitsMan):
         bm = mm

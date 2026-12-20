@@ -16,8 +16,6 @@ theory-of-operation pages.
 06_doppler_smearing
 07_ddsk_dedoppler_spectral_kurtosis
 08_current_state_2022.04.29
+09_sk_flagging_revisited
+10_mars_hyperseti_0p3
 ```
-
-Two later notes are Jupyter notebooks, which these pages do not render. You can read them in the repository:
-[09_sk_flagging_revisited.ipynb](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/09_sk_flagging_revisited.ipynb)
-and [10_mars_hyperseti_0p3.ipynb](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/10_mars_hyperseti_0p3.ipynb).
