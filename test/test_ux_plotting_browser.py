@@ -47,7 +47,7 @@ def test_default_and_resolve_config(tmp_path):
     assert cfg['pipeline']['iterative_blanking']['max_iter'] == 2
     assert cfg['screening'] == {
         'enabled': True, 'rules': 'gbt_seticore2',
-        'telescope': None, 'drop': False, 'reject_nan': True,
+        'telescope': 'auto', 'drop': False, 'reject_nan': True,
     }
 
     yaml_path = tmp_path / "custom.yaml"

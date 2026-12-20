@@ -2,7 +2,34 @@
 
 All notable changes to `hyperseti` are documented in this file.
 
-## [Unreleased]
+## [2.0.0] (unreleased)
+
+### Configuration (schema v2)
+Phase 1 of the config restructuring: new machinery, no change to search results. The layout of the
+sections is unchanged in this phase.
+- **`auto` for derived values**: options worked out from the data or the file header are now `'auto'` instead of
+  `null`: `dc_spike.nfpc`, `dc_spike.dc_bin`, `bandpass.window_size`, `blank_edges.nfpc`, `dedoppler.min_dd`,
+  `hitsearch.min_fdistance`, `screening.telescope` and `output.telescope` (joining `gulp_size`, `n_overlap` and
+  `dc_spike.enabled`). `null` is still accepted for them as an input alias. `null` elsewhere means "none".
+  Code reading a config directly should test with `hyperseti.config.is_auto()` / `none_if_auto()`.
+- **Schema version 2** (`config_schema.yml`): `auto` is a field type; a step can list per-algorithm option blocks
+  under `methods:`, selected by its `method` key (a name or a list). The validator, `schema_defaults()`,
+  `schema_node()`, the renderer and the warnings understand them (no step uses them yet).
+- **Migrations** (`migrate_config()`, was `_normalize_config_input`): table-driven (`LEGACY_MOVES`, `SHORTHANDS`)
+  with the same results as before. Configs stored in hit databases by older versions are migrated when read
+  (`HitDatabase.get_obs_config()`).
+- **`--set KEY=VALUE`** on `findET` and `hyperseti_check_config`, and `set_values=` on `find_et()` /
+  `resolve_config()`: set any option by dotted key. Legacy keys and shorthands work there too.
+- **No-op warnings** (`config_warnings()`): settings that have no effect (an option the chosen bandpass method does
+  not use, preprocessing options with `normalize: false`, screening rules that need `block_sk` or the `ddsk`
+  kernel while they are off, a changed but unused method block). `hyperseti_check_config` shows them and
+  `find_et` logs them.
+- **`hyperseti_check_config`**: a `flow:` line summarising the steps that will run; disabled steps fold to
+  `enabled: false` plus their changed options, and unused method blocks to one line (`--all` shows everything);
+  `--explain KEY` describes an option or step, with the presets that change it; `--template` prints a commented
+  starter config that round-trips.
+- `dedoppler()` / `dedoppler_cpu()` accept `min_dd='auto'`.
+- `test_find_et` no longer passes `preprocess.n_poly`, a key the pipeline never read and the schema rejects.
 
 ### Packaging and CI
 - **Packaging**: `pyproject.toml` uses standard PEP 621 `[project]` metadata with the `hatchling` build backend instead of Poetry. Development dependencies are PEP 735 dependency groups (`test`, `docs`, `dev`), and the CUDA extras (`cuda11`, `cuda12`, `cuda13`, `gpu`) and `capnp` are unchanged, so `pip install hyperseti[cuda12]` still works.

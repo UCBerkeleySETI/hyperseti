@@ -251,8 +251,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
     Args:
         data_array (DataArray): DataArray with shape (N_timestep, N_beam, N_channel)
         max_dd (astropy.Quantity or float): Maximum doppler drift in Hz/s to search out to.
-        min_dd (astropy.Quantity or float): Minimum doppler drift to search, in Hz/s
-            (default ``-|max_dd|``).
+        min_dd (astropy.Quantity, float or None): Minimum doppler drift to search, in Hz/s
+            (``None`` or ``'auto'``, the default, means ``-|max_dd|``).
         boxcar_size (int): Signal-width boxcar (channels), applied to the dedoppler output
                            together with any smearing correction (see apply_matched_filter).
                            The DDSK / kurtosis output is always unfiltered.
@@ -284,6 +284,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
         raise ValueError(f"Unknown dedoppler plan '{plan}': expected one of {tuple(plans)}")
 
     max_dd_val = float(max_dd.to('Hz/s').value) if isinstance(max_dd, u.Quantity) else float(max_dd)
+    if isinstance(min_dd, str) and min_dd == 'auto':     # config value for 'derive from max_dd'
+        min_dd = None
     if min_dd is None:
         if max_dd_val < 0:
             raise ValueError(
@@ -403,6 +405,8 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
         raise ValueError(f"dedoppler_cpu supports kernel='dedoppler' or 'ddsk', got {kernel!r}")
 
     max_dd_val = float(max_dd.to('Hz/s').value) if isinstance(max_dd, u.Quantity) else float(max_dd)
+    if isinstance(min_dd, str) and min_dd == 'auto':     # config value for 'derive from max_dd'
+        min_dd = None
     if min_dd is None:
         if max_dd_val < 0:
             raise ValueError(f"dedoppler_cpu: max_dd ({max_dd_val}) must be non-negative when min_dd is None")

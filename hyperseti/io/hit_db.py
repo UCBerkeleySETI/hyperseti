@@ -319,13 +319,18 @@ class HitDatabase(object):
         Args:
             obs_id (str): observation to read.
 
+        Configs stored by older hyperseti versions are migrated to the current layout
+        (without deprecation warnings, since the stored copy cannot be edited).
+
         Returns:
             dict or None: the pipeline config parsed from YAML, or None if not stored.
         """
         attrs = self.h5[obs_id].attrs
         if 'pipeline_config' not in attrs:
             return None
-        return yaml.safe_load(attrs['pipeline_config'])
+        from ..config import migrate_config
+        stored = yaml.safe_load(attrs['pipeline_config'])
+        return migrate_config(stored, warn=False) if isinstance(stored, dict) else stored
 
     def summary(self) -> pd.DataFrame:
         """Return a summary DataFrame with one row per observation.

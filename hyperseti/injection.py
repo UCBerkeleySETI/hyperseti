@@ -44,7 +44,7 @@ import pandas as pd
 from astropy import units as u
 from scipy.special import ndtr
 
-from .config import max_boxcar, resolve_config
+from .config import is_auto, max_boxcar, resolve_config
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
 from .dimension_scale import DimensionScale, TimeScale
@@ -637,8 +637,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     max_dd = float(u.Quantity(max_dd, u.Hz / u.s).value) if isinstance(max_dd, u.Quantity) else float(max_dd)
     max_drift = max([abs(d) for d in drift_g] + [abs(max_dd)])
     n_drift = calc_ndrift(bg_meta, max_drift)
-    min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', None)
-    min_fd = n_drift if min_fd is None else int(min_fd)
+    min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', 'auto')
+    min_fd = n_drift if is_auto(min_fd) else int(min_fd)
     max_box = max_boxcar(full_cfg)
     max_w = max(width_g) / abs(foff_hz)
     spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_w) + 2 * max_box + 16)

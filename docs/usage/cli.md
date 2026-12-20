@@ -41,6 +41,7 @@ The options are:
 | `input_path` | - | Input file(s) (HDF5 or sigproc filterbank), in time order for `--cadence`. |
 | `--config`, `-c` | - | YAML pipeline config file, or a preset name. Missing options take the defaults. |
 | `--preset` | `standard` (`cadence` with `--cadence`) | Built-in preset (`standard`, `cadence`, `gbt`, `wideband`) used when `-c` is omitted. |
+| `--set KEY=VALUE` | - | Set any config option by dotted key, e.g. `--set dedoppler.plan=optimal` (repeatable; VALUE is YAML). Applied after the other overrides. |
 | `--max-dd`, `--min-dd` | config | Drift-rate range (Hz/s). |
 | `--threshold`, `--snr` | config | S/N threshold. |
 | `--kernel` | config | `dedoppler` or `ddsk`. |
@@ -116,23 +117,30 @@ hyperseti_check_config                        # the standard preset
 hyperseti_check_config my_config.yaml         # validate a YAML file
 hyperseti_check_config --preset wideband --max-dd 4 --changed-only
 hyperseti_check_config my_config.yaml --yaml > full_config.yaml
+hyperseti_check_config --set dedoppler.plan=optimal --explain dedoppler.plan
+hyperseti_check_config --preset cadence --template > cadence.yaml
 ```
 
 | Option | Description |
 |---|---|
 | `config` | YAML file or preset name (default: the `--preset` preset). |
 | `--preset` | Preset used when no config is given (default `standard`). |
+| `--set KEY=VALUE` | Set any option by dotted key (repeatable), as for `findET`. |
 | `--max-dd`, `--min-dd`, `--threshold`, `--kernel`, `--plan`, `--n-boxcar`, `--smearing-corr` | Overrides, as for `findET`. |
 | `--changed-only`, `-c` | Show only values that differ from the defaults. |
+| `--all`, `-a` | Show every option. By default a disabled step shows `enabled: false` and only its changed options, and an unused method block is folded to one line. |
+| `--explain KEY`, `-e KEY` | Describe one option (type, allowed values, default, current value, presets that change it) or one step (its options and methods). |
 | `--yaml` | Print the resolved config as plain YAML, for piping or saving. |
+| `--template` | Print the resolved config as commented YAML (each option's allowed values and description), as a starting point for a config file. |
 | `--color`, `--no-color` | Force colour on or off. Colour is on only for a terminal, and off if `NO_COLOR` is set. |
 
-A valid config prints `✓ VALID`, each setting with its allowed values, `*` marking values that differ from the
-defaults, and a note for each deprecated key it migrated. An invalid one prints `✗ INVALID` with every problem
+A valid config prints `✓ VALID`, a one-line `flow:` summary of the steps that will run, each setting with its
+allowed values, `*` marking values that differ from the defaults, a note for each deprecated key it migrated,
+and a warning for each setting that has no effect. An invalid one prints `✗ INVALID` with every problem
 (unknown keys, wrong types, out-of-range values, bad combinations) on standard error and exits with status 1,
 so it can gate a batch job. Settings that depend on the data (`gulp_size`, `bandpass.window_size`,
-`min_fdistance`, ...) show as `null` or `auto`: `find_et` resolves them once it has opened the input file
-and records them with the results.
+`min_fdistance`, ...) show as `auto`: `find_et` resolves them once it has opened the input file and records
+them with the results.
 
 ## tsdat
 

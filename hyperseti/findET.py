@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import logbook
 
-from .config import CONFIG_PRESETS, resolve_config
+from .config import CONFIG_PRESETS, parse_set_values, resolve_config
 from .gpu import require_cupy
 from .log import update_levels
 from .version import HYPERSETI_VERSION
@@ -68,6 +68,9 @@ def build_parser() -> ArgumentParser:
                         "Default: standard (cadence with --cadence).")
 
     g = p.add_argument_group("search overrides (applied on top of the config)")
+    g.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE",
+                   help="Set any config option by dotted key, e.g. --set dedoppler.plan=optimal "
+                        "(repeatable; VALUE is parsed as YAML). Applied after the flags below.")
     g.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
     g.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
     g.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
@@ -137,7 +140,7 @@ def build_config(args: Namespace) -> dict:
     With neither --config nor --preset, the preset is ``'cadence'`` if --cadence is given
     and ``'standard'`` otherwise. Search overrides (--max-dd, --min-dd, --kernel, --plan,
     --smearing-corr, --threshold, --n-boxcar, --screening, --screening-drop) replace the
-    config's values when given.
+    config's values when given, and --set KEY=VALUE options are applied after them.
 
     Args:
         args (Namespace): Parsed arguments from build_parser().
@@ -159,7 +162,8 @@ def build_config(args: Namespace) -> dict:
         val = getattr(args, attr, None)
         if val is not None:
             overrides[key] = val
-    config = resolve_config(args.config, preset=preset, **overrides)
+    set_values = parse_set_values(getattr(args, 'set_values', None))
+    config = resolve_config(args.config, preset=preset, set_values=set_values, **overrides)
     if args.screening is not None:
         config['screening'] = {
             **config.get('screening', {}),

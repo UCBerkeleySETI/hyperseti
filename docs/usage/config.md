@@ -5,6 +5,11 @@ A pipeline config is a nested dictionary (or YAML file) with six sections: `prep
 allowed value, numeric bound, and default) lives in `hyperseti/config_schema.yml`, and `merge_config()` /
 `resolve_config()` validate configs against it via `hyperseti.config.validate_config()`.
 
+Values that are derived from the data or the file header are written `auto` (`gulp_size`, `n_overlap`,
+`min_dd`, `min_fdistance`, `bandpass.window_size`, `nfpc`, `dc_bin`, `telescope`). `null` is accepted as an
+input alias for `auto` in those keys, so older configs keep working; elsewhere `null` means "none" (for
+example `blank_extrema.threshold`).
+
 You only need to specify the keys you want to change. Shorthand values (e.g. `sk_flag: false`,
 `blank_edges: 32`, `block_sk: true`, `bandpass: poly`, `iterative_blanking: false`) and legacy flat keys
 (with a `DeprecationWarning`) are automatically expanded into the canonical nested form.
@@ -34,8 +39,8 @@ preprocess:
     enabled: auto          # 'auto' | true | false (auto: on when nfpc is known)
     n_chan: 1              # int >= 1
     n_avg: 4               # int >= 1
-    nfpc: null             # int >= 1 | null (inferred from header / BL presets)
-    dc_bin: null           # int >= 0 | null (default: nfpc // 2, checked if foff > 0)
+    nfpc: auto             # 'auto' | int >= 1 (inferred from header / BL presets)
+    dc_bin: auto           # 'auto' | int >= 0 (auto: nfpc // 2, checked if foff > 0)
   sk_flag:
     enabled: true          # bool (requires n_time >= 2)
     n_sigma: null          # float > 0 | null (overrides upper & lower when set)
@@ -48,7 +53,7 @@ preprocess:
   bandpass:
     method: moving_median  # 'moving_median' | 'moving_average' | 'poly' | null
     n_points: 10000        # int >= 1 (window_size = ceil(n_points / n_time))
-    window_size: null      # int >= 3 | null (overrides n_points)
+    window_size: auto      # 'auto' | int >= 3 (auto: from n_points)
     poly_order: 0          # int >= 0 (used when method is 'poly')
     n_iter: 3              # int >= 0 (moving_average sigma-clipping passes)
     clip_sigma: 5.0        # float > 0 (moving_average clipping threshold)
@@ -56,7 +61,7 @@ preprocess:
   blank_edges:
     n_chan: 32             # int >= 0 (0 disables)
     mode: coarse           # 'coarse' | 'gulp'
-    nfpc: null             # int >= 1 | null (inferred for mode 'coarse')
+    nfpc: auto             # 'auto' | int >= 1 (inferred for mode 'coarse')
   blank_extrema:
     enabled: false         # bool
     threshold: null        # float > 0 | null (required when enabled: true)
@@ -68,13 +73,13 @@ preprocess:
     z_det: 5.0             # float > 0
 dedoppler:
   kernel: ddsk             # 'ddsk' | 'dedoppler'
-  max_dd: 10.0             # float (Hz/s; >= 0 when min_dd is null)
-  min_dd: null             # float | null (Hz/s; null -> -|max_dd|; <= max_dd)
+  max_dd: 10.0             # float (Hz/s; >= 0 when min_dd is 'auto')
+  min_dd: auto             # 'auto' | float (Hz/s; auto -> -|max_dd|; <= max_dd)
   apply_smearing_corr: true
   plan: stepped            # 'stepped' | 'optimal'
 hitsearch:
   threshold: 20.0          # float > 0 (S/N)
-  min_fdistance: null      # int >= 0 | null (channels; null -> calc_ndrift(max_dd))
+  min_fdistance: auto      # 'auto' | int >= 0 (channels; auto -> calc_ndrift(max_dd))
 pipeline:
   gulp_size: auto          # 'auto' | int >= 1
   n_overlap: auto          # 'auto' | int >= 0
@@ -87,12 +92,12 @@ pipeline:
 screening:
   enabled: false           # bool
   rules: null              # 'gbt_seticore2' | 'multibeam' | path | dict | list | null
-  telescope: null          # str | int | null
+  telescope: auto          # 'auto' | str | int (auto: file header)
   drop: false              # bool
   reject_nan: true         # bool
 output:
   barycentric: true        # bool (.dat Corrected_Frequency)
-  telescope: null          # str | int | null
+  telescope: auto          # 'auto' | str | int (auto: file header)
   stamps:
     padding: 40            # int >= 0 (channels)
     normalized: false      # bool
@@ -101,15 +106,18 @@ output:
 ## Validation and schema
 
 Run [`hyperseti_check_config`](cli.md#hyperseti_check_config) on a config file to validate it and see the
-filled-in defaults from the command line.
+filled-in defaults from the command line. `hyperseti_check_config --template` writes a commented starter
+config, and `--explain KEY` describes one option or step.
 
-`hyperseti.config.validate_config(cfg)` checks a canonical config against `hyperseti/config_schema.yml`:
+`hyperseti.config.validate_config(cfg)` checks a canonical config against `hyperseti/config_schema.yml`
+(schema version 2):
 
 * rejects unknown sections or keys;
-* checks exact types (`bool` is not accepted where `int`/`number` is expected), allowed enum strings, and numeric bounds (`min` / `gt`);
+* checks exact types (`bool` is not accepted where `int`/`number` is expected), allowed enum strings, the
+  literal `auto` where a key takes it, and numeric bounds (`min` / `gt`);
 * checks cross-field rules:
   * `preprocess.blank_extrema.threshold` is required when `enabled: true`;
-  * `dedoppler.max_dd >= 0` when `dedoppler.min_dd` is `null`;
+  * `dedoppler.max_dd >= 0` when `dedoppler.min_dd` is `auto`;
   * `dedoppler.min_dd <= dedoppler.max_dd` when both are set;
   * `screening.rules` is required when `screening.enabled: true`.
 
@@ -118,11 +126,38 @@ When `find_et()` runs, it also resolves observation-dependent defaults (`dc_spik
 `dedoppler.min_dd`, `hitsearch.min_fdistance`, `pipeline.gulp_size`, `pipeline.n_overlap`) via
 `resolve_runtime_config()`. The resulting full config is stored in `HitBrowser.config`, saved in
 `HitDatabase` (`pipeline_config` attribute), and written to `<output>.yaml` when `log_config=True`
-(or `findET --log-config`).
+(or `findET --log-config`). Configs stored by older versions are migrated when read back
+(`HitDatabase.get_obs_config()`).
+
+`hyperseti.config.config_warnings(cfg)` lists settings that have no effect, such as a bandpass option the
+chosen bandpass method does not use, or screening rules that need `block_sk` while it is off. They are shown
+by `hyperseti_check_config` and logged by `find_et`.
+
+### Method blocks
+
+A step that can use different algorithms has a `method` key and one sub-mapping of options per algorithm,
+named after it. Only the selected block (or blocks, when `method` is a list) is used; the others keep their
+defaults. In the schema, these blocks are listed under `methods:` beside the step's `fields:`.
+`hyperseti_check_config` marks the selected block and folds the others, and warns if an unused block was
+changed.
+
+## Setting options from the command line or Python
+
+Any option can be set by its dotted key, after the config file, preset and flag overrides:
+
+```bash
+findET obs.h5 --set dedoppler.plan=optimal --set preprocess.sk_flag.n_sigma_upper=8
+hyperseti_check_config my_config.yaml --set hitsearch.threshold=15
+```
+
+The value is parsed as YAML (`--set screening.rules=[gbt_seticore2, multibeam]`). In Python, pass
+`set_values={'dedoppler.plan': 'optimal'}` to `find_et()` or `resolve_config()`. Legacy keys and shorthands
+work here too (`--set preprocess.sk_flag=false`).
 
 ## Legacy key migration
 
-`merge_config()` accepts older flat keys and migrates them with a `DeprecationWarning`:
+`merge_config()` (via `migrate_config()`) accepts older flat keys and migrates them with a
+`DeprecationWarning`. The simple renames are listed in `hyperseti.config.LEGACY_MOVES`:
 
 | Legacy key | Canonical key |
 |---|---|
@@ -137,6 +172,7 @@ When `find_et()` runs, it also resolves observation-dependent defaults (`dc_spik
 | `pipeline.blank_hits` (`n_blank`, `padding`) | `pipeline.iterative_blanking` (`max_iter`, `padding`) |
 | `pipeline.n_blank` | `pipeline.iterative_blanking.enabled` / `max_iter` |
 | `hitsearch.merge_boxcar_trials` | `pipeline.merge_boxcar_trials` |
+| `null` for a value derived from the data | `auto` (no warning) |
 
 ## YAML config example
 

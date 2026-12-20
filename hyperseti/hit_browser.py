@@ -10,6 +10,7 @@ from astropy import units as u
 
 from ._lazy import pyplot as plt   # imported on first use
 from .coarse_channel import gulp_channel_offset
+from .config import none_if_auto
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, dedoppler_cpu
 from .gpu import HAS_CUPY, as_gpu, to_numpy
@@ -449,7 +450,7 @@ class HitBrowser(object):
                     data_sel,
                     bandpass=bp_mode,
                     bandpass_n_points=bp_conf.get('n_points', pp_conf.get('bandpass_n_points', 10000)),
-                    bandpass_window=bp_conf.get('window_size', pp_conf.get('bandpass_window', None)),
+                    bandpass_window=none_if_auto(bp_conf.get('window_size', pp_conf.get('bandpass_window'))),
                     noise=pp_conf.get('noise_model', pp_conf.get('noise', 'mad')),
                     bandpass_n_iter=int(bp_conf.get('n_iter', 3)),
                     bandpass_clip_sigma=float(bp_conf.get('clip_sigma', 5.0)),
