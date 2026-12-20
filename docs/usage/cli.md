@@ -142,6 +142,24 @@ so it can gate a batch job. Settings that depend on the data (`gulp_size`, `band
 `min_fdistance`, ...) show as `auto`: `find_et` resolves them once it has opened the input file and records
 them with the results.
 
+## hyperseti_convert_hitdb
+
+`hyperseti_convert_hitdb` copies every observation of a [hit database](hit_db.md) into another, keeping the
+hit tables and all their metadata. Its main use is converting an HDF5 hit database (from hyperseti 1.x) to
+the Parquet layout. It needs no GPU.
+
+```bash
+hyperseti_convert_hitdb old.hitdb survey.hitdb               # HDF5 -> Parquet
+hyperseti_convert_hitdb survey.hitdb copy.h5 --format auto   # Parquet -> HDF5 (from the .h5 name)
+```
+
+| Option | Description |
+|---|---|
+| `src` | Source hit database (an HDF5 file or a Parquet directory). |
+| `dst` | Destination hit database, created if missing. |
+| `--format` | Layout of a new destination: `parquet` (default), `hdf5`, or `auto` (HDF5 for `.h5` / `.hdf5` names). |
+| `--overwrite-obs` | Replace observations the destination already holds (otherwise it stops with an error). |
+
 ## tsdat
 
 `tsdat` is the original converter from a hyperseti CSV file to a turboSETI `.dat` file. It now uses the same

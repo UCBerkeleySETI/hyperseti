@@ -6,7 +6,7 @@ also write them to disk, give an output file name; its extension chooses one of 
 | Extension | Format | Use it for |
 |---|---|---|
 | `.csv` | CSV table | Quick inspection, or loading into other tools. |
-| `.hitdb`, `.h5` (or any other) | [Hit database](hit_db.md) | Keeping hits with their pipeline config and a link to the input file. |
+| `.hitdb` (or any other) | [Hit database](hit_db.md), Parquet (a directory); `.h5` / `.hdf5` names, or an existing HDF5 database, use the HDF5 layout | Keeping hits with their pipeline config and a link to the input file. |
 | `.dat` | turboSETI `.dat` | turboSETI and other tools that read its format. |
 | `.hits` | seticore Cap'n Proto | seticore, seticore2 and bliss tools. |
 | `.stamps.h5` | Hyperseti stamps | Per-hit filterbank cutouts and hit table in one HDF5 file. |
@@ -31,7 +31,7 @@ The CSV file holds the hit table exactly as `find_et` returns it, with every col
 [hit table columns](../pipeline/hitsearch.md#hit-table-columns). The hit database holds the same table,
 plus the pipeline config and the path of the input file, so that `HitDatabase.browse_obs()` can reload the
 data later. `find_et` opens a hit database in append mode: each search adds one observation (named by
-`obs_id`, default the input file's basename) and keeps the others, so one file can collect a survey. See the
+`obs_id`, default the input file's basename) and keeps the others, so one database can collect a survey. See the
 [hit database](hit_db.md) page.
 
 ## turboSETI .dat files

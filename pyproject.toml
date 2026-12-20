@@ -25,6 +25,7 @@ dependencies = [
     "pandas>=2.0",
     "h5py>=3.8",
     "hdf5plugin>=4.0",
+    "pyarrow>=14",                    # Parquet hit databases
     "pyyaml>=6.0",
     "Logbook>=1.4",
     "astropy>=6.0",
@@ -46,6 +47,7 @@ findET = "hyperseti.findET:cmd_tool"
 tsdat = "hyperseti.tsdat:cmd_tool"
 hsconvert = "hyperseti.convert:cmd_tool"
 hyperseti_check_config = "hyperseti.check_config:cmd_tool"
+hyperseti_convert_hitdb = "hyperseti.io.hit_db:cmd_convert"
 
 [project.urls]
 Homepage = "https://hyperseti.readthedocs.io"
@@ -107,6 +109,7 @@ scikit-learn = ">=1.5"
 pandas = ">=2.0"
 h5py = ">=3.8"
 hdf5plugin = ">=4.0"
+pyarrow = ">=14"
 pyyaml = ">=6.0"
 logbook = ">=1.4"
 astropy = ">=6.0"

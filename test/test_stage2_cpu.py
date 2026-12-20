@@ -4,6 +4,8 @@ import matplotlib
 matplotlib.use("Agg")
 
 from pathlib import Path
+import os
+
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
@@ -200,11 +202,12 @@ def test_plot_event_cadence(tmp_path):
             ds.close()
 
 
-def test_hit_db_lifecycle_queries_and_schema(tmp_path):
+@pytest.mark.parametrize("db_name", ["survey.hitdb", "survey.h5"])     # Parquet, HDF5
+def test_hit_db_lifecycle_queries_and_schema(tmp_path, db_name):
     h5_path = tmp_path / "obs.h5"
     _make_synthetic_h5(h5_path)
     hits = _make_hits_df()
-    db_path = tmp_path / "survey.hitdb"
+    db_path = tmp_path / db_name
 
     # Schema fixes
     assert get_col_schema("signal_extent")["units"] == "Hz"
@@ -220,7 +223,10 @@ def test_hit_db_lifecycle_queries_and_schema(tmp_path):
         db.add_obs("obs1", hits, input_filename=h5_path, config={"dedoppler": {"max_dd": 5.0}})
         assert "obs1" in db
         assert len(db) == 1
-        assert db.h5.attrs["CLASS"] == "HYPERSETI_DB"
+        if db.format == "hdf5":
+            assert db.h5.attrs["CLASS"] == "HYPERSETI_DB"
+        else:
+            assert db.h5 is None and os.path.isfile(db_path / "_hitdb.yaml")
 
         with pytest.raises(ValueError, match="overwrite=True"):
             db.add_obs("obs1", hits)
