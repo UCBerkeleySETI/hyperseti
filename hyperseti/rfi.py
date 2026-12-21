@@ -52,15 +52,22 @@ def sk_offset(data_array: DataArray, xp: ModuleType | None = None) -> np.ndarray
         return None
     if xp is None:
         xp = array_module(data_array.data)
-    lvl = xp.asarray(pp['level'], dtype=xp.float32)
-    scl = xp.asarray(pp['scale'], dtype=xp.float32)
+    lvl_raw, scl_raw = pp['level'], pp['scale']
+    cache_key = (xp is np, id(lvl_raw), id(scl_raw))
+    cached = pp.get('_sk_offset_cache')
+    if cached is not None and cached[0] == cache_key:
+        return cached[1]
+    lvl = xp.asarray(lvl_raw, dtype=xp.float32)
+    scl = xp.asarray(scl_raw, dtype=xp.float32)
     if xp is np:
         with np.errstate(divide='ignore', invalid='ignore'):
             off = np.where(scl != 0, lvl / scl, np.float32(0.0))
     else:
         off = xp.where(scl != 0, lvl / scl, xp.float32(0.0))
     off = xp.nan_to_num(off, nan=0.0, posinf=0.0, neginf=0.0)
-    return xp.ascontiguousarray(off, dtype=xp.float32)
+    off = xp.ascontiguousarray(off, dtype=xp.float32)
+    pp['_sk_offset_cache'] = (cache_key, off)
+    return off
 
 
 def n_accumulations(data_array: DataArray) -> int:
@@ -228,7 +235,7 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
     hit_sk_out = np.empty(n_hits, dtype='float32')
     flag_frac_out = np.zeros(n_hits, dtype='float32')
     has_scale = pp is not None and 'scale' in pp
-    scale_arr = xp.asarray(pp['scale'], dtype=xp.float64) if has_scale else None
+    scale_arr = xp.asarray(pp['scale']) if has_scale else None
     power_out = np.empty(n_hits, dtype='float32') if has_scale else None
     sk_off_arr = sk_offset(data_array, xp=xp)
     t_off = pp.get('time_offset') if pp is not None else None
@@ -236,8 +243,12 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
     mask_arr = xp.asarray(mask, dtype=bool) if mask is not None else None
     bm_arr = xp.asarray(blank_mask, dtype=bool) if blank_mask is not None else None
 
-    for start in range(0, n_hits, batch_size):
-        stop = min(start + batch_size, n_hits)
+    # Cap batch size by total (hits * n_time) samples so GPU temporaries stay <= ~16 MiB
+    # even for high-time-resolution observations with large n_time.
+    eff_batch = max(1, min(int(batch_size), 262144 // max(n_time, 1)))
+
+    for start in range(0, n_hits, eff_batch):
+        stop = min(start + eff_batch, n_hits)
         chan0 = xp.asarray(chan0_all[start:stop])
         beam = xp.asarray(beam_all[start:stop])
         shift = xp.asarray(shift_all[start:stop])
@@ -269,20 +280,32 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
                 sk = (n * n_acc + 1.0) / denom_n * (n * s2 / denom_s - 1.0)
         else:
             sk = (n * n_acc + 1.0) / denom_n * (n * s2 / denom_s - 1.0)
-        hit_sk_out[start:stop] = to_numpy(sk).astype('float32')
 
+        # Stack per-hit outputs into one D2H transfer per batch
+        n_pos = xp.maximum(n, 1)
+        packed = [sk.astype(xp.float64)]
         if mask_arr is not None:
             if mask_arr.ndim == 2:
                 flagged = mask_arr[bb, chan_c] & on_band
             else:
                 flagged = mask_arr[chan_c] & on_band
-            flag_frac_out[start:stop] = to_numpy(flagged.sum(axis=1) / xp.maximum(n, 1)).astype('float32')
-
+            packed.append((flagged.sum(axis=1) / n_pos).astype(xp.float64))
         if power_out is not None:
-            sc_path = xp.where(on_band, scale_arr[bb, chan_c], 0.0)
-            n_pos = xp.maximum(n, 1)
-            sc_mean = to_numpy(sc_path.sum(axis=1) / n_pos)
-            denom = np.sqrt(to_numpy(n_pos) * boxcar_all[start:stop])
+            sc_path = xp.where(on_band, scale_arr[bb, chan_c].astype(xp.float64), 0.0)
+            packed.append(sc_path.sum(axis=1) / n_pos)
+            packed.append(n_pos.astype(xp.float64))
+
+        packed_np = to_numpy(xp.stack(packed, axis=0))
+        row_idx = 0
+        hit_sk_out[start:stop] = packed_np[row_idx].astype('float32')
+        row_idx += 1
+        if mask_arr is not None:
+            flag_frac_out[start:stop] = packed_np[row_idx].astype('float32')
+            row_idx += 1
+        if power_out is not None:
+            sc_mean = packed_np[row_idx]
+            n_pos_np = packed_np[row_idx + 1]
+            denom = np.sqrt(n_pos_np * boxcar_all[start:stop])
             power_out[start:stop] = (snr_all[start:stop] * sc_mean / denom).astype('float32')
 
     hits['hit_sk'] = hit_sk_out

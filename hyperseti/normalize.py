@@ -52,6 +52,22 @@ def _edge_linear_fit(y_seg: np.ndarray | cupy.ndarray, w_seg: np.ndarray | cupy.
     return y_mean + slope * (u - u_mean)
 
 
+def _moving_mean_1d(v: np.ndarray | cupy.ndarray, size: int,
+                    idx: np.ndarray | cupy.ndarray, xp: ModuleType) -> np.ndarray | cupy.ndarray:
+    """Exact O(N) 1D moving average matching ``uniform_filter1d(..., mode='constant', cval=0.0)``."""
+    n = v.shape[0]
+    s = int(min(max(size, 1), n))
+    if s <= 1:
+        return v
+    cs = xp.empty(n + 1, dtype=xp.float64)
+    cs[0] = 0.0
+    xp.cumsum(v, out=cs[1:])
+    half = s // 2
+    lo = xp.clip(idx - half, 0, n)
+    hi = xp.clip(idx - half + s, 0, n)
+    return (cs[hi] - cs[lo]) / float(s)
+
+
 def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
                             mask: np.ndarray | cupy.ndarray | None = None,
                             n_iter: int = 3, clip_sigma: float = 5.0) -> np.ndarray | cupy.ndarray:
@@ -76,7 +92,6 @@ def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
         np.ndarray or cp.ndarray: bandpass estimate (float64, n_chan,), same backend as spec.
     """
     xp = array_module(spec)
-    uf1d = uniform_filter1d_for(spec)
     spec = spec.astype(xp.float64)
     if mask is None:
         w = xp.ones_like(spec)
@@ -86,7 +101,8 @@ def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
     w_eff = int(min(max(window, 1), n)) if n > 0 else 0
     if n == 0:
         return spec
-    smooth = lambda v, size: uf1d(v, size=int(min(max(size, 1), n)), mode='constant', cval=0.0)
+    idx = xp.arange(n, dtype=xp.int64)
+    smooth = lambda v, size: _moving_mean_1d(v, size, idx, xp)
     half_left = w_eff // 2
     half_right = w_eff - 1 - half_left
 
@@ -139,31 +155,59 @@ def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
     return bp
 
 
-def _linear_fit_eval(x_fit: np.ndarray, y_fit: np.ndarray, x_eval: np.ndarray) -> np.ndarray | None:
+_GPU_FUSED_KERNELS = None
+
+
+def _get_gpu_fused_kernels():
+    """Lazily compile fused CuPy elementwise helpers (keeps module CPU-only safe)."""
+    global _GPU_FUSED_KERNELS
+    if _GPU_FUSED_KERNELS is None:
+        from .gpu import cp
+
+        @cp.fuse()
+        def _rel_all_good(d, safe_bp):
+            return d / safe_bp - cp.float32(1.0)
+
+        @cp.fuse()
+        def _scale_all_good(rel, shift_t, inv_spread):
+            return (rel - shift_t) * inv_spread
+
+        _GPU_FUSED_KERNELS = (_rel_all_good, _scale_all_good)
+    return _GPU_FUSED_KERNELS
+
+
+def _linear_fit_eval(x_fit: np.ndarray | cupy.ndarray, y_fit: np.ndarray | cupy.ndarray,
+                     x_eval: np.ndarray | cupy.ndarray) -> np.ndarray | cupy.ndarray | None:
     """Unweighted degree-1 linear fit on ``(x_fit, y_fit)`` evaluated at ``x_eval``."""
     if x_fit.shape[0] < 2:
         return None
-    x_mean = float(x_fit.mean())
-    y_mean = float(y_fit.mean())
+    xp = array_module(x_fit)
+    x_mean = x_fit.mean()
+    y_mean = y_fit.mean()
     dx = x_fit - x_mean
-    denom = float((dx * dx).sum())
-    if denom <= 1e-12:
-        return None
-    slope = float((dx * (y_fit - y_mean)).sum()) / denom
-    return y_mean + slope * (x_eval - x_mean)
+    denom = (dx * dx).sum()
+    if xp is np:
+        if float(denom) <= 1e-12:
+            return None
+        slope = (dx * (y_fit - y_mean)).sum() / denom
+        return y_mean + slope * (x_eval - x_mean)
+    safe_denom = xp.where(denom > 1e-12, denom, 1.0)
+    slope = (dx * (y_fit - y_mean)).sum() / safe_denom
+    return xp.where(denom > 1e-12, y_mean + slope * (x_eval - x_mean), y_mean)
 
 
 def moving_median_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
                            mask: np.ndarray | cupy.ndarray | None = None) -> np.ndarray | cupy.ndarray:
     """Robust moving-median bandpass estimate of a 1D spectrum.
 
-    Uses ``scipy.ndimage.median_filter`` on the 1D spectrum (transferred to the host when
-    given a CuPy array, because SciPy's 1D median filter is orders of magnitude faster than
-    CuPy's for large windows). Flagged channels (``mask == True``) are excluded before
-    filtering and filled by linear interpolation across gaps. The half-window at each end
-    (and any masked edge channels) is replaced by a linear fit to the un-clamped interior
-    median-filtered points, so sloped roll-off at the band edges is followed without
-    boundary-clamping noise bias or sensitivity to unmasked edge spikes.
+    On GPU float32 inputs with window <= 8192, runs an exact warp-level radix-select CUDA
+    kernel (``median_filter_1d_gpu``) matching ``scipy.ndimage.median_filter(...,
+    mode='nearest')`` bit for bit without host transfers; otherwise falls back to
+    ``scipy.ndimage.median_filter`` on the host. Flagged channels (``mask == True``) are
+    excluded before filtering and filled by linear interpolation across gaps. The
+    half-window at each end (and any masked edge channels) is replaced by a linear fit to
+    the un-clamped interior median-filtered points, so sloped roll-off at the band edges
+    is followed without boundary-clamping noise bias or sensitivity to unmasked edge spikes.
 
     Args:
         spec (np.ndarray or cp.ndarray): 1D spectrum (n_chan,).
@@ -174,16 +218,81 @@ def moving_median_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
     Returns:
         np.ndarray or cp.ndarray: bandpass estimate (float64, n_chan,), same backend as spec.
     """
-    from scipy.ndimage import median_filter
-
     on_gpu = is_cupy_array(spec)
     xp = array_module(spec)
-    spec_np = to_numpy(spec).astype(np.float64, copy=False)
-    n = spec_np.shape[0]
+    n = int(spec.shape[0])
     if n == 0:
-        return xp.asarray(spec_np, dtype=xp.float64) if on_gpu else spec_np.copy()
+        return xp.empty(0, dtype=xp.float64)
 
     w_eff = int(min(max(window, 1), n))
+
+    # Fast GPU path for float32 spectra (exact match to scipy.ndimage.median_filter)
+    if on_gpu and spec.dtype == xp.float32:
+        from .kernels.median_filter import MAX_SHARED_MEDIAN_WINDOW, median_filter_1d_gpu
+
+        if mask is None:
+            n_good = n
+            good_idx = None
+            good_vals = spec
+        else:
+            mask_g = xp.asarray(mask, dtype=bool)
+            good_idx = xp.flatnonzero(~mask_g)
+            n_good = int(good_idx.shape[0])
+            if n_good == 0:
+                return xp.zeros(n, dtype=xp.float64)
+            good_vals = spec[good_idx]
+
+        w_good = int(min(max(w_eff, 1), n_good))
+        if n_good <= w_good:
+            return xp.full(n, float(xp.median(good_vals)), dtype=xp.float64)
+
+        if w_good <= MAX_SHARED_MEDIAN_WINDOW:
+            bp_good = median_filter_1d_gpu(good_vals, w_good).astype(xp.float64)
+            hl = w_good // 2
+            hr = w_good - 1 - hl
+            n_int = n_good - hl - hr
+
+            if good_idx is None:
+                out = bp_good
+                if n_int >= 2:
+                    m = int(min(max(w_good, 4), n_int))
+                    if hl > 0:
+                        x_l = xp.arange(hl, hl + m, dtype=xp.float64)
+                        fit_l = _linear_fit_eval(x_l, bp_good[hl:hl + m], xp.arange(hl, dtype=xp.float64))
+                        if fit_l is not None:
+                            out[:hl] = fit_l
+                    if hr > 0:
+                        r0 = n_good - hr - m
+                        x_r = xp.arange(r0, n_good - hr, dtype=xp.float64)
+                        fit_r = _linear_fit_eval(
+                            x_r, bp_good[r0:n_good - hr], xp.arange(n_good - hr, n_good, dtype=xp.float64)
+                        )
+                        if fit_r is not None:
+                            out[n_good - hr:] = fit_r
+            else:
+                all_idx = xp.arange(n, dtype=xp.float64)
+                good_idx_f = good_idx.astype(xp.float64)
+                out = xp.interp(all_idx, good_idx_f, bp_good)
+                if n_int >= 2:
+                    m = int(min(max(w_good, 4), n_int))
+                    left_end = int(good_idx[hl])
+                    if hl > 0 and left_end > 0:
+                        fit_l = _linear_fit_eval(good_idx_f[hl:hl + m], bp_good[hl:hl + m], all_idx[:left_end])
+                        if fit_l is not None:
+                            out[:left_end] = fit_l
+                    right_start = int(good_idx[n_good - hr]) if hr > 0 else n
+                    if hr > 0 and right_start < n:
+                        r0 = n_good - hr - m
+                        fit_r = _linear_fit_eval(
+                            good_idx_f[r0:n_good - hr], bp_good[r0:n_good - hr], all_idx[right_start:]
+                        )
+                        if fit_r is not None:
+                            out[right_start:] = fit_r
+            return out
+
+    from scipy.ndimage import median_filter
+
+    spec_np = to_numpy(spec).astype(np.float64, copy=False)
     if mask is None:
         n_good = n
         good_idx = None
@@ -304,7 +413,8 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
     xp = array_module(data_array.data)
     finite_mask = xp.isfinite(data_array.data)
     nonfinite_2d = ~xp.all(finite_mask, axis=0)
-    if bool(xp.any(nonfinite_2d)):
+    has_nonfinite = bool(xp.any(nonfinite_2d))
+    if has_nonfinite:
         data_array.data[~finite_mask] = 0.0
 
     n_int, n_ifs, n_chan = data_array.data.shape
@@ -324,10 +434,11 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         else:
             raise ValueError(f"normalize: mask must be 1D or 2D, got ndim={mask_arr.ndim}")
 
-    if bool(xp.any(nonfinite_2d)):
+    if has_nonfinite:
         mask_2d = mask_2d | nonfinite_2d
 
-    flag_fraction = float(mask_2d.mean())
+    flag_fraction_ifs = [float(v) for v in to_numpy(mask_2d.mean(axis=1))]
+    flag_fraction = float(np.mean(flag_fraction_ifs)) if n_ifs > 0 else 0.0
     logger.debug(f"Flagged fraction: {flag_fraction:2.4f}")
     if flag_fraction > 0.2:
         logger.warning(f"High flagged fraction: {flag_fraction:2.3f}")
@@ -336,7 +447,6 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
     scale = xp.ones((n_ifs, n_chan), dtype=xp.float32)
     d_mean_ifs = xp.zeros(n_ifs)
     d_std_ifs = xp.zeros(n_ifs)
-    flag_fraction_ifs = [float(mask_2d[ii].mean()) for ii in range(n_ifs)]
     bp_window = None
     bp_centre = np.zeros(n_ifs)
     bp_spread = np.ones(n_ifs)
@@ -371,40 +481,78 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
                     n_iter=bandpass_n_iter, clip_sigma=bandpass_clip_sigma,
                 )
             good_bp = xp.isfinite(bp) & (bp > 0)
-            if not bool(good_bp.any()):
+            n_good_bp = int(good_bp.sum())
+            if n_good_bp == 0:
                 logger.critical("normalize: bandpass estimate is non-positive everywhere; using unity")
                 bp = xp.ones_like(bp)
                 good_bp = xp.ones_like(bp, dtype=bool)
-            safe_bp = xp.where(good_bp, bp, 1.0).astype(xp.float32)
-            mask_eff = mask_b | (~good_bp)
-            if bool(xp.all(mask_eff)):
-                mask_eff = mask_b
+                all_good_bp = True
+            else:
+                all_good_bp = (n_good_bp == n_chan)
 
-            rel = xp.where(good_bp[None, :], d / safe_bp[None, :] - 1.0, xp.float32(0.0))
+            if all_good_bp:
+                safe_bp = bp.astype(xp.float32)
+                mask_eff = mask_b
+                if xp is np:
+                    rel = d / safe_bp[None, :] - xp.float32(1.0)
+                else:
+                    rel_fn, _ = _get_gpu_fused_kernels()
+                    rel = rel_fn(d, safe_bp[None, :])
+            else:
+                safe_bp = xp.where(good_bp, bp, 1.0).astype(xp.float32)
+                mask_eff = mask_b | (~good_bp)
+                if bool(xp.all(mask_eff)):
+                    mask_eff = mask_b
+                rel = xp.where(good_bp[None, :], d / safe_bp[None, :] - xp.float32(1.0), xp.float32(0.0))
+
             # Remove per-timestep baseline drift on unflagged channels so edge-truncated
             # drift paths average to zero rather than accumulating a positive or negative bias.
             unflagged_rel = xp.compress(~mask_eff, rel, axis=1)
-            t_mean = xp.nanmean(unflagged_rel, axis=1, keepdims=True)
-            t_mean = xp.where(xp.isfinite(t_mean), t_mean, xp.float32(0.0))
-            rel = xp.where(good_bp[None, :], rel - t_mean, xp.float32(0.0))
-            centre, spread = _robust_stats(xp.compress(~mask_eff, rel, axis=1), noise)
-            if float(spread) == 0 or not np.isfinite(float(spread)):
+            if unflagged_rel.shape[1] > 0:
+                t_mean = xp.mean(unflagged_rel, axis=1, keepdims=True)
+                t_mean = xp.where(xp.isfinite(t_mean), t_mean, xp.float32(0.0))
+            else:
+                t_mean = xp.zeros((n_int, 1), dtype=xp.float32)
+            unflagged_rel = unflagged_rel - t_mean
+            centre, spread = _robust_stats(unflagged_rel, noise)
+
+            # Single batched D2H read for (centre, spread, t_mean) on GPU
+            stats_np = to_numpy(xp.concatenate([
+                xp.asarray([centre, spread], dtype=xp.float64),
+                t_mean[:, 0].astype(xp.float64),
+            ]))
+            centre_val = float(stats_np[0])
+            spread_val = float(stats_np[1])
+            if spread_val == 0.0 or not np.isfinite(spread_val):
                 logger.critical("normalize: zero noise estimate, leaving data unscaled")
-                spread = xp.asarray(1.0)
-            med_bp = xp.median(bp[good_bp])
-            bp_out = xp.where(good_bp, bp, med_bp)
-            level[ii] = bp_out * (1.0 + centre)
-            scale[ii] = bp_out * spread
+                spread_val = 1.0
+
+            if all_good_bp:
+                bp_out = bp
+            else:
+                med_bp = xp.median(bp[good_bp])
+                bp_out = xp.where(good_bp, bp, med_bp)
+
+            level[ii] = bp_out * (1.0 + centre_val)
+            scale[ii] = bp_out * spread_val
             bp_window = window
-            bp_centre[ii] = float(centre)
-            bp_spread[ii] = float(spread)
-            time_offset[ii] = to_numpy(t_mean[:, 0] / spread).astype('float32')
-            d_mean_ifs[ii] = xp.mean(bp_out)
-            d_std_ifs[ii] = xp.mean(bp_out) * spread
-            norm_b = (rel - centre) / spread
-            if not bool(good_bp.all()):
-                norm_b = xp.where(good_bp[None, :], norm_b, xp.float32(0.0))
-            data_array.data[:, ii] = norm_b
+            bp_centre[ii] = centre_val
+            bp_spread[ii] = spread_val
+            time_offset[ii] = (stats_np[2:] / spread_val).astype('float32')
+            bp_mean = xp.mean(bp_out)
+            d_mean_ifs[ii] = bp_mean
+            d_std_ifs[ii] = bp_mean * spread_val
+
+            shift_t = t_mean + xp.float32(centre_val)
+            inv_spread = xp.float32(1.0 / spread_val)
+            if all_good_bp:
+                if xp is np:
+                    data_array.data[:, ii] = (rel - shift_t) * inv_spread
+                else:
+                    _, scale_fn = _get_gpu_fused_kernels()
+                    data_array.data[:, ii] = scale_fn(rel, shift_t, inv_spread)
+            else:
+                data_array.data[:, ii] = xp.where(good_bp[None, :], (rel - shift_t) * inv_spread, xp.float32(0.0))
         else:
             fit = 0.0
             if use_poly:

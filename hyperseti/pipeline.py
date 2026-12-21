@@ -98,7 +98,7 @@ class GulpPipeline(object):
         min_fdistance = hs_conf.get('min_fdistance', 'auto')
         max_dd = dd_conf.get('max_dd', 0.0)
         if is_auto(min_fdistance):
-            min_fdistance = calc_ndrift(data_array, max_dd)
+            min_fdistance = int(np.ceil(1.25 * calc_ndrift(data_array, max_dd)))
             hs_conf['min_fdistance'] = min_fdistance
             logger.info(f"GulpPipeline: min_fdistance calculated to be {min_fdistance} bins")
 
@@ -291,7 +291,8 @@ class GulpPipeline(object):
             self.dedopp_raw, boxcar_size=boxcar_size, smear=smear, mm_sc=self.kernel_managers['smear_corr'],
         )
 
-    def hitsearch(self) -> None:
+    def hitsearch(self, precomputed_max: tuple[cp.ndarray, cp.ndarray] | None = None,
+                  filter_spec: tuple[cp.ndarray, int] | None = None) -> None:
         """Run search for hits above threshold in dedoppler space.
 
         New hits get a ``blank_count`` column and the hit features from
@@ -301,14 +302,17 @@ class GulpPipeline(object):
         hs_conf = self.config['hitsearch']
         blank_count = self._blank_count
         sk_data = self.dedopp_sk if self.config['dedoppler'].get('kernel', 'dedoppler') == 'ddsk' else None
+        source = self.dedopp_raw if precomputed_max is not None else self.dedopp
 
         _peaks = hitsearch(
-            self.dedopp,
+            source,
             threshold=hs_conf.get('threshold', 10),
             min_fdistance=hs_conf.get('min_fdistance', 100),
             sk_data=sk_data,
             mm=self.kernel_managers['peak_find'],
             mm_extent=self.kernel_managers.get('signal_extent'),
+            precomputed_max=precomputed_max,
+            filter_spec=filter_spec,
         )
         self._peaks_last_iter = _peaks
 
@@ -356,6 +360,7 @@ class GulpPipeline(object):
 
         boxcar_trials = boxcar_widths(self.config)
 
+        smear = bool(self.config.get('dedoppler', {}).get('apply_smearing_corr', False))
         for blank_count in range(n_blank):
             self._blank_count = blank_count + 1
             new_peaks_this_blanking_iter = []
@@ -366,8 +371,17 @@ class GulpPipeline(object):
                 )
                 if boxcar_idx == 0:
                     self.dedoppler()
-                self.filter_dedoppler(boxcar_size)
-                self.hitsearch()
+                if boxcar_size > 1 or smear:
+                    maxval, maxidx, n_smear_gpu = self.kernel_managers['smear_corr'].reduce_max(
+                        self.dedopp_raw, boxcar_size=boxcar_size, smear=smear,
+                    )
+                    self.hitsearch(
+                        precomputed_max=(maxval, maxidx),
+                        filter_spec=(n_smear_gpu, int(boxcar_size)),
+                    )
+                else:
+                    self.dedopp = self.dedopp_raw
+                    self.hitsearch()
 
                 if self._peaks_last_iter is not None:
                     n_hits_blanking_iter += len(self._peaks_last_iter)
@@ -812,7 +826,7 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
 
     hs = cfg.setdefault('hitsearch', {})
     if is_auto(hs.get('min_fdistance')):
-        hs['min_fdistance'] = int(calc_ndrift(ds, max_dd))
+        hs['min_fdistance'] = int(np.ceil(1.25 * calc_ndrift(ds, max_dd)))
     else:
         hs['min_fdistance'] = int(hs['min_fdistance'])
 
@@ -831,6 +845,31 @@ class _KeepConfig:
 
 
 _KEEP = _KeepConfig()
+
+
+def _adjust_auto_gulp_size(gulp_size: int, nfpc: int | None, n_chan: int, n_overlap: int) -> int:
+    """Nudge an auto-selected gulp_size up slightly so k gulps cover nfpc without a sliver tail.
+
+    When gulp_size = min(nfpc // 4, 2**18), any non-zero overlap leaves a small remainder
+    that forces a near-duplicate (k + 1)-th gulp per coarse channel (e.g. 5 instead of 4
+    for nfpc = 2**20). Rounding up to ceil((nfpc + (k - 1) * n_overlap) / k) (aligned to
+    64 channels, capped at +15% and < nfpc) eliminates the redundant gulp safely across
+    telescope channelisations.
+    """
+    if nfpc is None or not (0 < nfpc <= n_chan) or not (0 < n_overlap < gulp_size < nfpc):
+        return gulp_size
+    k_gulps = max(1, (nfpc + gulp_size - 1) // gulp_size)
+    if k_gulps * gulp_size - (k_gulps - 1) * n_overlap >= nfpc:
+        return gulp_size
+    needed = (nfpc + (k_gulps - 1) * n_overlap + k_gulps - 1) // k_gulps
+    adj = int(-(-needed // 64) * 64)
+    if adj < nfpc and adj <= int(gulp_size * 1.15):
+        logger.info(
+            f"find_et: adjusted auto gulp_size {gulp_size} -> {adj} "
+            f"so {k_gulps} gulps cover nfpc={nfpc} with overlap={n_overlap}"
+        )
+        return adj
+    return gulp_size
 
 
 @timeme
@@ -866,7 +905,9 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             With ``output.stamps.enabled``, per-hit cutouts also go to ``<stem>.stamps.h5``.
         filetype_out (str): override the output type ('csv', 'dat', 'hits', 'stamps', 'hitdb').
         gulp_size (int or 'auto'): channels per gulp. 'auto' picks min(nfpc // 4, 2**18) when the
-            coarse-channel width is known, else 2**18. Gulps never straddle a coarse channel.
+            coarse-channel width is known (nudged up slightly for non-zero overlap so coarse
+            channels are covered without a redundant tail gulp), else 2**18. Gulps never straddle
+            a coarse channel.
         n_overlap (int or 'auto'): channels of overlap between gulps inside a coarse channel.
             'auto' (default, or pipeline.n_overlap in the config) is enough for any signal
             within the drift range to lie wholly inside one gulp; hits are kept only by the
@@ -944,11 +985,13 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         n_chan = ds.data.shape[2]
         cfg_nfpc = config['observation'].get('nfpc', 'auto')
         nfpc = get_nfpc(ds) if is_auto(cfg_nfpc) else int(cfg_nfpc)
+        gulp_is_auto = False
         if gulp_size == 'auto' or gulp_size is None:
             cfg_gulp = config['pipeline'].get('gulp_size', 'auto')
             if cfg_gulp != 'auto' and cfg_gulp is not None:
                 gulp_size = int(cfg_gulp)
             else:
+                gulp_is_auto = True
                 gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
                 logger.info(f"find_et: auto-selected gulp_size={gulp_size}")
         gulp_size = int(gulp_size)
@@ -963,6 +1006,8 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         elif n_overlap is None or n_overlap == 'auto':
             n_overlap = auto_overlap(ds, config)
         n_overlap = int(n_overlap)
+        if gulp_is_auto:
+            gulp_size = _adjust_auto_gulp_size(gulp_size, nfpc, n_chan, n_overlap)
         config = resolve_runtime_config(config, ds, gulp_size, n_overlap, nfpc=nfpc)
         logger.info(config)
         for msg in config_warnings(config):

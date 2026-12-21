@@ -103,6 +103,7 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         and f_step_hz is not None
         and f_step_hz != 0
         and 'drift_rate' in hitlist.columns
+        and int(box.max()) >= int(track_overlap_min_boxcar)
     )
     if use_track_overlap:
         shift = hitlist['drift_rate'].to_numpy(dtype='float64') * float(track_duration) / float(f_step_hz)
@@ -280,6 +281,8 @@ def _add_hit_extent_columns(hits: pd.DataFrame, dedopp_array: DataArray) -> pd.D
 def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int = 100,
               sk_data: DataArray | cp.ndarray | None = None, mm: PeakFinderMan | None = None,
               mm_extent: SignalExtentMan | None = None,
+              precomputed_max: tuple[cp.ndarray, cp.ndarray] | None = None,
+              filter_spec: tuple[cp.ndarray, int] | None = None,
               **kwargs) -> pd.DataFrame | None:
     """Search for hits using custom relative maxima kernel.
 
@@ -300,6 +303,12 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
         mm (PeakFinderMan): Optional kernel manager to reuse; a new one is created if
             ``None``.
         mm_extent (SignalExtentMan): Optional extent kernel manager to reuse.
+        precomputed_max (tuple[cp.ndarray, cp.ndarray] | None): Optional ``(maxval, maxidx)``
+            of shape ``(N_beam, N_chan)`` from ``SmearCorrMan.reduce_max()``, skipping
+            ``PeakFinderMan`` Stage 1.
+        filter_spec (tuple[cp.ndarray, int] | None): Optional ``(n_smear_gpu, boxcar_size)``
+            paired with ``precomputed_max`` so ``SignalExtentMan`` evaluates the matched
+            filter on the fly on unfiltered ``dedopp_array``.
         ``**kwargs``: Accepted for legacy compatibility (unexpected keys emit a warning).
 
     Returns:
@@ -311,23 +320,34 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
         logger.warning(f"hitsearch: ignoring unrecognized keyword argument(s): {sorted(extra)}")
     cupy = require_cupy("hitsearch")
     from .kernels.peak_finder import PeakFinderMan
+    from .kernels.signal_extent import SignalExtentMan
 
     dedopp_data = dedopp_array.data
     attrs = dedopp_array.attrs
     drift_trials = np.asarray(dedopp_array.drift_rate)
     f_start_mhz = float(dedopp_array.frequency.start.to('MHz').value)
-    f_step_mhz = float(dedopp_array.frequency.step.to('MHz').value)
+    f_step_mhz = float(dedopp_array.frequency.step.to('Hz').value) / 1e6
+    f_step_hz_abs = abs(float(dedopp_array.frequency.step.to('Hz').value))
 
     K = 2**(int(np.log2(max(min_fdistance, 1))))
     pf = mm if isinstance(mm, PeakFinderMan) else PeakFinderMan()
     pf.init(N_chan=dedopp_array.shape[2], N_time=dedopp_array.shape[0], K=K)
 
+    n_smear_gpu = filter_spec[0] if filter_spec is not None else None
+    boxcar_eff = int(filter_spec[1]) if filter_spec is not None else 1
+
     dfs = []
     for beam_idx in range(dedopp_data.shape[1]):
         t0 = time.time()
-        intensity, fcoords, dcoords = pf.hitsearch(
-            dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance,
-        )
+        if precomputed_max is not None:
+            intensity, fcoords, dcoords = pf.hitsearch_from_max(
+                precomputed_max[0][beam_idx], precomputed_max[1][beam_idx],
+                threshold=threshold, min_spacing=min_fdistance,
+            )
+        else:
+            intensity, fcoords, dcoords = pf.hitsearch(
+                dedopp_data, beam_id=beam_idx, threshold=threshold, min_spacing=min_fdistance,
+            )
         t1 = time.time()
         logger.debug(f"hitsearch: Peak find time: {(t1 - t0) * 1e3:2.2f}ms")
 
@@ -343,6 +363,12 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
                 fs_step = 1 if fs.step is None else int(fs.step)
                 channel_idx = fs_start + fs_step * channel_idx
 
+            # Transfer hit indices to GPU once and share across ddsk gather and SignalExtentMan
+            n_hits_b = len(fcoords)
+            dcoords_g = cupy.asarray(dcoords, dtype=cupy.int32)
+            fcoords_g = cupy.asarray(fcoords, dtype=cupy.int32)
+            bcoords_g = cupy.full(n_hits_b, beam_idx, dtype=cupy.int32)
+
             results = {
                 'drift_rate': driftrate_peaks,
                 'f_start': frequency_peaks,
@@ -350,30 +376,34 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
                 'driftrate_idx': dcoords,
                 'channel_idx': channel_idx,
                 'gulp_channel_idx': np.copy(fcoords),
-                'beam_idx': np.ones_like(fcoords, dtype='int32') * beam_idx,
+                'beam_idx': np.full(n_hits_b, beam_idx, dtype='int32'),
             }
 
             if sk_data is not None:
                 sk_arr = sk_data.data if isinstance(sk_data, DataArray) else sk_data
-                sk_vals = sk_arr[dcoords, beam_idx, fcoords]
+                sk_vals = sk_arr[dcoords_g, beam_idx, fcoords_g]
                 results['ddsk'] = cupy.asnumpy(sk_vals)
 
             for key in ('telescope_id', 'machine_id', 'nfpc', 'boxcar_size', 'n_integration'):
                 if key in attrs and isinstance(attrs[key], (int, float)) and not isinstance(attrs[key], bool):
                     results[key] = attrs[key]
+            if filter_spec is not None:
+                results['boxcar_size'] = boxcar_eff
 
             results = pd.DataFrame(results)
             results = _add_hit_extent_columns(results, dedopp_array)
 
             threshold_ex = min(float(threshold), max(5.0, float(threshold) / 2.0))
-            edges_l, edges_u = get_signal_extents(
-                dedopp_array, results, threshold=threshold_ex, mm=mm_extent,
+            se = mm_extent if isinstance(mm_extent, SignalExtentMan) else SignalExtentMan()
+            se.init(n_hits_b)
+            edges_l, edges_u = se.execute(
+                dedopp_data, dcoords_g, bcoords_g, fcoords_g,
+                threshold=threshold_ex, max_extent=512,
+                check_peak=False, n_smear_gpu=n_smear_gpu, boxcar_size=boxcar_eff,
             )
             results['extent_lower'] = edges_l
             results['extent_upper'] = edges_u
-            results['signal_extent'] = (
-                (np.abs(edges_l) + np.abs(edges_u)) * abs(float(dedopp_array.frequency.step.to('Hz').value))
-            )
+            results['signal_extent'] = (np.abs(edges_l) + np.abs(edges_u)) * f_step_hz_abs
 
             dfs.append(results)
             t1 = time.time()
