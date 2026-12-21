@@ -151,7 +151,7 @@ DEFAULT_CONFIG: dict = {
         'reject_nan': True,
     },
     'output': {
-        'rest_frame': 'barycentric',     # 'barycentric' or 'topocentric'
+        'rest_frame': 'barycentric',     # 'barycentric', 'lsrk' or 'topocentric'
         'stamps': {
             'enabled': False,            # Also write <stem>.stamps.h5
             'padding': 40,

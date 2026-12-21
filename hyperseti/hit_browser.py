@@ -330,7 +330,7 @@ class HitBrowser(object):
                 means ``config['dedoppler']['max_dd']``, if a config is attached.
             extra_columns (bool): Append hyperseti-specific columns (see
                 ``hyperseti.io.hit_writers.write_dat``).
-            rest_frame (str): 'barycentric' or 'topocentric' frame for
+            rest_frame (str): 'barycentric', 'lsrk' or 'topocentric' frame for
                 Corrected_Frequency. ``None`` means ``config['output']['rest_frame']``
                 if a config is attached, else 'barycentric'.
         """

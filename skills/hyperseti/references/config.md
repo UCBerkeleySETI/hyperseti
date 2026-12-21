@@ -125,7 +125,7 @@ for other names it keeps the configured value. To set any other option, pass
 
 | Key | Default | Meaning |
 |---|---|---|
-| `rest_frame` | `barycentric` | Frame of the `f_corrected` hit column and `.dat` `Corrected_Frequency`: `barycentric` or `topocentric` (CLI `--rest-frame`) |
+| `rest_frame` | `barycentric` | Frame of the `f_corrected` hit column and `.dat` `Corrected_Frequency`: `barycentric`, `lsrk` or `topocentric` (CLI `--rest-frame`) |
 | `stamps.enabled` | false | Also write `<output stem>.stamps.h5` next to the main output |
 | `stamps.padding`, `normalized` | 40, false | Stamp cutout settings |
 | `hit_database.overwrite_obs` | true | Replace an observation already in a hit database (false raises) |

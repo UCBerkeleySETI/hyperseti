@@ -111,14 +111,18 @@ The coarse-channel columns are -1 when hyperseti cannot determine the number of 
 channel (see [DC spike removal](preprocessing.md#dc-spike-removal)).
 
 `f_corrected` is `f_start` referred to the rest frame in `output.rest_frame`: `barycentric` (the default,
-the solar system barycentre) or `topocentric` (the telescope, so `f_corrected` equals `f_start`). One
+the solar system barycentre), `lsrk` (the kinematic local standard of rest, in which the barycentre moves at
+20 km/s towards RA 18h, Dec +30° (B1900), as defined by astropy's `LSRK` frame) or `topocentric` (the
+telescope, so `f_corrected` equals `f_start`). The LSRK frequency applies the barycentric Doppler factor and
+then the LSRK one, `f_lsrk = f_topo / ((1 + v_bary/c)(1 + v_off/c))`, where `v_off` is the LSRK radial
+velocity of an object at rest at the barycentre (±20 km/s at most). One
 correction is computed for the observation midpoint, `f_corrected = f_start / (1 + v_corr / c)`, and drift
 rates are not corrected. The frame actually applied and `v_corr` (m/s) are in the table's
 `attrs['rest_frame']` and `attrs['v_corr']`, and are stored with the observation in a hit database. The
 barycentric correction needs the source position and a known telescope; without them, as for most
 simulated data, `f_corrected` equals `f_start` and `attrs['rest_frame']` is `topocentric`. The
 `Corrected_Frequency` column of `.dat` files is the same value, and `tsdat`, `hsconvert` and `findET` take
-`--rest-frame barycentric|topocentric` (`--no-barycentric` still works and means `topocentric`).
+`--rest-frame barycentric|lsrk|topocentric` (`--no-barycentric` still works and means `topocentric`).
 
 The interference features describe each hit's drift path in the raw data:
 

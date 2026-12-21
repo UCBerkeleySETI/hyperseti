@@ -245,14 +245,41 @@ def barycentric_factor(data_array: DataArray, telescope: str | int | None = None
 # --- Rest frames -----------------------------------------------------------------
 # Frames a hit's frequency can be referred to (``output.rest_frame``). To add one, give
 # rest_frame_velocity a branch that returns its v_corr (same sign convention as above).
-REST_FRAMES = ('barycentric', 'topocentric')
+#
+# LSRK, the kinematic local standard of rest (astropy.coordinates.LSRK; Gordon 1975):
+# the barycentre moves at 20 km/s towards RA 18h, Dec +30 deg (B1900) relative to it.
+# An object at rest at the barycentre, in direction n, recedes from the LSRK at
+# v_off = n . V_bary,LSRK, which astropy gives as the LSRK radial velocity of a
+# barycentric object with zero velocity. Referring f_bary to the LSRK is one more
+# Doppler factor, so f_lsrk = f_topo / ((1 + v_bary / c) (1 + v_off / c)); v_corr for
+# 'lsrk' is defined by 1 + v_corr / c = (1 + v_bary / c)(1 + v_off / c). Composing the
+# factors rather than adding the velocities avoids an error of v_bary * v_off / c^2
+# (~1e-8 of the frequency, ~10 Hz at 1.4 GHz).
+REST_FRAMES = ('barycentric', 'lsrk', 'topocentric')
+
+
+def lsrk_offset_velocity(sky_coord: SkyCoord) -> u.Quantity:
+    """ Radial velocity, relative to the LSRK, of an object at rest at the barycentre
+
+    Args:
+        sky_coord (SkyCoord): source direction (any frame astropy can transform to ICRS).
+
+    Returns:
+        Quantity: v_off in m/s, positive when such an object recedes from the LSRK
+        (+20 km/s towards the solar apex, -20 km/s away from it).
+    """
+    from astropy.coordinates import ICRS, LSRK
+    icrs = sky_coord.transform_to(ICRS())
+    c = SkyCoord(ra=icrs.ra, dec=icrs.dec, distance=1 * u.Mpc, pm_ra_cosdec=0 * u.mas / u.yr,
+                 pm_dec=0 * u.mas / u.yr, radial_velocity=0 * u.km / u.s, frame='icrs')
+    return c.transform_to(LSRK()).radial_velocity.to('m/s')
 
 
 def check_rest_frame(frame: str) -> str:
     """ Return ``frame`` if it names a known rest frame
 
     Args:
-        frame (str): 'barycentric' or 'topocentric'.
+        frame (str): 'barycentric', 'lsrk' or 'topocentric'.
 
     Returns:
         str: ``frame``.
@@ -274,12 +301,13 @@ def rest_frame_velocity(data_array: DataArray | None, frame: str = 'barycentric'
     Args:
         data_array (DataArray): observation (see barycentric_velocity); unused for
             'topocentric'.
-        frame (str): 'barycentric' (solar system barycentre) or 'topocentric' (the
-            telescope: no correction).
+        frame (str): 'barycentric' (solar system barycentre), 'lsrk' (kinematic local
+            standard of rest) or 'topocentric' (the telescope: no correction).
         telescope (str or int): telescope name or sigproc ID, overriding the file's.
 
     Returns:
-        Quantity: v_corr in m/s (0 for 'topocentric').
+        Quantity: v_corr in m/s (0 for 'topocentric'; for 'lsrk', the barycentric and
+        LSRK Doppler factors combined, see the notes above REST_FRAMES).
 
     Raises:
         ValueError: unknown frame.
@@ -289,7 +317,13 @@ def rest_frame_velocity(data_array: DataArray | None, frame: str = 'barycentric'
     check_rest_frame(frame)
     if frame == 'topocentric':
         return 0.0 * u.m / u.s
-    return barycentric_velocity(data_array, telescope=telescope)
+    v_bary = barycentric_velocity(data_array, telescope=telescope)
+    if frame == 'barycentric':
+        return v_bary
+    v_off = lsrk_offset_velocity(data_array.attrs['sky_coord'])
+    factor = (1.0 + (v_bary / (C_M_S * u.m / u.s)).decompose().value) * \
+             (1.0 + (v_off / (C_M_S * u.m / u.s)).decompose().value)
+    return (factor - 1.0) * C_M_S * u.m / u.s
 
 
 def rest_frame_frequency(f_topo: float | np.ndarray | u.Quantity,
@@ -320,7 +354,7 @@ def add_rest_frame(hits: pd.DataFrame, data_array: DataArray, frame: str = 'bary
     Args:
         hits (pd.DataFrame): hit table with ``f_start`` (MHz); modified in place.
         data_array (DataArray): the searched observation.
-        frame (str): 'barycentric' or 'topocentric'.
+        frame (str): 'barycentric', 'lsrk' or 'topocentric'.
         telescope (str or int): telescope name or sigproc ID, overriding the file's.
 
     Returns:

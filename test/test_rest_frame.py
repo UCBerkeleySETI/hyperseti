@@ -8,8 +8,8 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from hyperseti.barycentric import (REST_FRAMES, add_rest_frame, barycentric_velocity, check_rest_frame,
-                                   rest_frame_velocity)
+from hyperseti.barycentric import (C_M_S, REST_FRAMES, add_rest_frame, barycentric_velocity, check_rest_frame,
+                                   lsrk_offset_velocity, rest_frame_velocity)
 from hyperseti.data_array import from_metadata
 from hyperseti.gpu import HAS_CUPY
 
@@ -32,12 +32,33 @@ def _hits():
 
 
 def test_frames_and_velocities():
-    assert REST_FRAMES == ('barycentric', 'topocentric')
+    assert REST_FRAMES == ('barycentric', 'lsrk', 'topocentric')
     with pytest.raises(ValueError, match='rest_frame'):
         check_rest_frame('geocentric')
     d = _array()
     assert rest_frame_velocity(d, 'topocentric').to('m/s').value == 0.0
     assert rest_frame_velocity(d, 'barycentric') == barycentric_velocity(d)
+
+
+def test_lsrk_offset_and_composition():
+    """The LSRK offset is +-20 km/s towards / away from the solar apex (RA 18h, Dec +30 deg, B1900),
+    and the 'lsrk' v_corr composes the barycentric and LSRK Doppler factors."""
+    from astropy.coordinates import FK4, ICRS
+    apex = FK4(ra=270 * u.deg, dec=30 * u.deg, equinox='B1900').transform_to(ICRS())
+    away = SkyCoord(ra=(apex.ra.deg + 180) * u.deg, dec=-apex.dec)
+    assert lsrk_offset_velocity(SkyCoord(apex)).to('km/s').value == pytest.approx(20.0, abs=1e-6)
+    assert lsrk_offset_velocity(away).to('km/s').value == pytest.approx(-20.0, abs=1e-6)
+    side = SkyCoord(ra=apex.ra, dec=apex.dec - 90 * u.deg) if apex.dec.deg > 0 else apex
+    assert abs(lsrk_offset_velocity(side).to('km/s').value) < 1e-6           # 90 deg from the apex
+    d = _array()
+    vb = barycentric_velocity(d).to('m/s').value
+    vo = lsrk_offset_velocity(d.attrs['sky_coord']).to('m/s').value
+    vl = rest_frame_velocity(d, 'lsrk').to('m/s').value
+    assert 1 + vl / C_M_S == pytest.approx((1 + vb / C_M_S) * (1 + vo / C_M_S), rel=1e-15)
+    hits = add_rest_frame(_hits(), d, 'lsrk')
+    assert hits.attrs['rest_frame'] == 'lsrk'
+    np.testing.assert_allclose(hits['f_corrected'], hits['f_start'] / (1 + vb / C_M_S) / (1 + vo / C_M_S),
+                               rtol=1e-14)
 
 
 def test_add_rest_frame_column_and_attrs():
@@ -81,6 +102,8 @@ def test_write_dat_uses_matching_f_corrected(tmp_path):
     assert corrected(fake, rest_frame='barycentric') == [1.0, 1.0]
     fake.attrs['rest_frame'] = 'topocentric'  # frame differs: recomputed
     assert corrected(fake, rest_frame='barycentric') == list(np.round(hits['f_corrected'], 6))
+    lsrk = add_rest_frame(_hits(), d, 'lsrk')
+    assert corrected(hits, rest_frame='lsrk') == list(np.round(lsrk['f_corrected'], 6))
     with pytest.raises(ValueError, match='rest_frame'):
         corrected(hits, rest_frame='lsr')
 
@@ -95,6 +118,7 @@ def test_cli_rest_frame_options():
     assert p.parse_args(['--rest-frame', 'topocentric']).rest_frame == 'topocentric'
     assert p.parse_args(['--restframe', 'topocentric']).rest_frame == 'topocentric'
     assert p.parse_args(['--no-barycentric']).rest_frame == 'topocentric'
+    assert p.parse_args(['--rest-frame', 'lsrk']).rest_frame == 'lsrk'
     with pytest.raises(SystemExit):
         p.parse_args(['--rest-frame', 'geocentric'])
     assert build_config(build_parser().parse_args(['x.h5']))['output']['rest_frame'] == 'barycentric'

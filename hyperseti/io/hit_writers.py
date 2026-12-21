@@ -229,7 +229,7 @@ def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool
             'barycentric', False 'topocentric'.
         telescope (str, int or None): telescope name or sigproc ID, overriding the file's
             telescope_id (None: use the file's).
-        rest_frame (str or None): 'barycentric' or 'topocentric' (overrides ``barycentric``).
+        rest_frame (str or None): 'barycentric', 'lsrk' or 'topocentric' (overrides ``barycentric``).
 
     Returns:
         (f_corr, corrected): f_corr equals f_topo, with one warning, when the source
@@ -315,7 +315,7 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
         barycentric (bool): legacy switch, used when ``rest_frame`` is None: True writes
                             the barycentric frequency in Corrected_Frequency (needs the
                             source position and a known telescope), False the topocentric
-        rest_frame (str): 'barycentric' or 'topocentric' frame for Corrected_Frequency.
+        rest_frame (str): 'barycentric', 'lsrk' or 'topocentric' frame for Corrected_Frequency.
                           A hit table that already has ``f_corrected`` in that frame
                           (``hits.attrs['rest_frame']``, set by find_et) is used as is.
         obs_length (float): observation length (s) for the header. Defaults to

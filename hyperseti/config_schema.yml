@@ -415,9 +415,9 @@ sections:
     fields:
       rest_frame:
         type: str
-        allowed: [barycentric, topocentric]
+        allowed: [barycentric, lsrk, topocentric]
         default: barycentric
-        description: "Frame of the hit table's f_corrected column and of Corrected_Frequency in .dat output: 'barycentric' or 'topocentric' (uncorrected). One correction, at the observation midpoint; drift rates are not corrected."
+        description: "Frame of the hit table's f_corrected column and of Corrected_Frequency in .dat output: 'barycentric' (solar system barycentre), 'lsrk' (kinematic local standard of rest) or 'topocentric' (uncorrected). One correction, at the observation midpoint; drift rates are not corrected."
       stamps:
         description: Per-hit cutouts (.stamps.h5).
         fields:

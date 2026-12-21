@@ -85,7 +85,7 @@ def build_parser() -> ArgumentParser:
     g.add_argument("--screening-drop", action="store_true",
                    help="Drop screened hits instead of flagging them.")
     g.add_argument("--rest-frame", "--restframe", dest="rest_frame", default=None,
-                   choices=["barycentric", "topocentric"],
+                   choices=["barycentric", "lsrk", "topocentric"],
                    help="Frame of the f_corrected column and of .dat Corrected_Frequency "
                         "(output.rest_frame; default barycentric).")
 

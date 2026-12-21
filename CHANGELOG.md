@@ -33,6 +33,11 @@ apart from the new `f_corrected` column (checked on Voyager and setigen data for
   barycentric|topocentric` (alias `--restframe`; `--no-barycentric` still works), and `write_dat`,
   `convert`, `HitBrowser.to_dat` take `rest_frame=`. New `barycentric.REST_FRAMES`,
   `rest_frame_velocity`, `rest_frame_frequency` and `add_rest_frame`. A geocentric frame is not planned.
+- **LSRK rest frame** (`output.rest_frame: lsrk`, `--rest-frame lsrk`): frequencies in the kinematic local
+  standard of rest, as astropy's `LSRK` frame defines it (the barycentre moves at 20 km/s towards RA 18h,
+  Dec +30 deg, B1900). The barycentric and LSRK Doppler factors are multiplied rather than the velocities
+  added: for Voyager (barycentric v_corr -14.689 km/s, LSRK offset +18.644 km/s) adding them would shift
+  frequencies by 25 Hz, about 9 channels. New `barycentric.lsrk_offset_velocity`.
 
 ### Configuration (schema v2)
 The config layout now follows the pipeline: sections and the steps inside them are listed in the order
