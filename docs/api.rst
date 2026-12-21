@@ -59,6 +59,9 @@ Pipeline stages
 .. automodule:: hyperseti.kurtosis
    :members:
 
+.. automodule:: hyperseti.flagging
+   :members: FLAGGING_METHODS, pad_flags, sk
+
 .. automodule:: hyperseti.blanking
    :members:
 

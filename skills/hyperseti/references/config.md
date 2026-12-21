@@ -7,6 +7,11 @@ in Python with `hyperseti.resolve_config(...)`, which raises `ValueError` listin
 problem. Unknown keys are always errors. `hyperseti.config.config_warnings(cfg)` lists
 settings that would have no effect.
 
+Sections are listed in pipeline order, and so are the steps inside them. Every optional step
+has an `enabled` key. A step with alternative algorithms (`preprocess.flagging`,
+`preprocess.normalize.bandpass`) has a `method` key and one options block per method, named
+after it; only the selected block is used.
+
 Values worked out from the data or file header are written `auto`; `null` is accepted for
 them as an alias. Elsewhere `null` means "none".
 
@@ -20,58 +25,27 @@ hyperseti.resolve_config('gbt', set_values={'dedoppler.plan': 'stepped'})  # any
 ```
 
 A dict or YAML file only needs the keys that differ from the defaults. Shorthands are
-accepted: `sk_flag: true`, `bandpass: moving_average`, `blank_edges: 32`,
-`blank_extrema: 30`, `screening: gbt_seticore2`, `iterative_blanking: false`.
+accepted: `flagging: false`, `normalize: false`, `bandpass: moving_average` (under
+`normalize`), `preflag: {edges: 32}`, `blank_extrema: 30`, `boxcar_search: true`,
+`iterative_blanking: false`, `stamps: true`, `screening: gbt_seticore2`, and
+`flagging.sk.n_sigma` (sets both SK thresholds).
+
+Older keys (hyperseti 1.x, and 2.0 development builds: `sk_flag`, `preprocess.bandpass`,
+`noise_model`, `blank_edges`, `pipeline.n_boxcar`, `merge_boxcar_trials`,
+`pipeline.iterative_blanking`, `output.barycentric`, `*.telescope`, `*.nfpc`, ...) still
+work with a `DeprecationWarning` that names the new key.
 
 ## Flat overrides
 
 These names work as keyword arguments to `find_et`, `default_config` and `resolve_config`:
 `max_dd, min_dd, plan, kernel, apply_smearing_corr, threshold, min_fdistance, gulp_size,
-n_overlap, n_boxcar, merge_boxcar_trials, noise_model`, plus the shorthands
-`bandpass, poly_fit, noise, dc_spike, sk_flag, block_sk, blank_edges, n_blank, screening`.
+n_overlap, n_boxcar, merge_boxcar_trials, noise_model, rest_frame, telescope, nfpc`, plus the
+shorthands `bandpass, poly_fit, noise, dc_spike, sk_flag, flagging, normalize, block_sk,
+blank_edges, blank_extrema, boxcar_search, n_blank, iterative_blanking, stamps, screening`.
 `None` resets `min_dd` and `min_fdistance` to `auto` and clears `bandpass` and `screening`;
 for other names it keeps the configured value. To set any other option, pass
 `set_values={'section.key': value}` (applied after the flat overrides), or
 `--set section.key=value` to `findET` and `hyperseti_check_config`.
-
-## preprocess
-
-| Key | Default | Meaning |
-|---|---|---|
-| `dc_spike.enabled` | `auto` | Replace the DC bin of each coarse channel; `auto` does so when `nfpc` is known |
-| `dc_spike.nfpc`, `dc_bin` | `auto`, `auto` | Fine channels per coarse channel (from the header); DC bin (nfpc // 2) |
-| `dc_spike.n_chan`, `n_avg` | 1, 4 | Channels replaced; neighbours averaged on each side |
-| `sk_flag.enabled` | true | Spectral-kurtosis flagging before normalisation (needs n_time >= 2) |
-| `sk_flag.n_sigma_upper`, `n_sigma_lower` | 10, 10 | Thresholds in sigma of log2(SK); `n_sigma` sets both |
-| `normalize` | true | Convert to S/N units using the bandpass and noise model |
-| `bandpass.method` | `moving_median` | `moving_median`, `moving_average`, `poly`, or null (a constant level, or a polynomial if `poly_order` > 0) |
-| `bandpass.n_points` | 10000 | Samples per moving window; window = ceil(n_points / n_time) channels |
-| `bandpass.window_size` | `auto` | Window in channels; `auto` derives it from `n_points` |
-| `bandpass.poly_order` | 0 | Degree for `poly` (also used when `method` is null) |
-| `bandpass.n_iter`, `clip_sigma` | 3, 5.0 | Sigma clipping, `moving_average` only |
-| `noise_model` | `mad` | `mad` (median, 1.4826 x MAD) or `std` |
-| `blank_edges.n_chan` | 32 | Channels blanked at each coarse-channel edge (0 disables) |
-| `blank_edges.mode` | `coarse` | `coarse` or `gulp` (every gulp edge) |
-| `blank_edges.nfpc` | `auto` | Fine channels per coarse channel for `mode: coarse` |
-| `blank_extrema.enabled`, `threshold` | false, null | Zero samples above this S/N before the search |
-| `block_sk.enabled` | false | Add `blk_sk` and `in_bb_segment` columns (broadband RFI) |
-
-## dedoppler
-
-| Key | Default | Meaning |
-|---|---|---|
-| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`ddsk` column); `dedoppler` is sum only |
-| `max_dd` | 10.0 | Largest drift rate searched, Hz/s |
-| `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
-| `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
-| `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |
-
-## hitsearch
-
-| Key | Default | Meaning |
-|---|---|---|
-| `threshold` | 20.0 | Minimum S/N |
-| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means the channels spanned at `max_dd` |
 
 ## pipeline
 
@@ -79,8 +53,56 @@ for other names it keeps the configured value. To set any other option, pass
 |---|---|---|
 | `gulp_size` | `auto` | Channels per gulp; `auto` is min(nfpc // 4, 2**18) when nfpc is known |
 | `n_overlap` | `auto` | Channel overlap between gulps inside a coarse channel |
-| `n_boxcar` | 1 | Boxcar trials of width 1, 2, 4, ... 2**(n_boxcar-1) channels |
-| `merge_boxcar_trials` | true | Merge hits found by several boxcars |
+
+## observation
+
+| Key | Default | Meaning |
+|---|---|---|
+| `telescope` | `auto` | Telescope name or sigproc ID, for screening rules and the `.dat` barycentric correction |
+| `nfpc` | `auto` | Fine channels per coarse channel, for gulp planning, DC spike removal and edge preflags |
+
+## preprocess (in this order)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `preflag.enabled` | true | Flag channels known to be bad: left out of the statistics, then zeroed |
+| `preflag.edges.n_chan`, `mode` | 32, `coarse` | Channels at each coarse-channel edge (`gulp`: every gulp edge); 0 for none |
+| `dc_spike.enabled` | `auto` | Replace the DC bin of each coarse channel; `auto` does so when `nfpc` is known |
+| `dc_spike.n_chan`, `n_avg`, `dc_bin` | 1, 4, `auto` | Channels replaced; neighbours averaged on each side; DC bin (nfpc // 2) |
+| `flagging.enabled` | true | Flag channels out of the normalization statistics (needs `normalize`) |
+| `flagging.method` | `sk` | Flagging method, or a list (flags combined); `sk` is the only one so far |
+| `flagging.padding` | 1 | Channels added to each side of every flag |
+| `flagging.action` | `mask` | Flags only change the statistics, not the data |
+| `flagging.sk.n_sigma_upper`, `n_sigma_lower` | 10, 10 | Thresholds in sigma of log2(SK) |
+| `flagging.sk.flag_upper`, `flag_lower` | true, true | Flag high SK (impulsive) / low SK (steady tones) |
+| `normalize.enabled` | true | Convert to S/N units |
+| `normalize.method` | `mad` | Noise estimator: `mad` (median, 1.4826 x MAD) or `std` |
+| `normalize.bandpass.enabled` | true | Flatten the bandpass (false: a constant level per gulp) |
+| `normalize.bandpass.method` | `moving_median` | `moving_median`, `moving_average` or `poly` |
+| `...bandpass.moving_median.n_points`, `window_size` | 10000, `auto` | Samples per window; window = ceil(n_points / n_time) channels |
+| `...bandpass.moving_average.n_points`, `window_size`, `n_iter`, `clip_sigma` | 10000, `auto`, 3, 5.0 | As above, plus sigma clipping |
+| `...bandpass.poly.order` | 0 | Polynomial degree |
+| `blank_extrema.enabled`, `threshold`, `do_neg` | false, null, false | Zero samples above this S/N before the search |
+| `block_sk.enabled` | false | Add `blk_sk` and `in_bb_segment` columns (broadband RFI, used by screening) |
+
+## dedoppler
+
+| Key | Default | Meaning |
+|---|---|---|
+| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only |
+| `max_dd` | 10.0 | Largest drift rate searched, Hz/s |
+| `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
+| `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |
+| `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
+
+## hitsearch
+
+| Key | Default | Meaning |
+|---|---|---|
+| `threshold` | 20.0 | Minimum S/N |
+| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means the channels spanned at `max_dd` |
+| `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
+| `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
 
 ## screening
@@ -89,22 +111,23 @@ for other names it keeps the configured value. To set any other option, pass
 |---|---|---|
 | `enabled` | false | Apply rules to the hits |
 | `rules` | null | `gbt_seticore2`, `multibeam`, a YAML path, a dict or a list of these |
-| `telescope` | `auto` | Override the header `telescope_id` |
 | `drop` | false | Drop failing hits instead of marking them (`screen_pass`, `screen_flags`) |
+| `reject_nan` | true | Treat NaN features as failing when a limit is set |
 
 ## output
 
 | Key | Default | Meaning |
 |---|---|---|
-| `barycentric` | true | Barycentric `Corrected_Frequency` in .dat output |
-| `telescope` | `auto` | Telescope override for the barycentric correction |
-| `stamps.padding`, `stamps.normalized` | 40, false | Stamp cutout settings |
+| `rest_frame` | `barycentric` | Frame of `Corrected_Frequency` in `.dat` output: `barycentric` or `topocentric` |
+| `stamps.enabled` | false | Also write `<output stem>.stamps.h5` next to the main output |
+| `stamps.padding`, `normalized` | 40, false | Stamp cutout settings |
+| `hit_database.overwrite_obs` | true | Replace an observation already in a hit database (false raises) |
 
 ## Presets
 
 | Preset | Changes from the defaults above |
 |---|---|
 | `standard` | none |
-| `cadence` | `block_sk.enabled: true`, `plan: optimal` |
+| `cadence` | `preprocess.block_sk.enabled: true`, `dedoppler.plan: optimal` |
 | `gbt` | as `cadence`, plus `screening: {enabled: true, rules: gbt_seticore2, drop: false}` |
-| `wideband` | `n_boxcar: 10` |
+| `wideband` | `hitsearch.boxcar_search: {enabled: true, n_trials: 10}` |

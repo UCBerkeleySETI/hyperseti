@@ -174,7 +174,7 @@ def _check_existing_obs(filename_out: str | os.PathLike, filenames: list[str | o
 def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
                   filename_out: str | None = None, gpu_id: int | str | list[int] = 0,
                   out_dir: str | None = None, per_file_type: str | None = None,
-                  overwrite_obs: bool = True, on_error: str = 'raise', **find_et_kwargs) -> pd.DataFrame:
+                  overwrite_obs: bool | None = None, on_error: str = 'raise', **find_et_kwargs) -> pd.DataFrame:
     """Search many files and gather their hits.
 
     Args:
@@ -188,7 +188,8 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
             per GPU when several.
         out_dir (str): directory to also write one file per input to (None: none).
         per_file_type (str): type of the per-input files: 'csv', 'dat' or 'hits' (None: none).
-        overwrite_obs (bool): replace an observation already in filename_out.
+        overwrite_obs (bool): replace an observation already in filename_out. None means
+            ``output.hit_database.overwrite_obs`` of the config (default True).
         on_error (str): 'raise' (default) or 'skip' failed files (logged, listed in the summary).
         **find_et_kwargs: passed to find_et (gulp_size, n_overlap, prefetch, ...).
 
@@ -204,8 +205,10 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
     from .io.hit_db import HitDatabase
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
-    _check_existing_obs(filename_out, filenames, overwrite_obs)
     config = resolve_config(pipeline_config)
+    if overwrite_obs is None:
+        overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
+    _check_existing_obs(filename_out, filenames, overwrite_obs)
     rows = []
     for res in iter_find_et(filenames, config, gpu_id=gpu_id, out_dir=out_dir,
                             per_file_type=per_file_type, on_error=on_error, **find_et_kwargs):
@@ -235,7 +238,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
                 pattern: str | list = 'ABACAD', method: str = 'seticore',
                 method_kwargs: dict | None = None, off_threshold: float | None = None,
                 gpu_id: int | str | list[int] = 0, filename_out: str | None = None,
-                events_out: str | None = None, overwrite_obs: bool = True,
+                events_out: str | None = None, overwrite_obs: bool | None = None,
                 **find_et_kwargs) -> tuple[pd.DataFrame, list[Scan]]:
     """Search every scan of a cadence (in parallel across GPUs), then find events.
 
@@ -251,7 +254,8 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
         filename_out (str): optional hit database for all scans' hits (one observation per
             scan, named by file basename).
         events_out (str): optional CSV file for the events table.
-        overwrite_obs (bool): replace an observation already in ``filename_out``.
+        overwrite_obs (bool): replace an observation already in ``filename_out``. None
+            means ``output.hit_database.overwrite_obs`` of the config (default True).
         **find_et_kwargs: passed to find_et.
 
     Returns:
@@ -264,8 +268,10 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
 
     filenames = [os.fspath(f) for f in filenames]
     on_flags = parse_cadence(pattern, len(filenames))
-    _check_existing_obs(filename_out, filenames, overwrite_obs)
     config = resolve_config(pipeline_config, preset='cadence')
+    if overwrite_obs is None:
+        overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
+    _check_existing_obs(filename_out, filenames, overwrite_obs)
     off_config = deepcopy(config)
     if off_threshold is not None:
         off_config['hitsearch']['threshold'] = off_threshold

@@ -431,10 +431,13 @@ class HitBrowser(object):
         if apply_preprocessing:
             from .normalize import normalize, normalize_cutout
 
-            pp_conf = (self.config or {}).get('preprocess', {})
-            bp_raw = pp_conf.get('bandpass', None)
-            bp_conf = bp_raw if isinstance(bp_raw, dict) else {'method': bp_raw}
-            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else bp_conf.get('method', None)
+            from .config import migrate_config
+            # Stored configs may predate the current layout; migrate quietly
+            norm_conf = migrate_config(self.config or {}, warn=False).get('preprocess', {}).get('normalize', {})
+            bp_conf = norm_conf.get('bandpass', {})
+            bp_method = bp_conf.get('method') if bp_conf.get('enabled', True) else None
+            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else bp_method
+            bp_block = bp_conf.get(bp_mode, {}) if isinstance(bp_mode, str) else {}
             norm_arr, pp_dict, norm_method = normalize_cutout(
                 to_numpy(data_sel.data), hit, chan0, chanX, gulp_chan0,
                 full_data_array=self.data_array, fallback_stamp_stats=False,
@@ -449,11 +452,11 @@ class HitBrowser(object):
                 data_sel = normalize(
                     data_sel,
                     bandpass=bp_mode,
-                    bandpass_n_points=bp_conf.get('n_points', pp_conf.get('bandpass_n_points', 10000)),
-                    bandpass_window=none_if_auto(bp_conf.get('window_size', pp_conf.get('bandpass_window'))),
-                    noise=pp_conf.get('noise_model', pp_conf.get('noise', 'mad')),
-                    bandpass_n_iter=int(bp_conf.get('n_iter', 3)),
-                    bandpass_clip_sigma=float(bp_conf.get('clip_sigma', 5.0)),
+                    bandpass_n_points=bp_block.get('n_points', 10000),
+                    bandpass_window=none_if_auto(bp_block.get('window_size')),
+                    noise=norm_conf.get('method', 'mad'),
+                    bandpass_n_iter=int(bp_block.get('n_iter', 3)),
+                    bandpass_clip_sigma=float(bp_block.get('clip_sigma', 5.0)),
                 )
                 data_sel.units = 'S/N'
             else:

@@ -59,7 +59,7 @@ close to the ideal matched-filter value of about 1053.
 
 ## Boxcar trials and the smearing correction
 
-[Boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`config['pipeline']['n_boxcar'] > 1`) look for
+[Boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`hitsearch.boxcar_search`) look for
 signals wider than one channel. A boxcar along frequency commutes with the dedoppler shift-and-sum, so the
 pipeline runs the dedoppler once per gulp and applies each boxcar to the dedoppler output, rather than
 rerunning the dedoppler for every width. The width boxcar (B channels) and the smearing boxcar (S channels

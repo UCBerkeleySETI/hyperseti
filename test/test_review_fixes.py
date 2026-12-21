@@ -139,6 +139,6 @@ def test_find_et_overrides(tmp_path):
     assert hb.config['dedoppler']['min_dd'] == -10.0
     # Any option can be set by dotted key
     hb = find_et(str(h5_path), 'standard', verbose=False,
-                 set_values={'preprocess.sk_flag.n_sigma_upper': 8.0, 'dedoppler.plan': 'optimal'})
-    assert hb.config['preprocess']['sk_flag']['n_sigma_upper'] == 8.0
+                 set_values={'preprocess.flagging.sk.n_sigma_upper': 8.0, 'dedoppler.plan': 'optimal'})
+    assert hb.config['preprocess']['flagging']['sk']['n_sigma_upper'] == 8.0
     assert hb.config['dedoppler']['plan'] == 'optimal'

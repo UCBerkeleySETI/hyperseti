@@ -5,8 +5,48 @@ All notable changes to `hyperseti` are documented in this file.
 ## [2.0.0] (unreleased)
 
 ### Configuration (schema v2)
-Phase 1 of the config restructuring: new machinery, no change to search results. The layout of the
-sections is unchanged in this phase.
+The config layout now follows the pipeline: sections and the steps inside them are listed in the order
+they run, every optional step has `enabled`, and a step with alternative algorithms has a `method` key and
+one options block per method. Search results do not change: a golden test
+(`test/test_config_v2_pipeline.py`) checks that old and new configs give identical hit tables on Voyager
+and setigen data, and every config and preset was checked the same way against the code before the change.
+Every older key still works, with one `DeprecationWarning` that names the new key; configs stored in hit
+databases are converted when read.
+
+- **New layout** (phase 2):
+  - `pipeline` first, then `observation`, `preprocess`, `dedoppler`, `hitsearch`, `screening`, `output`.
+  - **`observation`** (new): `telescope` and `nfpc`, replacing `output.telescope`, `screening.telescope`,
+    `preprocess.dc_spike.nfpc` and `preprocess.blank_edges.nfpc`. Old copies that disagree raise an error.
+    A value set here now also sets the gulp layout (it was only used by DC spike removal and edge blanking).
+  - **`preprocess`**, in run order: `preflag` (with `edges`, was `blank_edges`), `dc_spike`, `flagging`
+    (was `sk_flag`), `normalize`, `blank_extrema`, `block_sk`.
+  - **`preprocess.flagging`**: `enabled`, `method` (`sk`, or a list whose flags are combined), `padding`
+    (was `pad_mask: true`, now any number of channels), `action` (`mask`), and the SK thresholds in an
+    `sk` block. `n_sigma` is an input shorthand for both thresholds. New `hyperseti.flagging` package
+    with the method registry (`FLAGGING_METHODS`) and `pad_flags()`.
+  - **`preprocess.normalize`**: `enabled` (was the `normalize` bool, still accepted as a shorthand),
+    `method` (was `noise_model`), and `bandpass` (was `preprocess.bandpass`) with `enabled`, `method` and
+    one block per method: `moving_median: {n_points, window_size}`, `moving_average: {n_points,
+    window_size, n_iter, clip_sigma}`, `poly: {order}`. `bandpass.method: null` becomes `enabled: false`,
+    or `method: poly` when `poly_order` was above 0 (it fitted a polynomial then).
+  - **`hitsearch`**: `merge_duplicates` (was `pipeline.merge_boxcar_trials`), `boxcar_search: {enabled,
+    n_trials}` (was `pipeline.n_boxcar`; off by default, and mostly superseded by
+    `dedoppler.apply_smearing_corr`), and `iterative_blanking` (was under `pipeline`).
+  - **`output`**: `rest_frame: barycentric | topocentric` (was `barycentric: true | false`; geocentric
+    follows), `stamps.enabled` (new: also write `<output stem>.stamps.h5` with any output type), and
+    `hit_database.overwrite_obs` (new; `find_et`, `find_et_batch`, `run_cadence` and `findET
+    --no-overwrite-obs` use it when not given explicitly).
+  - Presets: `wideband` is `hitsearch.boxcar_search: {enabled: true, n_trials: 10}`.
+- **`GulpPipeline.preprocess()`** calls one method per step (`_preflag`, `_dc_spike`, `_flag`,
+  `_normalize`, `_blank_extrema`, `_block_sk`), each reading only its own config node.
+- **Flat overrides** keep their names (`n_boxcar`, `noise_model`, `sk_flag`, `blank_edges`, `bandpass`,
+  `poly_fit`, ...) and set the new keys; new ones are `rest_frame`, `telescope`, `nfpc`, `flagging`,
+  `normalize`, `boxcar_search`, `iterative_blanking`, `stamps` and `merge_duplicates`.
+- **Warnings**: a disabled step with changed options is reported (for example `boxcar_search.n_trials` with
+  `enabled: false`), and a 1.x key moved twice warns once.
+- `examples/parkes_uwl.yaml` and the bundled Voyager test config use the new layout.
+
+The rest of this section is phase 1: new machinery, with the old layout.
 - **`auto` for derived values**: options worked out from the data or the file header are now `'auto'` instead of
   `null`: `dc_spike.nfpc`, `dc_spike.dc_bin`, `bandpass.window_size`, `blank_edges.nfpc`, `dedoppler.min_dd`,
   `hitsearch.min_fdistance`, `screening.telescope` and `output.telescope` (joining `gulp_size`, `n_overlap` and

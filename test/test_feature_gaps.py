@@ -30,18 +30,18 @@ def test_merge_config_defaults_and_overrides():
     cfg = merge_config({'dedoppler': {'max_dd': 2.0}, 'preprocess': {'sk_flag': False}})
     assert cfg['dedoppler']['max_dd'] == 2.0
     assert cfg['dedoppler']['plan'] == DEFAULT_CONFIG['dedoppler']['plan']
-    assert cfg['preprocess']['sk_flag']['enabled'] is False
-    assert cfg['preprocess']['normalize'] is True
-    assert cfg['preprocess']['bandpass']['method'] == 'moving_median'
-    assert cfg['preprocess']['noise_model'] == 'mad'
+    assert cfg['preprocess']['flagging']['enabled'] is False
+    assert cfg['preprocess']['normalize']['enabled'] is True
+    assert cfg['preprocess']['normalize']['bandpass']['method'] == 'moving_median'
+    assert cfg['preprocess']['normalize']['method'] == 'mad'
     assert cfg['pipeline']['n_overlap'] == 'auto'
     assert cfg['pipeline']['gulp_size'] == 'auto'
-    assert cfg['pipeline']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+    assert cfg['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
     # Old-style configs that pick a polynomial bandpass keep it (with DeprecationWarning)
     with pytest.warns(DeprecationWarning):
         poly_cfg = merge_config({'preprocess': {'poly_fit': 5}})
-    assert poly_cfg['preprocess']['bandpass']['method'] == 'poly'
-    assert poly_cfg['preprocess']['bandpass']['poly_order'] == 5
+    assert poly_cfg['preprocess']['normalize']['bandpass']['method'] == 'poly'
+    assert poly_cfg['preprocess']['normalize']['bandpass']['poly']['order'] == 5
     # Input is not modified
     user = {'hitsearch': {'threshold': 7}}
     merge_config(user)
@@ -68,14 +68,16 @@ def test_config_schema_completeness_and_validation():
             'sk_flag': {'n_sigma': 7},
             'pipeline': {'blank_hits': {'n_blank': 3, 'padding': 12}},
         })
-    assert migrated['preprocess']['bandpass']['method'] == 'moving_average'
-    assert migrated['preprocess']['bandpass']['n_points'] == 4096
-    assert migrated['preprocess']['bandpass']['window_size'] == 256
-    assert migrated['preprocess']['noise_model'] == 'std'
+    bp = migrated['preprocess']['normalize']['bandpass']
+    assert bp['method'] == 'moving_average'
+    assert bp['moving_average']['n_points'] == 4096
+    assert bp['moving_average']['window_size'] == 256
+    assert migrated['preprocess']['normalize']['method'] == 'std'
     assert migrated['preprocess']['block_sk']['enabled'] is True
-    assert migrated['preprocess']['blank_edges']['mode'] == 'gulp'
-    assert migrated['preprocess']['sk_flag']['n_sigma'] == 7
-    assert migrated['pipeline']['iterative_blanking'] == {'enabled': True, 'max_iter': 3, 'padding': 12}
+    assert migrated['preprocess']['preflag']['edges']['mode'] == 'gulp'
+    assert migrated['preprocess']['flagging']['sk']['n_sigma_upper'] == 7
+    assert migrated['preprocess']['flagging']['sk']['n_sigma_lower'] == 7
+    assert migrated['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 3, 'padding': 12}
 
     # Invalid configs are rejected
     with pytest.raises(ValueError, match='Unknown config section'):
@@ -83,9 +85,9 @@ def test_config_schema_completeness_and_validation():
     with pytest.raises(ValueError, match='Unknown config key'):
         merge_config({'dedoppler': {'unknown_opt': 1}})
     with pytest.raises(ValueError, match='must be one of'):
-        merge_config({'preprocess': {'noise_model': 'rms'}})
+        merge_config({'preprocess': {'normalize': {'method': 'rms'}}})
     with pytest.raises(ValueError, match='must be >='):
-        merge_config({'pipeline': {'iterative_blanking': {'padding': -1}}})
+        merge_config({'hitsearch': {'iterative_blanking': {'padding': -1}}})
     with pytest.raises(ValueError, match='threshold'):
         merge_config({'preprocess': {'blank_extrema': {'enabled': True}}})
     with pytest.raises(ValueError, match='min_dd'):
@@ -105,25 +107,25 @@ def test_resolve_runtime_config_fills_effective_defaults():
 
     # Original dict is not mutated
     assert cfg['dedoppler']['min_dd'] == 'auto'
-    assert cfg['preprocess']['bandpass']['window_size'] == 'auto'
+    assert cfg['preprocess']['normalize']['bandpass']['moving_median']['window_size'] == 'auto'
     assert cfg['preprocess']['dc_spike']['enabled'] == 'auto'
 
     # Effective runtime defaults are filled in
-    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 1, 'n_avg': 4, 'nfpc': 2**18, 'dc_bin': 'auto'}
-    assert full['preprocess']['blank_edges'] == {'n_chan': 32, 'mode': 'coarse', 'nfpc': 2**18}
-    assert full['preprocess']['bandpass']['method'] == 'moving_median'
-    assert full['preprocess']['bandpass']['window_size'] == 625
-    assert full['preprocess']['noise_model'] == 'mad'
+    assert full['observation']['nfpc'] == 2**18
+    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 1, 'n_avg': 4, 'dc_bin': 'auto'}
+    assert full['preprocess']['preflag']['edges'] == {'n_chan': 32, 'mode': 'coarse'}
+    bp = full['preprocess']['normalize']['bandpass']
+    assert bp['method'] == 'moving_median'
+    assert bp['moving_median']['window_size'] == 625
+    assert bp['moving_average']['window_size'] == 'auto'          # inactive block left as is
+    assert full['preprocess']['normalize']['method'] == 'mad'
     assert full['preprocess']['block_sk'] == {'enabled': True, 'n_chan_subband': 8192, 'n_dilate': 3, 'z_det': 5.0}
-    assert full['preprocess']['sk_flag'] == {
-        'enabled': True, 'n_sigma': None, 'n_sigma_upper': 10.0, 'n_sigma_lower': 10.0,
-        'flag_upper': True, 'flag_lower': True, 'pad_mask': True,
-    }
+    assert full['preprocess']['flagging'] == DEFAULT_CONFIG['preprocess']['flagging']
     assert full['dedoppler']['min_dd'] == -2.0
     assert isinstance(full['hitsearch']['min_fdistance'], int) and full['hitsearch']['min_fdistance'] > 0
     assert full['pipeline']['gulp_size'] == 2**16
     assert full['pipeline']['n_overlap'] == 512
-    assert full['pipeline']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+    assert full['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
 
     # Validates and round-trips cleanly through YAML and merge_config
     validate_config(full)
@@ -132,12 +134,13 @@ def test_resolve_runtime_config_fills_effective_defaults():
     assert reloaded == full
     assert merge_config(reloaded) == full
 
-    # dc_spike 'auto' resolves to False when nfpc is unknown, and n_sigma expands into bounds
-    cfg_ns = merge_config({'preprocess': {'sk_flag': {'n_sigma': 6}}})
-    full_ns = resolve_runtime_config(cfg_ns, da, gulp_size=2**16, n_overlap=0, nfpc=None)
+    # dc_spike 'auto' resolves to False when nfpc is unknown; SK flagging is off for one time step
+    full_ns = resolve_runtime_config(cfg, da, gulp_size=2**16, n_overlap=0, nfpc=None)
     assert full_ns['preprocess']['dc_spike']['enabled'] is False
-    assert full_ns['preprocess']['sk_flag']['n_sigma_upper'] == 6.0
-    assert full_ns['preprocess']['sk_flag']['n_sigma_lower'] == 6.0
+    assert full_ns['observation']['nfpc'] == 'auto'
+    da1 = _array(np.zeros((1, 1, 2**12), dtype='float32'))
+    full_1 = resolve_runtime_config(cfg, da1, gulp_size=2**12, n_overlap=0, nfpc=None)
+    assert full_1['preprocess']['flagging']['enabled'] is False
 
 
 # ---------------------------------------------------------------- gulp planning
@@ -329,16 +332,17 @@ def test_find_et_batch_and_cli(tmp_path):
         assert sorted(h.list_obs()) == ['a.h5', 'b.h5']
         saved = h.get_obs_config('a.h5')
         assert saved is not None
-        assert saved['preprocess']['bandpass']['method'] == 'moving_median'
-        assert saved['preprocess']['noise_model'] == 'mad'
-        assert isinstance(saved['preprocess']['bandpass']['window_size'], int)
+        bp = saved['preprocess']['normalize']['bandpass']
+        assert bp['method'] == 'moving_median'
+        assert saved['preprocess']['normalize']['method'] == 'mad'
+        assert isinstance(bp['moving_median']['window_size'], int)
         assert isinstance(saved['preprocess']['dc_spike'], dict)
-        assert saved['preprocess']['sk_flag']['n_sigma_upper'] == 10.0
+        assert saved['preprocess']['flagging']['sk']['n_sigma_upper'] == 10.0
         assert saved['dedoppler']['min_dd'] == -1.0
         assert isinstance(saved['hitsearch']['min_fdistance'], int)
         assert isinstance(saved['pipeline']['gulp_size'], int)
         assert isinstance(saved['pipeline']['n_overlap'], int)
-        assert saved['pipeline']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+        assert saved['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
 
     # Single file, explicit output type + --log-config writes full YAML sidecar
     import yaml
@@ -349,7 +353,8 @@ def test_find_et_batch_and_cli(tmp_path):
     assert yaml_path.exists()
     cli_cfg = yaml.safe_load(yaml_path.read_text())
     assert cli_cfg['pipeline']['gulp_size'] == saved['pipeline']['gulp_size']
-    assert cli_cfg['preprocess']['bandpass']['window_size'] == saved['preprocess']['bandpass']['window_size']
+    assert (cli_cfg['preprocess']['normalize']['bandpass']['moving_median']['window_size']
+            == saved['preprocess']['normalize']['bandpass']['moving_median']['window_size'])
     assert cli_cfg['dedoppler']['min_dd'] == -1.0
 
 

@@ -1,20 +1,28 @@
+pipeline:
+  gulp_size: auto
+preprocess:
+  normalize:
+    enabled: true
+    # Flatten the bandpass before normalising. Without it the PFB roll-off in the outer
+    # gulps of the coarse channel is picked up by wide boxcars as hundreds of false hits.
+    bandpass:
+      method: moving_average
+  flagging:
+    enabled: true
+    method: sk
+  preflag:
+    edges:
+      n_chan: 32
 dedoppler:
   apply_smearing_corr: false
   kernel: ddsk
   max_dd: 5.0
-  min_dd: null
+  min_dd: auto
   plan: stepped
 hitsearch:
-  min_fdistance: null
+  min_fdistance: auto
   threshold: 20
-pipeline:
-  merge_boxcar_trials: true
-  n_boxcar: 10
-preprocess:
-  # Flatten the bandpass before normalising. Without it the PFB roll-off in the outer
-  # gulps of the coarse channel is picked up by wide boxcars as hundreds of false hits.
-  bandpass: moving_average
-  blank_edges:
-    n_chan: 32
-  normalize: true
-  sk_flag: true
+  merge_duplicates: true
+  boxcar_search:
+    enabled: true
+    n_trials: 10

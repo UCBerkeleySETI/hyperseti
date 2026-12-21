@@ -39,9 +39,10 @@ with hyperseti.find_et('obs.h5', 'standard', max_dd=4.0, threshold=20.0,
   `hb.close()`.
 - Flat keyword overrides go straight to the config: `max_dd`, `min_dd`, `threshold`,
   `plan`, `kernel`, `n_boxcar`, `gulp_size`, `n_overlap`, `bandpass`, `screening`,
-  `sk_flag`, `block_sk`, `blank_edges`, `noise`, `apply_smearing_corr`. An unknown
-  name raises `ValueError`. Any other option can be set by dotted key with
-  `set_values={'preprocess.sk_flag.n_sigma_upper': 8}` (`--set KEY=VALUE` on the command line).
+  `sk_flag`, `block_sk`, `blank_edges`, `noise`, `apply_smearing_corr`, `rest_frame`,
+  `stamps`. An unknown name raises `ValueError`. Any other option can be set by dotted key
+  with `set_values={'preprocess.flagging.sk.n_sigma_upper': 8}` (`--set KEY=VALUE` on the
+  command line).
 - The output type follows the extension of `filename_out`: `.csv`, `.dat` (turboSETI),
   `.hits` (seticore, needs pycapnp), `.stamps.h5`, and anything else (for example `.hitdb`)
   is a hit database that can hold several observations. It is a **directory** of Parquet
@@ -68,7 +69,7 @@ hyperseti_check_config --preset cadence --template > my.yaml     # commented sta
 | `standard` | single files, general use | none (moving-median bandpass, SK flagging, `ddsk` kernel, `max_dd` 10 Hz/s, threshold 20) |
 | `cadence` | ON/OFF cadences | block SK on, `optimal` dedoppler plan |
 | `gbt` | Green Bank cadences | `cadence` plus `gbt_seticore2` screening rules (flags, does not drop) |
-| `wideband` | broadened signals | `n_boxcar` 10 (boxcars up to 512 channels) |
+| `wideband` | broadened signals | boxcar search on, 10 trials (boxcars up to 512 channels) |
 
 For every option, its default and what it does, read `references/config.md`.
 
@@ -78,7 +79,9 @@ For every option, its default and what it does, read `references/config.md`.
   transmitters reach a few Hz/s at L-band; 4-10 Hz/s is usual. GPU memory and run time
   grow with it.
 - `threshold`: S/N cut. 20 is the default; 10 finds more signals and more RFI.
-- `n_boxcar` > 1 searches wider signals (boxcars of 1, 2, 4, ... channels).
+- `n_boxcar` > 1 (`hitsearch.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
+  channels). The smearing correction (on by default) already recovers the S/N of fast
+  drifters, so only use boxcars for signals that are intrinsically wide.
 - Out of GPU memory: lower `gulp_size` (a power of 2, for example `2**18`) or `max_dd`.
 - Never turn off the bandpass (`bandpass=None`) on real data unless the user asks: the
   coarse-channel edges then give hundreds of false hits.

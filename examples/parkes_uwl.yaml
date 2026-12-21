@@ -1,38 +1,46 @@
-preprocess:
-  dc_spike:
-    enabled: false                # Set true / 'auto' to remove coarse-channel DC spikes
-    n_chan: 1
-    n_avg: 4
-  blank_edges:
-    n_chan: 1024                  # Blank 1024 channels at each edge of every coarse channel
-    mode: coarse
-  normalize: true                 # Normalize data to S/N
-  sk_flag:
-    enabled: true                 # Enable spectral kurtosis channel flagging
-    n_sigma: 10                   # Symmetric threshold in sigma (sets upper & lower)
-  bandpass:
-    method: poly                  # 'moving_median', 'moving_average', 'poly', or null
-    poly_order: 3                 # Low-order polynomial fit for bandpass removal
-  noise_model: std                # 'mad' (default, robust to RFI) or 'std'
-  # block_sk:
-  #   enabled: true               # Optional: compute block SK and broadband RFI segment flags
-  blank_extrema:
-    enabled: true
-    threshold: 10000              # Any normalized value brighter than this is zeroed before dedoppler
-dedoppler:
-  apply_smearing_corr: true       # Apply moving mean to reclaim SNR lost to Doppler smearing
-  kernel: ddsk                    # Use dedoppler + DDSK kernel
-  max_dd: 10.0                    # Maximum drift rate (Hz/s)
-  min_dd: null                    # Null means symmetric [-|max_dd|, +max_dd]
-  plan: stepped                   # Use stepped plan to reduce drift-rate trials at high drift rates
-hitsearch:
-  min_fdistance: null             # Compute minimum channel spacing automatically
-  threshold: 20                   # 20-sigma minimum SNR
 pipeline:
   gulp_size: auto
   n_overlap: auto
-  merge_boxcar_trials: true       # Merge nearby detections across boxcar widths when n_boxcar > 1
-  n_boxcar: 1                     # 1 disables extra boxcar trials; N tries widths 2^0 .. 2^(N-1)
+# observation:
+#   telescope: Parkes             # Optional telescope override when input file lacks telescope_id
+preprocess:
+  preflag:
+    edges:
+      n_chan: 1024                # Flag 1024 channels at each edge of every coarse channel
+      mode: coarse
+  dc_spike:
+    enabled: false                # Set true / auto to remove coarse-channel DC spikes
+    n_chan: 1
+    n_avg: 4
+  flagging:
+    enabled: true                 # Flag channels out of the noise statistics
+    method: sk                    # Spectral kurtosis
+    sk:
+      n_sigma: 10                 # Shorthand: sets n_sigma_upper and n_sigma_lower
+  normalize:
+    enabled: true                 # Normalize data to S/N
+    method: std                   # 'mad' (default, robust to RFI) or 'std'
+    bandpass:
+      method: poly                # 'moving_median', 'moving_average' or 'poly'
+      poly:
+        order: 3                  # Low-order polynomial fit for bandpass removal
+  blank_extrema:
+    enabled: true
+    threshold: 10000              # Any normalized value brighter than this is zeroed before dedoppler
+  # block_sk:
+  #   enabled: true               # Optional: compute block SK and broadband RFI segment flags
+dedoppler:
+  kernel: ddsk                    # Use dedoppler + DDSK kernel
+  max_dd: 10.0                    # Maximum drift rate (Hz/s)
+  min_dd: auto                    # auto means symmetric [-|max_dd|, +max_dd]
+  plan: stepped                   # Use stepped plan to reduce drift-rate trials at high drift rates
+  apply_smearing_corr: true       # Apply moving mean to reclaim SNR lost to Doppler smearing
+hitsearch:
+  threshold: 20                   # 20-sigma minimum SNR
+  min_fdistance: auto             # Compute minimum channel spacing automatically
+  merge_duplicates: true          # Merge detections of one signal across boxcars and blanking passes
+  boxcar_search:
+    enabled: false                # Boxcar width trials; mostly superseded by apply_smearing_corr
   iterative_blanking:
     enabled: true
     max_iter: 8                   # Do up to 8 rounds of iterative blanking
@@ -40,6 +48,5 @@ pipeline:
 # screening:
 #   enabled: true
 #   rules: gbt_seticore2          # Optional post-search RFI screening rule set (or YAML path / dict)
-#   telescope: Parkes             # Optional telescope override when input file lacks telescope_id
 #   drop: false                   # Keep failing hits with screen_pass / screen_flags columns
 #   reject_nan: true

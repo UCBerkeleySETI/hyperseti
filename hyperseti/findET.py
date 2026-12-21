@@ -105,8 +105,9 @@ def build_parser() -> ArgumentParser:
                    help="With several inputs: also write one file per input here (see --per-file-type).")
     g.add_argument("--per-file-type", choices=('csv', 'dat', 'hits'), default='csv',
                    help="Type of the per-input files written to --out-dir. Default: csv.")
-    g.add_argument("--no-overwrite-obs", dest="overwrite_obs", action="store_false",
-                   help="Fail instead of replacing an observation already in the hit database.")
+    g.add_argument("--no-overwrite-obs", dest="overwrite_obs", action="store_false", default=None,
+                   help="Fail instead of replacing an observation already in the hit database "
+                        "(sets output.hit_database.overwrite_obs: false).")
 
     g = p.add_argument_group("cadence search")
     g.add_argument("--cadence", type=str, default=None,

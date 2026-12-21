@@ -6,9 +6,9 @@ as a set of tools, use the MCP server (`hyperseti-mcp`, see below).
 
 hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
 radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:
-preprocess (SK flagging, bandpass flattening, normalisation, edge blanking), dedoppler,
-boxcar trials, peak finding, iterative blanking, then optional RFI screening and
-cadence (ON/OFF) event search.
+preprocess (edge preflags, DC spike, SK flagging, bandpass flattening and normalisation),
+dedoppler, peak finding (optional boxcar trials, iterative blanking), then optional RFI
+screening and cadence (ON/OFF) event search. The config sections follow the same order.
 
 ## Environments
 
@@ -54,6 +54,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
 | `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
 | `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
+| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method`, `pad_flags` |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
 | `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
@@ -85,7 +86,12 @@ There are two supported ways to get a working environment. Both use the repo's o
   expecting `None` must use `none_if_auto()` / `is_auto()` from `hyperseti.config`.
 - A step that chooses between algorithms has a `method` key and one options block per
   algorithm, listed under `methods:` beside `fields:` in the schema. Only the selected
-  block is used; `hyperseti_check_config` folds the others.
+  block is used; `hyperseti_check_config` folds the others. `GulpPipeline.preprocess()`
+  calls one method per step (`_preflag`, `_dc_spike`, `_flag`, `_normalize`, ...), each
+  reading only its own config node; keep new steps in that pattern.
+- Golden test: `test/test_config_v2_pipeline.py` checks that old and new configs give
+  identical hit tables. A config change that is meant to change no results must keep it
+  passing.
 - Changes to search results (hit counts, S/N, defaults) go under
   "Search behaviour (changes results)" in `CHANGELOG.md`, under the topmost (unreleased)
   version heading. Entries are bullets with a bold lead.
@@ -96,7 +102,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 - The dedoppler plane needs about `N_drift x N_chan x 4` bytes of GPU memory; reduce
   `gulp_size` rather than raising limits when a test runs out of memory.
 - Without bandpass flattening, real Green Bank data gives hundreds of false hits at the
-  coarse-channel edges. The default is `preprocess.bandpass.method: moving_median`.
+  coarse-channel edges. The default is `preprocess.normalize.bandpass.method: moving_median`.
 - `find_et()` returns a `HitBrowser` that keeps the input file open. Use it as a context
   manager or call `.close()`.
 - A new hit database (`.hitdb`) is a **directory** of Parquet files, not a file: clean it up

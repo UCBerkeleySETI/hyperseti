@@ -41,7 +41,7 @@ Show only the values that differ from the defaults, after overrides:
   hyperseti_check_config --preset wideband --max-dd 4 --changed-only
 
 Set any option by its dotted key (repeatable), and explain an option or a step:
-  hyperseti_check_config --set preprocess.sk_flag.n_sigma_upper=8 --explain preprocess.sk_flag
+  hyperseti_check_config --set preprocess.flagging.sk.n_sigma_upper=8 --explain preprocess.flagging
 
 Write a commented starter config for a preset:
   hyperseti_check_config --preset cadence --template > cadence.yaml
@@ -244,36 +244,41 @@ def flow_summary(cfg: dict) -> list[str]:
     dd, hs = cfg.get('dedoppler', {}), cfg.get('hitsearch', {})
     scr, out = cfg.get('screening', {}), cfg.get('output', {})
     steps = [f"gulps({pl.get('gulp_size', 'auto')})"]
+    pf = pp.get('preflag', {})
+    edges = pf.get('edges', {})
+    if pf.get('enabled') and edges.get('n_chan', 0) > 0:
+        steps.append(f"preflag(edges {edges['n_chan']}, {edges.get('mode', 'coarse')})")
     dc = pp.get('dc_spike', {}).get('enabled')
     if dc:
         steps.append(f"dc_spike({'auto' if dc == 'auto' else 'on'})")
-    if pp.get('normalize'):
-        if pp.get('sk_flag', {}).get('enabled'):
-            steps.append('sk_flag')
-        method = pp.get('bandpass', {}).get('method') or 'flat'
-        steps.append(f"normalize({pp.get('noise_model', 'mad')}, {method})")
-    be = pp.get('blank_edges', {})
-    if be.get('n_chan', 0) > 0:
-        steps.append(f"blank_edges({be['n_chan']}, {be.get('mode', 'coarse')})")
+    norm = pp.get('normalize', {})
+    if norm.get('enabled'):
+        fl = pp.get('flagging', {})
+        if fl.get('enabled'):
+            steps.append(f"flagging({'+'.join(active_methods(fl))})")
+        bp = norm.get('bandpass', {})
+        steps.append(f"normalize({norm.get('method', 'mad')}, {bp.get('method') if bp.get('enabled') else 'flat'})")
     bx = pp.get('blank_extrema', {})
     if bx.get('enabled'):
         steps.append(f"blank_extrema(> {bx.get('threshold')})")
-    if pp.get('normalize') and pp.get('block_sk', {}).get('enabled'):
+    if norm.get('enabled') and pp.get('block_sk', {}).get('enabled'):
         steps.append('block_sk')
     max_dd, min_dd = dd.get('max_dd'), dd.get('min_dd')
     rng = f"±{max_dd}" if is_auto(min_dd) else f"{min_dd}..{max_dd}"
     smear = ', smearing corr' if dd.get('apply_smearing_corr') else ''
     steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {dd.get('plan')}{smear})")
     hs_parts = [f"S/N ≥ {hs.get('threshold')}"]
-    if (pl.get('n_boxcar') or 1) > 1:
-        hs_parts.append(f"boxcar ×{pl['n_boxcar']}")
-    ib = pl.get('iterative_blanking', {})
+    bs = hs.get('boxcar_search', {})
+    if bs.get('enabled') and bs.get('n_trials', 1) > 1:
+        hs_parts.append(f"boxcar ×{bs['n_trials']}")
+    ib = hs.get('iterative_blanking', {})
     if ib.get('enabled'):
         hs_parts.append(f"blanking ×{ib.get('max_iter')}")
     steps.append(f"hitsearch({', '.join(hs_parts)})")
     if scr.get('enabled'):
         steps.append(f"screening({_plain(scr.get('rules'))})")
-    steps.append(f"output({'barycentric' if out.get('barycentric', True) else 'topocentric'})")
+    extras = ', stamps' if out.get('stamps', {}).get('enabled') else ''
+    steps.append(f"output({out.get('rest_frame', 'barycentric')}{extras})")
     return steps
 
 
@@ -406,7 +411,7 @@ def build_parser() -> ArgumentParser:
     o.add_argument("--all", "-a", dest="show_all", action="store_true",
                    help="Show every option, including disabled steps and unused method blocks.")
     o.add_argument("--explain", "-e", metavar="KEY", default=None,
-                   help="Describe one option or step (dotted key, e.g. preprocess.sk_flag).")
+                   help="Describe one option or step (dotted key, e.g. preprocess.flagging).")
     o.add_argument("--yaml", action="store_true",
                    help="Print the resolved config as plain YAML (no colour, no hints), for piping.")
     o.add_argument("--template", action="store_true",

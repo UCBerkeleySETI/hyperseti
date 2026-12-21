@@ -45,12 +45,19 @@ recovers those hits.
 ## Boxcar trials and merging
 
 A signal that is wider than one channel has a lower S/N in any single channel. Boxcar trials recover that
-S/N by summing adjacent channels. With `config['pipeline']['n_boxcar'] = N`, the pipeline runs the dedoppler
-once per gulp, then filters the dedoppler plane and runs hitsearch for boxcar widths of 1, 2, 4, ...,
-2^(N-1) channels, so extra widths cost a filter pass each rather than a dedoppler. The filtered sums are
-scaled so the noise level, and therefore the threshold, stays the same.
+S/N by summing adjacent channels. With `config['hitsearch']['boxcar_search'] = {'enabled': True,
+'n_trials': N}`, the pipeline runs the dedoppler once per gulp, then filters the dedoppler plane and runs
+hitsearch for boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, so extra widths cost a filter pass each
+rather than a dedoppler. The filtered sums are scaled so the noise level, and therefore the threshold, stays
+the same.
 
-The same signal is often found in several boxcar trials. With `merge_boxcar_trials: True` (the default),
+The boxcar search is off by default, and the `wideband` preset turns it on with 10 trials. It is now mostly
+superseded by the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction), which
+recovers the S/N that a drifting signal loses within one integration, the main reason boxcar trials were
+run. Boxcar trials still help with signals that are intrinsically wider than a channel, but may be removed
+in a later version.
+
+The same signal is often found in several boxcar trials. With `hitsearch.merge_duplicates: true` (the default),
 the pipeline merges them: it takes hits in order of decreasing S/N and drops any other hit in the same beam
 whose drift-rate index and channel index are both within `w + 1` of it, where `w` is the larger of the two
 boxcar widths. Each hit records the width that found it as `boxcar_size`.
@@ -79,7 +86,7 @@ again. In the example below, blanking the brightest hit reveals the weaker hits 
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`pipeline.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
+Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
 maximum number of search iterations and `padding` is the number of extra channels blanked either side of each hit's drift path,
 beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
 Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.

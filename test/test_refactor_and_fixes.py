@@ -47,24 +47,23 @@ def _make_waterfall(n_time=8, n_beam=1, n_chan=256, fch1=1420.0, foff=-0.001, se
 def test_config_overrides_and_yaml_validation(tmp_path):
     # n_blank <= 1 disables default iterative_blanking
     cfg = default_config('standard', n_blank=1)
-    assert cfg['pipeline']['iterative_blanking']['enabled'] is False
-    assert cfg['pipeline']['iterative_blanking']['max_iter'] == 1
+    assert cfg['hitsearch']['iterative_blanking']['enabled'] is False
+    assert cfg['hitsearch']['iterative_blanking']['max_iter'] == 1
 
     # merge_config reconciles explicit n_blank=1 without blank_hits
     with pytest.warns(DeprecationWarning):
         merged = merge_config({'pipeline': {'n_blank': 1}})
-    assert merged['pipeline']['iterative_blanking']['enabled'] is False
+    assert merged['hitsearch']['iterative_blanking']['enabled'] is False
 
     # poly_fit > 0 switches bandpass to 'poly'
     cfg_poly = default_config('standard', poly_fit=3)
-    assert cfg_poly['preprocess']['bandpass']['method'] == 'poly'
-    assert cfg_poly['preprocess']['bandpass']['poly_order'] == 3
+    assert cfg_poly['preprocess']['normalize']['bandpass']['method'] == 'poly'
+    assert cfg_poly['preprocess']['normalize']['bandpass']['poly']['order'] == 3
 
     # list/tuple screening override
     cfg_scr = default_config('standard', screening=['gbt_seticore2', 'multibeam'])
     assert cfg_scr['screening'] == {
-        'enabled': True, 'rules': ['gbt_seticore2', 'multibeam'],
-        'telescope': 'auto', 'drop': False, 'reject_nan': True,
+        'enabled': True, 'rules': ['gbt_seticore2', 'multibeam'], 'drop': False, 'reject_nan': True,
     }
 
     # load_config empty YAML -> {}, non-dict -> ValueError

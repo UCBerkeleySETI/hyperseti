@@ -73,9 +73,10 @@ def test_get_config_valid_and_invalid():
     assert not bad['valid'] and 'min_dd' in bad['errors']
     assert res['warnings'] == []
     # Any option by dotted key, with warnings for settings that do nothing
-    res = ok('get_config', set_values={'dedoppler.plan': 'optimal', 'preprocess.bandpass.n_iter': 5})
+    res = ok('get_config', set_values={'dedoppler.plan': 'optimal',
+                                       'preprocess.normalize.bandpass.moving_average.n_iter': 5})
     assert res['valid'] and 'plan: optimal' in res['config_yaml']
-    assert any('n_iter' in w for w in res['warnings'])
+    assert any('moving_average' in w for w in res['warnings'])
     bad = ok('get_config', set_values={'dedoppler.bogus': 1})
     assert not bad['valid'] and 'dedoppler.bogus' in bad['errors']
 

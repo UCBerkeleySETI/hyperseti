@@ -22,7 +22,7 @@ the signal adds per timestep, summed over channels, is ``snr * sigma / sqrt(N_ti
 For a signal that falls in one channel per timestep (``width=0``) the injected S/N is
 what the dedoppler kernel measures on the matching drift trial. A signal spread over
 ``w`` channels is recovered at roughly ``snr / sqrt(w)`` by a boxcar of matching width
-(``pipeline: n_boxcar``), and at about ``snr / w`` without boxcar trials.
+(``hitsearch: boxcar_search``), and at about ``snr / w`` without boxcar trials.
 
 Drift convention
 ----------------
@@ -503,11 +503,12 @@ def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_
 
 
 def _blank_edge_chans(config: dict) -> int:
-    """Channels blanked at each edge by preprocess/blank_edges."""
-    be = (config.get('preprocess') or {}).get('blank_edges', 0)
-    if isinstance(be, dict):
-        return int(be.get('n_chan', 0))
-    return int(be or 0)
+    """Channels zeroed at each edge by ``preprocess.preflag.edges`` (config in any accepted layout)."""
+    from .config import migrate_config
+    preflag = migrate_config(config, warn=False).get('preprocess', {}).get('preflag', {})
+    if preflag.get('enabled', True) is False:
+        return 0
+    return int(preflag.get('edges', {}).get('n_chan', 32))
 
 
 def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int | None = None) -> np.ndarray:
@@ -668,7 +669,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         raise ValueError("injection_recovery: empty grid")
 
     # Channels per signal needed to keep the injected power within the noise budget
-    noise_mode = (full_cfg.get('preprocess') or {}).get('noise_model', 'mad')
+    noise_mode = full_cfg['preprocess']['normalize']['method']
     if max_noise_bias is None or noise_mode == 'mad':
         chans_per_power = 0.0
     else:

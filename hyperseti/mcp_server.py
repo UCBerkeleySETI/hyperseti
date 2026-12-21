@@ -65,7 +65,7 @@ ON/OFF cadence search over several files. Only run_search and search_cadence nee
 hit_index is a hit's row in the stored table (sorted by descending snr); pass it to
 plot_hit. S/N values are hyperseti's own and are not comparable with turboSETI or seticore.
 Common options have flat overrides (max_dd, threshold, ...); set_values reaches any option
-by dotted key, e.g. {"preprocess.sk_flag.n_sigma_upper": 8}. Values derived from the data
+by dotted key, e.g. {"preprocess.flagging.sk.n_sigma_upper": 8}. Values derived from the data
 are 'auto'. A hit database (.hitdb) is a directory of Parquet files, one per observation.
 The resource hyperseti://config/schema documents every config option, and
 hyperseti://hit-table/columns every hit-table column.
@@ -323,7 +323,7 @@ def get_config(preset: str = 'standard', config_path: str | None = None,
         config_path: Optional YAML config file.
         overrides: Flat overrides, e.g. {"max_dd": 4.0, "threshold": 15, "n_boxcar": 4}.
         set_values: Any option by dotted key, applied after overrides, e.g.
-            {"dedoppler.plan": "optimal", "preprocess.sk_flag.n_sigma_upper": 8}.
+            {"dedoppler.plan": "optimal", "preprocess.flagging.sk.n_sigma_upper": 8}.
         changed_only: Return only the settings that differ from the 'standard' defaults.
 
     Returns:

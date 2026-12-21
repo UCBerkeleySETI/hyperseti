@@ -11,17 +11,18 @@ import logbook
 import numpy as np
 import pandas as pd
 
+from .flagging import FLAGGING_METHODS, pad_flags
 from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
-from .config import config_warnings, is_auto, max_boxcar, merge_config, none_if_auto, resolve_config
+from .config import (active_methods, boxcar_widths, config_warnings, is_auto, max_boxcar, merge_config,
+                     none_if_auto, resolve_config)
 from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_denominator, drift_to_shift
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
 from .io.load_data import load_data
 from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
-from .kurtosis import sk_flag
 from .log import get_logger
 from .normalize import normalize
 from .rfi import block_sk, hit_features
@@ -114,100 +115,122 @@ class GulpPipeline(object):
         return self.data_array.data
 
     def preprocess(self) -> None:
-        """Apply preprocessing steps (DC spike, SK/edge mask, normalize, blanking, block SK).
+        """Apply the ``preprocess`` steps of the config, in the order they appear there.
 
-        Steps are switched on by the ``preprocess`` section of the config, in this
-        order: DC spike removal; then, if ``normalize`` is set, SK flagging and edge
-        masking (used as the normalisation mask), normalisation, edge blanking,
-        extrema blanking and block SK. Without ``normalize``, only edge and extrema
-        blanking run. Updates ``self.data_array``, ``self.mask`` and ``self.blk``.
+        Preflag (edge channels), DC spike removal, flagging, normalization, extrema
+        blanking and block SK. Flagging, normalization and block SK run only when
+        ``normalize.enabled`` is set; the preflag mask is used by normalization and the
+        preflagged channels are zeroed afterwards. Updates ``self.data_array``,
+        ``self.mask`` and ``self.blk``.
         """
         pp_conf = self.config.get('preprocess', {})
-
-        dc_conf = pp_conf.get('dc_spike', {})
-        dc_enabled = dc_conf.get('enabled', False)
-        if dc_enabled == 'auto':
-            # Default: replace the DC spike when the channelisation is known, else skip quietly
-            dc_enabled = get_nfpc(self.data_array) is not None
-        if dc_enabled:
-            dc_opts = {k: v for k, v in dc_conf.items() if k != 'enabled' and not is_auto(v)}
-            logger.info("GulpPipeline.preprocess: Removing DC spikes")
-            self.data_array = remove_dc_spike(self.data_array, **dc_opts)
-
-        be_conf = pp_conf.get('blank_edges', {})
-        be_kwargs = None
-        if be_conf and be_conf.get('n_chan', 0) > 0:
-            be_kwargs = {
-                'n_chan': int(be_conf['n_chan']),
-                'coarse_only': (be_conf.get('mode', 'coarse') != 'gulp'),
-            }
-            if not is_auto(be_conf.get('nfpc')):
-                be_kwargs['nfpc'] = int(be_conf['nfpc'])
-
-        bx_conf = pp_conf.get('blank_extrema', {})
-        bx_enabled = bool(bx_conf.get('enabled', False)) and bx_conf.get('threshold') is not None
-
-        bp_conf = pp_conf.get('bandpass', {})
-        if pp_conf.get('normalize', False):
-            poly_fit = int(bp_conf.get('poly_order', 0))
-            sk_conf = pp_conf.get('sk_flag', {})
-            if sk_conf.get('enabled', False):
-                if self.data_array.data.shape[0] < 2:
-                    mask = None
-                    logger.warning("GulpPipeline.preprocess: Not enough timesteps in file to SK flag!")
-                else:
-                    logger.info("GulpPipeline.preprocess: Applying sk_flag before normalization")
-                    sk_opts = {k: v for k, v in sk_conf.items() if k != 'enabled'}
-                    mask = sk_flag(self.data_array, **sk_opts)
-            else:
-                mask = None
-
-            if be_kwargs is not None:
-                edge_mask = edge_channel_mask(self.data_array, **be_kwargs)
+        normalize_on = bool(pp_conf.get('normalize', {}).get('enabled', False))
+        preflag = self._preflag(pp_conf.get('preflag', {}))
+        self._dc_spike(pp_conf.get('dc_spike', {}))
+        mask = self._flag(pp_conf.get('flagging', {})) if normalize_on else None
+        if normalize_on:
+            if preflag is not None:
+                edge_mask = edge_channel_mask(self.data_array, **preflag)
                 if bool(edge_mask.any()):
                     mask = edge_mask if mask is None else (mask | edge_mask)
-
-            logger.info("GulpPipeline.preprocess: Normalizing data")
-            self.data_array = normalize(
-                self.data_array, mask=mask, poly_fit=poly_fit,
-                bandpass=bp_conf.get('method', None),
-                bandpass_n_points=bp_conf.get('n_points', 10000),
-                bandpass_window=none_if_auto(bp_conf.get('window_size')),
-                noise=pp_conf.get('noise_model', 'mad'),
-                bandpass_n_iter=int(bp_conf.get('n_iter', 3)),
-                bandpass_clip_sigma=float(bp_conf.get('clip_sigma', 5.0)),
-            )
-            self.mask = mask
+            self._normalize(pp_conf['normalize'], mask)
         elif pp_conf.get('block_sk', {}).get('enabled', False):
-            logger.warning("GulpPipeline.preprocess: block_sk requires normalize=True; skipping")
-
-        if be_kwargs is not None:
-            logger.info("GulpPipeline.preprocess: Applying edge blanking")
-            self.data_array = blank_edges(self.data_array, **be_kwargs)
-
-        if bx_enabled:
-            logger.info("GulpPipeline.preprocess: Blanking extremely bright signals")
-            self.data_array = blank_extrema(
-                self.data_array,
-                threshold=float(bx_conf['threshold']),
-                do_neg=bool(bx_conf.get('do_neg', False)),
-            )
-
-        if pp_conf.get('normalize', False):
-            blk_conf = pp_conf.get('block_sk', {})
-            if blk_conf.get('enabled', False):
-                blk_opts = {k: v for k, v in blk_conf.items() if k != 'enabled'}
-                self.blk = block_sk(self.data_array, **blk_opts)
-                n_bb = int(self.blk['bb_flag'].sum())
-                proglog.info(
-                    f"\tBlock SK median:       {np.median(self.blk['blk_sk']):.3f}, "
-                    f"broadband subbands: {n_bb}"
-                )
-
+            logger.warning("GulpPipeline.preprocess: block_sk requires normalize to be enabled; skipping")
+        if preflag is not None:
+            logger.info("GulpPipeline.preprocess: Zeroing preflagged edge channels")
+            self.data_array = blank_edges(self.data_array, **preflag)
+        self._blank_extrema(pp_conf.get('blank_extrema', {}))
+        if normalize_on:
+            self._block_sk(pp_conf.get('block_sk', {}))
             pp_dict = self.data_array.attrs['preprocess']
             proglog.info(f"\tPreprocess mean:       {pp_dict['mean']}")
             proglog.info(f"\tPreprocess STD:        {pp_dict['std']}")
             proglog.info(f"\tPreprocess flagged:    {pp_dict.get('flagged_fraction', 0) * 100:.2f}%")
+
+    def _preflag(self, conf: dict) -> dict | None:
+        """Edge-channel options for ``edge_channel_mask`` / ``blank_edges``, or None for no preflags."""
+        edges = conf.get('edges', {}) if conf.get('enabled', False) else {}
+        if int(edges.get('n_chan', 0)) <= 0:
+            return None
+        opts = {'n_chan': int(edges['n_chan']), 'coarse_only': edges.get('mode', 'coarse') != 'gulp'}
+        nfpc = self.config.get('observation', {}).get('nfpc')
+        if not is_auto(nfpc):
+            opts['nfpc'] = int(nfpc)
+        return opts
+
+    def _dc_spike(self, conf: dict) -> None:
+        """Replace the DC spike of each coarse channel ('auto': when nfpc is known)."""
+        enabled = conf.get('enabled', False)
+        nfpc = self.config.get('observation', {}).get('nfpc')
+        if enabled == 'auto':
+            # Default: replace the DC spike when the channelisation is known, else skip quietly
+            enabled = not is_auto(nfpc) or get_nfpc(self.data_array) is not None
+        if enabled:
+            opts = {k: v for k, v in conf.items() if k != 'enabled' and not is_auto(v)}
+            if not is_auto(nfpc):
+                opts['nfpc'] = int(nfpc)
+            logger.info("GulpPipeline.preprocess: Removing DC spikes")
+            self.data_array = remove_dc_spike(self.data_array, **opts)
+
+    def _flag(self, conf: dict):
+        """Channel flags from the selected flagging methods (ORed), padded; None if none.
+
+        Returns:
+            cp.ndarray or None: Boolean mask (True = flagged), as ``kurtosis.sk_flag``.
+        """
+        if not conf.get('enabled', False):
+            return None
+        mask = None
+        for method in active_methods(conf):
+            flag_fn = FLAGGING_METHODS[method]
+            if method == 'sk' and self.data_array.data.shape[0] < 2:
+                logger.warning("GulpPipeline.preprocess: Not enough timesteps in file to SK flag!")
+                continue
+            logger.info(f"GulpPipeline.preprocess: Flagging channels ({method})")
+            m = flag_fn(self.data_array, **conf.get(method, {}))
+            mask = m if mask is None else (mask | m)
+        if mask is not None:
+            mask = pad_flags(mask, int(conf.get('padding', 0)))
+        return mask
+
+    def _normalize(self, conf: dict, mask) -> None:
+        """Flatten the bandpass and convert to S/N, leaving ``mask`` out of the statistics."""
+        bp_conf = conf.get('bandpass', {})
+        method = bp_conf.get('method') if bp_conf.get('enabled', False) else None
+        block = bp_conf.get(method, {}) if method else {}
+        logger.info("GulpPipeline.preprocess: Normalizing data")
+        self.data_array = normalize(
+            self.data_array, mask=mask,
+            poly_fit=int(block.get('order', 0)) if method == 'poly' else 0,
+            bandpass=method,
+            bandpass_n_points=block.get('n_points', 10000),
+            bandpass_window=none_if_auto(block.get('window_size')),
+            noise=conf.get('method', 'mad'),
+            bandpass_n_iter=int(block.get('n_iter', 3)),
+            bandpass_clip_sigma=float(block.get('clip_sigma', 5.0)),
+        )
+        self.mask = mask
+
+    def _blank_extrema(self, conf: dict) -> None:
+        """Zero samples brighter than the S/N threshold."""
+        if conf.get('enabled', False) and conf.get('threshold') is not None:
+            logger.info("GulpPipeline.preprocess: Blanking extremely bright signals")
+            self.data_array = blank_extrema(
+                self.data_array,
+                threshold=float(conf['threshold']),
+                do_neg=bool(conf.get('do_neg', False)),
+            )
+
+    def _block_sk(self, conf: dict) -> None:
+        """Block spectral kurtosis and broadband subband flags (``self.blk``)."""
+        if conf.get('enabled', False):
+            opts = {k: v for k, v in conf.items() if k != 'enabled'}
+            self.blk = block_sk(self.data_array, **opts)
+            n_bb = int(self.blk['bb_flag'].sum())
+            proglog.info(
+                f"\tBlock SK median:       {np.median(self.blk['blk_sk']):.3f}, "
+                f"broadband subbands: {n_bb}"
+            )
 
     def dedoppler(self) -> None:
         """Apply the dedoppler transform to the gulp (unfiltered; see filter_dedoppler).
@@ -291,9 +314,10 @@ class GulpPipeline(object):
     def run(self) -> pd.DataFrame:
         """Main pipeline runner.
 
-        Preprocesses the gulp, then for each blanking iteration runs the dedoppler
-        once and filters and searches it for each boxcar width (1, 2, 4, ..., up to
-        ``2**(n_boxcar - 1)``), merges hits across boxcar trials, and blanks the new hits
+        Preprocesses the gulp, then for each blanking iteration
+        (``hitsearch.iterative_blanking``) runs the dedoppler once and filters and searches
+        it for each boxcar width (1 only, or 1, 2, 4, ..., ``2**(n_trials - 1)`` with
+        ``hitsearch.boxcar_search``), merges duplicate hits, and blanks the new hits
         before the next iteration. Stops early when an iteration finds no new hits.
 
         Returns:
@@ -307,10 +331,8 @@ class GulpPipeline(object):
 
         self.preprocess()
 
-        pl_conf = self.config.get('pipeline', {})
-        n_boxcar = pl_conf.get('n_boxcar', 1)
-        n_boxcar = 1 if n_boxcar is None else int(n_boxcar)
-        ib_conf = pl_conf.get('iterative_blanking', {})
+        hs_conf = self.config.get('hitsearch', {})
+        ib_conf = hs_conf.get('iterative_blanking', {})
         if ib_conf.get('enabled', False):
             n_blank = int(ib_conf.get('max_iter', 4))
             n_padding = int(ib_conf.get('padding', 8))
@@ -318,7 +340,7 @@ class GulpPipeline(object):
             n_blank = 1
             n_padding = 0
 
-        boxcar_trials = list(map(int, 2**np.arange(0, n_boxcar)))
+        boxcar_trials = boxcar_widths(self.config)
 
         for blank_count in range(n_blank):
             self._blank_count = blank_count + 1
@@ -341,7 +363,7 @@ class GulpPipeline(object):
                 f"(iteration {blank_count + 1} / {n_blank}) GulpPipeline.run: New hits: {n_hits_blanking_iter}"
             )
 
-            merge = bool(pl_conf.get('merge_boxcar_trials', True))
+            merge = bool(hs_conf.get('merge_duplicates', True))
             if merge:
                 logger.info("GulpPipeline.run: merging hits")
                 _, delta_dd = calc_delta_dd(self.data_array)
@@ -634,6 +656,12 @@ def _gulp_worker(filename: str, config: dict, gulps: list, gpu_id: int, prefetch
     return pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=sk_col)
 
 
+def stamps_filename(filename_out: str | os.PathLike) -> str:
+    """``<stem>.stamps.h5`` next to an output file (``hits.hitdb`` -> ``hits.stamps.h5``)."""
+    base = os.fspath(filename_out).rstrip(os.sep)
+    return os.path.splitext(base)[0] + '.stamps.h5'
+
+
 def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: DataArray, config: dict,
                      filetype_out: str | None = None, obs_id: str | None = None,
                      input_filename: str | None = None, overwrite_obs: bool = True) -> str:
@@ -648,8 +676,9 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
         dframe (pd.DataFrame): Hit table.
         filename_out (str or PathLike): Output file.
         ds (DataArray): The searched observation (for header metadata and stamps).
-        config (dict): Pipeline config; the ``output`` section sets dat and stamp
-            options, and ``dedoppler.max_dd`` is written to dat headers.
+        config (dict): Pipeline config; ``output.rest_frame``, ``output.stamps`` and
+            ``observation.telescope`` set dat and stamp options, and ``dedoppler.max_dd``
+            is written to dat headers.
         filetype_out (str): 'csv', 'dat', 'hits', 'stamps', or 'h5' / 'db' / 'hitdb' /
             'hdf5' for a hit database. ``None`` means inferred from the extension of
             ``filename_out`` (anything unrecognised is a hit database).
@@ -687,8 +716,12 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
                 logger.warning(f"write_hit_output: replacing observation '{obs_id}' in {filename_out}")
             db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
     elif ftype == 'dat':
+        rest_frame = out_conf.get('rest_frame', 'barycentric')
+        if rest_frame not in ('barycentric', 'topocentric'):
+            raise ValueError(f"output.rest_frame must be 'barycentric' or 'topocentric', got {rest_frame!r}")
         write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
-                  barycentric=out_conf.get('barycentric', True), telescope=none_if_auto(out_conf.get('telescope')))
+                  barycentric=(rest_frame == 'barycentric'),
+                  telescope=none_if_auto((config.get('observation') or {}).get('telescope')))
     elif ftype == 'stamps':
         from .io.stamps import write_stamps
         stamp_conf = out_conf.get('stamps', {}) or {}
@@ -717,43 +750,45 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
                            nfpc: int | None = None) -> dict:
     """Return a deep copy of ``config`` with all effective runtime defaults filled in.
 
-    Fills in per-observation and computed defaults inside the canonical schema
-    (``dc_spike.enabled``, ``sk_flag.enabled``/bounds, ``bandpass.window_size``,
-    ``dedoppler.min_dd``, ``hitsearch.min_fdistance``, ``pipeline.gulp_size``, and
-    ``pipeline.n_overlap``). The returned dictionary is YAML-safe, passes
-    ``validate_config()``, and can be passed back to ``find_et`` to reproduce the search.
+    Resolves the ``'auto'`` values that depend on the observation: ``observation.nfpc``,
+    ``dc_spike.enabled``, the active moving bandpass ``window_size``, ``dedoppler.min_dd``,
+    ``hitsearch.min_fdistance``, ``pipeline.gulp_size`` and ``pipeline.n_overlap``, and
+    switches SK flagging off for data with one time step. The returned dictionary is
+    YAML-safe, passes ``validate_config()``, and can be passed back to ``find_et`` to
+    reproduce the search.
     """
     from copy import deepcopy
 
     cfg = deepcopy(config)
     n_time = int(ds.data.shape[0])
 
+    obs = cfg.setdefault('observation', {})
+    if is_auto(obs.get('nfpc')) and nfpc is not None:
+        obs['nfpc'] = int(nfpc)
+    known_nfpc = not is_auto(obs.get('nfpc'))
+
     pp = cfg.setdefault('preprocess', {})
     dc = pp.setdefault('dc_spike', {})
     if dc.get('enabled') == 'auto':
-        dc['enabled'] = nfpc is not None
-    if dc.get('enabled') and is_auto(dc.get('nfpc')) and nfpc is not None:
-        dc['nfpc'] = int(nfpc)
+        dc['enabled'] = known_nfpc
 
-    be = pp.setdefault('blank_edges', {})
-    if be.get('mode') == 'coarse' and be.get('n_chan', 0) > 0 and is_auto(be.get('nfpc')) and nfpc is not None:
-        be['nfpc'] = int(nfpc)
+    if pp.get('normalize', {}).get('enabled', False):
+        fl = pp.setdefault('flagging', {})
+        methods = active_methods(fl)
+        if fl.get('enabled', False) and n_time < 2 and 'sk' in methods:
+            remaining = [m for m in methods if m != 'sk']
+            if remaining:
+                fl['method'] = remaining if isinstance(fl.get('method'), list) else remaining[0]
+            else:
+                fl['enabled'] = False
 
-    if pp.get('normalize', False):
-        sk = pp.setdefault('sk_flag', {})
-        if sk.get('enabled', False):
-            if n_time < 2:
-                sk['enabled'] = False
-            elif sk.get('n_sigma') is not None:
-                ns = float(_plain_number(sk['n_sigma']))
-                sk['n_sigma'] = ns
-                sk['n_sigma_upper'] = ns
-                sk['n_sigma_lower'] = ns
-
-        bp = pp.setdefault('bandpass', {})
-        if bp.get('method') in ('moving_average', 'moving_median') and is_auto(bp.get('window_size')):
-            n_pts = int(bp.get('n_points', 10000))
-            bp['window_size'] = int(min(max(int(np.ceil(n_pts / max(n_time, 1))), 3), int(gulp_size)))
+        bp = pp['normalize'].setdefault('bandpass', {})
+        method = bp.get('method')
+        if bp.get('enabled', False) and method in ('moving_average', 'moving_median'):
+            block = bp.setdefault(method, {})
+            if is_auto(block.get('window_size')):
+                n_pts = int(block.get('n_points', 10000))
+                block['window_size'] = int(min(max(int(np.ceil(n_pts / max(n_time, 1))), 3), int(gulp_size)))
 
     dd = cfg.setdefault('dedoppler', {})
     max_dd = _plain_number(dd.get('max_dd', 0.0))
@@ -799,7 +834,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             gpu_id: int | str | list[int] = 0,
             prefetch: bool = True,
             obs_id: str | None = None,
-            overwrite_obs: bool = True,
+            overwrite_obs: bool | None = _KEEP,
             max_dd: float | None = None,
             threshold: float | None = None,
             plan: str | None = None,
@@ -816,6 +851,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             preset name ('standard', 'cadence', 'gbt', 'wideband'). Missing keys take the
             defaults in hyperseti.config.DEFAULT_CONFIG (the 'standard' preset).
         filename_out (str): optional output file (.csv, .dat, .hits, .stamps.h5, else a hit database).
+            With ``output.stamps.enabled``, per-hit cutouts also go to ``<stem>.stamps.h5``.
         filetype_out (str): override the output type ('csv', 'dat', 'hits', 'stamps', 'hitdb').
         gulp_size (int or 'auto'): channels per gulp. 'auto' picks min(nfpc // 4, 2**18) when the
             coarse-channel width is known, else 2**18. Gulps never straddle a coarse channel.
@@ -830,18 +866,20 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             between one worker process per GPU (input must be a file path).
         prefetch (bool): read the next gulp in a background thread while searching.
         obs_id (str): observation name when writing a hit database (default: file basename).
-        overwrite_obs (bool): replace an existing obs_id in a hit database.
+        overwrite_obs (bool): replace an existing obs_id in a hit database. Left out (or
+            None), ``output.hit_database.overwrite_obs`` in the config decides (default True).
         max_dd (float): Override for the maximum drift rate (Hz/s).
         threshold (float): Override for the S/N threshold.
         plan (str): Override for the dedoppler plan ('stepped' or 'optimal').
-        n_boxcar (int): Override for the number of boxcar trials.
+        n_boxcar (int): Override for the number of boxcar trials (1 switches
+            ``hitsearch.boxcar_search`` off).
         screening (str, dict or None): Screening rules to apply (a rule-set name, or a
             dict with ``rules`` and optional ``drop``), or ``None`` to switch screening
             off. Left out, the value in pipeline_config is kept. ``None`` for max_dd,
             threshold, plan and n_boxcar likewise keeps the configured value.
         verbose (bool): emit per-gulp progress logs (False for quiet runs).
         set_values (dict): config values to set by dotted key, applied after the other
-            overrides, e.g. ``{'preprocess.sk_flag.n_sigma_upper': 8}``.
+            overrides, e.g. ``{'preprocess.flagging.sk.n_sigma_upper': 8}``.
         ``**overrides``: Any other flat config override accepted by default_config,
             e.g. ``min_dd``, ``kernel``, ``apply_smearing_corr``, ``n_blank``.
 
@@ -892,7 +930,8 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         ds = load_data(filename)
         opened_ds = not isinstance(filename, DataArray)
         n_chan = ds.data.shape[2]
-        nfpc = get_nfpc(ds)
+        cfg_nfpc = config['observation'].get('nfpc', 'auto')
+        nfpc = get_nfpc(ds) if is_auto(cfg_nfpc) else int(cfg_nfpc)
         if gulp_size == 'auto' or gulp_size is None:
             cfg_gulp = config['pipeline'].get('gulp_size', 'auto')
             if cfg_gulp != 'auto' and cfg_gulp is not None:
@@ -966,7 +1005,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
 
         screen_conf = config.get('screening', None)
         if screen_conf and screen_conf.get('enabled', False) and screen_conf.get('rules'):
-            tel = none_if_auto(screen_conf.get('telescope'))
+            tel = none_if_auto(config['observation'].get('telescope'))
             if tel is None:
                 tel = ds.attrs.get('telescope_id', None)
             dframe = screen_hits(
@@ -976,9 +1015,15 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             ).reset_index(drop=True)
 
         if filename_out is not None:
-            write_hit_output(dframe, filename_out, ds, config, filetype_out=filetype_out, obs_id=obs_id,
-                             input_filename=os.fspath(filename) if is_path else None,
-                             overwrite_obs=overwrite_obs)
+            if overwrite_obs is _KEEP or overwrite_obs is None:
+                overwrite_obs = bool(config['output']['hit_database'].get('overwrite_obs', True))
+            ftype = write_hit_output(dframe, filename_out, ds, config, filetype_out=filetype_out, obs_id=obs_id,
+                                     input_filename=os.fspath(filename) if is_path else None,
+                                     overwrite_obs=overwrite_obs)
+            if config['output']['stamps'].get('enabled') and ftype != 'stamps':
+                stamps_out = stamps_filename(filename_out)
+                write_hit_output(dframe, stamps_out, ds, config, filetype_out='stamps')
+                proglog.info(f"find_et: stamps written to {stamps_out}")
 
         if log_config:
             proglog.info(f"find_et: Pipeline runtime config logged to {config_out}")
