@@ -61,7 +61,8 @@ DEFAULT_CONFIG: dict = {
         },
         'dc_spike': {
             'enabled': 'auto',           # 'auto' / True / False
-            'n_chan': 1,
+            'n_chan': 'auto',            # 'auto': measure leakage via signal_extent, or int >= 1
+            'padding': 2,                # Extra channels on each side when n_chan is 'auto'
             'n_avg': 4,
             'dc_bin': 'auto',            # 'auto': nfpc // 2
         },
@@ -132,7 +133,7 @@ DEFAULT_CONFIG: dict = {
     },
     'hitsearch': {
         'threshold': 20.0,
-        'min_fdistance': 'auto',         # Channels ('auto': channels spanned at max_dd)
+        'min_fdistance': 'auto',         # Channels ('auto': 1.25 * channels spanned at max_dd)
         'merge_duplicates': True,
         'boxcar_search': {
             'enabled': False,            # Mostly superseded by apply_smearing_corr

@@ -112,7 +112,7 @@ def test_resolve_runtime_config_fills_effective_defaults():
 
     # Effective runtime defaults are filled in
     assert full['observation']['nfpc'] == 2**18
-    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 1, 'n_avg': 4, 'dc_bin': 'auto'}
+    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 'auto', 'padding': 2, 'n_avg': 4, 'dc_bin': 'auto'}
     assert full['preprocess']['preflag']['edges'] == {'n_chan': 32, 'mode': 'coarse'}
     bp = full['preprocess']['normalize']['bandpass']
     assert bp['method'] == 'moving_median'
