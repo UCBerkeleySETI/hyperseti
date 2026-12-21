@@ -12,7 +12,7 @@ in this order, each switched on by a key in `config['preprocess']` (steps 1, 2, 
 6. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
 
 Steps 2 and 6 run only when `normalize` is `True`, because both depend on the normalization statistics.
-The [preprocessing options](../usage/config.md#preprocessing-options) table lists every setting and its default.
+The [preprocessing options](../usage/config.ipynb#the-default-settings) table lists every setting and its default.
 
 ## DC spike removal
 
@@ -117,7 +117,7 @@ The three bandpass models are:
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
 a gulp adds up along high-drift paths and produces many false hits. For example, the YAML example in the
-[pipeline config](../usage/config.md#yaml-config) page, run on the Voyager file with `gulp_size=2**18`, finds
+[pipeline config](../usage/config.ipynb#yaml-config) page, run on the Voyager file with `gulp_size=2**18`, finds
 378 hits without `poly_fit` and 4 with `poly_fit: 5`, of which 3 are the Voyager carrier and its two sidebands.
 
 The moving-median / moving-average window holds `bandpass.n_points` data points (default 10 000), that is
@@ -153,7 +153,7 @@ coefficients (`b0_gulp_poly_c0`, ...).
 Bandpass removal works best when each gulp is much smaller than a coarse channel. `find_et` never lets a
 gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
-gulp edge (see [gulps and GPUs](../usage/config.md#gulps-and-gpus)). Set the size with the `gulp_size`
+gulp edge (see [gulps and GPUs](../usage/config.ipynb#gulps-and-gpus)). Set the size with the `gulp_size`
 argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 
@@ -175,7 +175,7 @@ config['preprocess']['blk_sk'] = {'n_chan_subband': 8192, 'n_dilate': 3, 'z_det'
 ```
 
 Block SK does not change the data. Instead, it adds the `blk_sk` and `in_bb_segment` columns to each hit,
-which [screening](../usage/screening.md) rules use to reject interference.
+which [screening](../usage/screening.ipynb) rules use to reject interference.
 
 ## Blanking
 

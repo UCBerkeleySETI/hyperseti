@@ -9,7 +9,7 @@ typically appears in the OFF scans as well, or shares RFI-like spectral and kine
 
 Hyperseti provides two cadence filtering algorithms—**seticore-style trajectory matching** and **HDBSCAN
 midpoint clustering with comb and property filtering**—which operate on the hit tables produced by `find_et`
-across all scans in a cadence. See [Cadence (ON-OFF) search](../usage/cadence.md) for usage instructions and
+across all scans in a cadence. See [Cadence (ON-OFF) search](../usage/cadence.ipynb) for usage instructions and
 full parameter tables.
 
 ## Spatial and kinematic assumptions
@@ -225,5 +225,5 @@ when `min_on_scans >= 2`) are output as events, keeping the highest-S/N hit per 
 | Non-local RFI (combs, property clusters) | Not detected | Vetoed via Stage 2 combs and Stage 3 property HDBSCAN |
 | Hit-level diagnostics | Returns surviving event rows only | `label_hits()` annotates every hit with cluster, comb, and `rfi_reason` |
 
-For step-by-step usage examples and configuration tables, see [Cadence (ON-OFF) search](../usage/cadence.md) and
-[Hit screening](../usage/screening.md).
+For step-by-step usage examples and configuration tables, see [Cadence (ON-OFF) search](../usage/cadence.ipynb) and
+[Hit screening](../usage/screening.ipynb).
