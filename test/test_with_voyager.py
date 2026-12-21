@@ -8,6 +8,7 @@ carrier lies in the third gulp, so hit channel indexes check the gulp offset han
 """
 
 import os
+import shutil
 import logbook
 import numpy as np
 from hyperseti import find_et
@@ -125,8 +126,11 @@ def test_with_voyager():
         for file_ext in ('.log', '.csv', '.yaml', '.hitdb'):
             cleanup=True
             if cleanup:
-                if os.path.exists(tmp_file('test_voyager_hits' + file_ext)):
-                    os.remove(tmp_file('test_voyager_hits' + file_ext))
+                path = tmp_file('test_voyager_hits' + file_ext)
+                if os.path.isdir(path):
+                    shutil.rmtree(path)    # Parquet hit database
+                elif os.path.exists(path):
+                    os.remove(path)
 
 if __name__ == "__main__":
     dframe = test_with_voyager()

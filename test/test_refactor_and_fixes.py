@@ -64,7 +64,7 @@ def test_config_overrides_and_yaml_validation(tmp_path):
     cfg_scr = default_config('standard', screening=['gbt_seticore2', 'multibeam'])
     assert cfg_scr['screening'] == {
         'enabled': True, 'rules': ['gbt_seticore2', 'multibeam'],
-        'telescope': None, 'drop': False, 'reject_nan': True,
+        'telescope': 'auto', 'drop': False, 'reject_nan': True,
     }
 
     # load_config empty YAML -> {}, non-dict -> ValueError

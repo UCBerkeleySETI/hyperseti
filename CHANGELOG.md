@@ -2,7 +2,54 @@
 
 All notable changes to `hyperseti` are documented in this file.
 
-## [Unreleased]
+## [2.0.0] (unreleased)
+
+### Configuration (schema v2)
+Phase 1 of the config restructuring: new machinery, no change to search results. The layout of the
+sections is unchanged in this phase.
+- **`auto` for derived values**: options worked out from the data or the file header are now `'auto'` instead of
+  `null`: `dc_spike.nfpc`, `dc_spike.dc_bin`, `bandpass.window_size`, `blank_edges.nfpc`, `dedoppler.min_dd`,
+  `hitsearch.min_fdistance`, `screening.telescope` and `output.telescope` (joining `gulp_size`, `n_overlap` and
+  `dc_spike.enabled`). `null` is still accepted for them as an input alias. `null` elsewhere means "none".
+  Code reading a config directly should test with `hyperseti.config.is_auto()` / `none_if_auto()`.
+- **Schema version 2** (`config_schema.yml`): `auto` is a field type; a step can list per-algorithm option blocks
+  under `methods:`, selected by its `method` key (a name or a list). The validator, `schema_defaults()`,
+  `schema_node()`, the renderer and the warnings understand them (no step uses them yet).
+- **Migrations** (`migrate_config()`, was `_normalize_config_input`): table-driven (`LEGACY_MOVES`, `SHORTHANDS`)
+  with the same results as before. Configs stored in hit databases by older versions are migrated when read
+  (`HitDatabase.get_obs_config()`).
+- **`--set KEY=VALUE`** on `findET` and `hyperseti_check_config`, and `set_values=` on `find_et()` /
+  `resolve_config()`: set any option by dotted key. Legacy keys and shorthands work there too.
+- **No-op warnings** (`config_warnings()`): settings that have no effect (an option the chosen bandpass method does
+  not use, preprocessing options with `normalize: false`, screening rules that need `block_sk` or the `ddsk`
+  kernel while they are off, a changed but unused method block). `hyperseti_check_config` shows them and
+  `find_et` logs them.
+- **`hyperseti_check_config`**: a `flow:` line summarising the steps that will run; disabled steps fold to
+  `enabled: false` plus their changed options, and unused method blocks to one line (`--all` shows everything);
+  `--explain KEY` describes an option or step, with the presets that change it; `--template` prints a commented
+  starter config that round-trips.
+- `dedoppler()` / `dedoppler_cpu()` accept `min_dd='auto'`.
+- `test_find_et` no longer passes `preprocess.n_poly`, a key the pipeline never read and the schema rejects.
+
+### Hit databases: Parquet
+- **New hit databases are Parquet** (`hyperseti/io/hit_db.py`): a directory with a manifest (`_hitdb.yaml`)
+  and one Parquet file per observation, Hive-partitioned as `obs_id=<URI-encoded obs_id>/hits.parquet`, so
+  pandas, pyarrow, DuckDB, Polars or R can read a whole survey with `obs_id` as a column. Columns keep the
+  schema dtypes and carry their description and units as Arrow field metadata; provenance and the pipeline
+  config are footer metadata (`hyperseti.<name>`). Files are written under a temporary name and renamed, so
+  readers never see a partial observation. In a synthetic benchmark (32 columns), reading or querying every
+  hit was about 10x faster (2000 observations x 200 hits: 1.5 s instead of 15 s). The database was smaller
+  with many small observations (104 MB instead of 244 MB), but about 20% larger with 200 observations x
+  20000 hits of random values, which compress poorly.
+- **HDF5 databases still work**: an existing HDF5 database is opened in its own layout, and a new one is
+  HDF5 if its name ends in `.h5` / `.hdf5` or with `HitDatabase(..., format='hdf5')`. `db.format` says which;
+  `db.h5` is `None` for Parquet. `hyperseti_convert_hitdb` / `convert_hit_database()` convert between them,
+  keeping all metadata.
+- **Breaking**: `findET -o survey.hitdb` and `find_et(..., filename_out='x.hitdb')` now create a directory.
+  `add_obs(compression=...)` defaults to `'auto'` (`zstd` for Parquet, `lzf` for HDF5). `HitDatabase` gains
+  `mode='x'`, `format=`, `get_obs(..., columns=)` and `to_dataframe(..., columns=)`; `to_dataframe` fills
+  columns that only some observations have with nulls.
+- `pyarrow>=14` is now a dependency.
 
 ### Packaging and CI
 - **Packaging**: `pyproject.toml` uses standard PEP 621 `[project]` metadata with the `hatchling` build backend instead of Poetry. Development dependencies are PEP 735 dependency groups (`test`, `docs`, `dev`), and the CUDA extras (`cuda11`, `cuda12`, `cuda13`, `gpu`) and `capnp` are unchanged, so `pip install hyperseti[cuda12]` still works.

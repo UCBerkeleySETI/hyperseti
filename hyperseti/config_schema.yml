@@ -1,8 +1,20 @@
 # Exhaustive canonical schema for hyperseti pipeline configuration.
 # Every key in hyperseti.config.DEFAULT_CONFIG must appear here (and vice versa).
-# Used by hyperseti.config.validate_config() and docs/usage/config.md.
+# Used by hyperseti.config.validate_config(), hyperseti_check_config and docs/usage/config.md.
+#
+# Node kinds:
+#   fields:   mapping of key -> field spec or nested node (a step or sub-step)
+#   methods:  (optional, beside fields) one nested node per algorithm a step can use; the
+#             step's `method` field selects one (or a list of) these keys, and only the
+#             selected blocks are used. Every block keeps its defaults in DEFAULT_CONFIG.
+# Field spec keys:
+#   type:     one or a list of bool | int | number | str | dict | list | null | auto
+#             ('auto' is the literal string 'auto': derived from the data or file header;
+#             null is accepted as an input alias for it and stored as 'auto')
+#   allowed:  allowed values (each item, for a list value); min / gt: numeric bounds
+#   default, description: required
 
-version: 1
+version: 2
 
 sections:
   preprocess:
@@ -12,8 +24,7 @@ sections:
         description: Replace the DC spike at the centre of each coarse channel.
         fields:
           enabled:
-            type: [bool, str]
-            allowed: [true, false, auto]
+            type: [bool, auto]
             default: auto
             description: "'auto' removes the DC spike when fine channels per coarse channel (nfpc) is known."
           n_chan:
@@ -27,15 +38,15 @@ sections:
             default: 4
             description: Number of neighbouring channels on each side to average.
           nfpc:
-            type: [int, 'null']
+            type: [int, auto]
             min: 1
-            default: null
-            description: Fine channels per coarse channel (null means infer from header or BL presets).
+            default: auto
+            description: "Fine channels per coarse channel ('auto' infers it from the header or BL presets)."
           dc_bin:
-            type: [int, 'null']
+            type: [int, auto]
             min: 0
-            default: null
-            description: "DC bin offset within each coarse channel (null means auto: nfpc // 2, checked if foff > 0)."
+            default: auto
+            description: "DC bin offset within each coarse channel ('auto': nfpc // 2, checked if foff > 0)."
       sk_flag:
         description: Spectral kurtosis flagging of channels excluded from normalization statistics.
         fields:
@@ -88,10 +99,10 @@ sections:
             default: 10000
             description: Target samples (n_time * channels) per moving window; window_size = ceil(n_points / n_time).
           window_size:
-            type: [int, 'null']
+            type: [int, auto]
             min: 3
-            default: null
-            description: Moving bandpass window in channels; overrides n_points when set.
+            default: auto
+            description: "Moving bandpass window in channels; 'auto' derives it from n_points."
           poly_order:
             type: int
             min: 0
@@ -126,10 +137,10 @@ sections:
             default: coarse
             description: "'coarse' blanks coarse-channel edges only; 'gulp' blanks every gulp edge."
           nfpc:
-            type: [int, 'null']
+            type: [int, auto]
             min: 1
-            default: null
-            description: Fine channels per coarse channel for mode 'coarse' (null means infer).
+            default: auto
+            description: "Fine channels per coarse channel for mode 'coarse' ('auto' infers it)."
       blank_extrema:
         description: Zero normalized samples brighter than threshold (and optionally below -threshold).
         fields:
@@ -180,11 +191,11 @@ sections:
       max_dd:
         type: number
         default: 10.0
-        description: Maximum drift rate in Hz/s (must be >= 0 when min_dd is null).
+        description: "Maximum drift rate in Hz/s (must be >= 0 when min_dd is 'auto')."
       min_dd:
-        type: [number, 'null']
-        default: null
-        description: Minimum drift rate in Hz/s (null means -|max_dd|; must be <= max_dd).
+        type: [number, auto]
+        default: auto
+        description: "Minimum drift rate in Hz/s ('auto' means -|max_dd|; must be <= max_dd)."
       apply_smearing_corr:
         type: bool
         default: true
@@ -204,23 +215,21 @@ sections:
         default: 20.0
         description: Minimum S/N detection threshold.
       min_fdistance:
-        type: [int, 'null']
+        type: [int, auto]
         min: 0
-        default: null
-        description: Minimum channel spacing between hits (null means channels spanned at max_dd).
+        default: auto
+        description: "Minimum channel spacing between hits ('auto' means channels spanned at max_dd)."
 
   pipeline:
     description: Gulp layout, boxcar width trials, hit merging, and iterative blanking.
     fields:
       gulp_size:
-        type: [int, str]
-        allowed_str: [auto]
+        type: [int, auto]
         min: 1
         default: auto
         description: "Channels per gulp, or 'auto' (min(nfpc // 4, 2**18) when nfpc is known, else 2**18)."
       n_overlap:
-        type: [int, str]
-        allowed_str: [auto]
+        type: [int, auto]
         min: 0
         default: auto
         description: "Overlap in channels between gulps inside a coarse channel, or 'auto'."
@@ -264,9 +273,9 @@ sections:
         default: null
         description: Bundled rule set name, YAML path, rule dict, or list of these (required when enabled is true).
       telescope:
-        type: [str, int, 'null']
-        default: null
-        description: Telescope name or sigproc ID override (null uses file header telescope_id).
+        type: [str, int, auto]
+        default: auto
+        description: "Telescope name or sigproc ID override ('auto' uses the file header telescope_id)."
       drop:
         type: bool
         default: false
@@ -284,9 +293,9 @@ sections:
         default: true
         description: Compute barycentric Corrected_Frequency in turboSETI .dat output.
       telescope:
-        type: [str, int, 'null']
-        default: null
-        description: Telescope override for barycentric correction in .dat output.
+        type: [str, int, auto]
+        default: auto
+        description: "Telescope override for barycentric correction in .dat output ('auto' uses the file header)."
       stamps:
         description: Options for .stamps.h5 per-hit cutout output.
         fields:

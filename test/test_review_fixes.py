@@ -97,7 +97,7 @@ def test_resolve_config_none_overrides():
     cfg = resolve_config('gbt', screening=None, min_dd=None, threshold=None)
     assert not cfg['screening']['enabled']
     assert cfg['screening']['rules'] is None
-    assert cfg['dedoppler']['min_dd'] is None
+    assert cfg['dedoppler']['min_dd'] == 'auto'          # None resets it to 'auto'
     # None keeps the configured value for overrides with no 'off' meaning
     assert cfg['hitsearch']['threshold'] == resolve_config('gbt')['hitsearch']['threshold']
     with pytest.raises(ValueError, match='Unknown config override'):
@@ -137,3 +137,8 @@ def test_find_et_overrides(tmp_path):
     assert not hb.config['screening']['enabled']
     assert hb.config['screening']['rules'] is None
     assert hb.config['dedoppler']['min_dd'] == -10.0
+    # Any option can be set by dotted key
+    hb = find_et(str(h5_path), 'standard', verbose=False,
+                 set_values={'preprocess.sk_flag.n_sigma_upper': 8.0, 'dedoppler.plan': 'optimal'})
+    assert hb.config['preprocess']['sk_flag']['n_sigma_upper'] == 8.0
+    assert hb.config['dedoppler']['plan'] == 'optimal'

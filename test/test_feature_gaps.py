@@ -49,18 +49,9 @@ def test_merge_config_defaults_and_overrides():
 
 
 def test_config_schema_completeness_and_validation():
-    from hyperseti.config import load_config_schema, validate_config
+    from hyperseti.config import schema_defaults, validate_config
 
-    schema = load_config_schema()
-
-    def _schema_keys(spec):
-        out = {}
-        for k, v in spec['fields'].items():
-            out[k] = _schema_keys(v) if 'fields' in v else v['default']
-        return out
-
-    schema_defaults = {s: _schema_keys(sp) for s, sp in schema['sections'].items()}
-    assert schema_defaults == DEFAULT_CONFIG
+    assert schema_defaults() == DEFAULT_CONFIG
     assert validate_config(DEFAULT_CONFIG) is DEFAULT_CONFIG
 
     # Legacy migration covers renamed keys cleanly
@@ -113,12 +104,12 @@ def test_resolve_runtime_config_fills_effective_defaults():
     full = resolve_runtime_config(cfg, da, gulp_size=2**16, n_overlap=512, nfpc=2**18)
 
     # Original dict is not mutated
-    assert cfg['dedoppler']['min_dd'] is None
-    assert cfg['preprocess']['bandpass']['window_size'] is None
+    assert cfg['dedoppler']['min_dd'] == 'auto'
+    assert cfg['preprocess']['bandpass']['window_size'] == 'auto'
     assert cfg['preprocess']['dc_spike']['enabled'] == 'auto'
 
     # Effective runtime defaults are filled in
-    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 1, 'n_avg': 4, 'nfpc': 2**18, 'dc_bin': None}
+    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 1, 'n_avg': 4, 'nfpc': 2**18, 'dc_bin': 'auto'}
     assert full['preprocess']['blank_edges'] == {'n_chan': 32, 'mode': 'coarse', 'nfpc': 2**18}
     assert full['preprocess']['bandpass']['method'] == 'moving_median'
     assert full['preprocess']['bandpass']['window_size'] == 625

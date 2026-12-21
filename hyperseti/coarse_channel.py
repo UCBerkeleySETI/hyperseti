@@ -150,7 +150,8 @@ def gulp_channel_offset(data_array: DataArray) -> int:
     return 0 if fs.start is None else int(fs.start)
 
 
-def check_gulp_size(nfpc: int | None, gulp_size: int, n_chan: int, n_overlap: int = 0) -> None:
+def check_gulp_size(nfpc: int | None, gulp_size: int, n_chan: int, n_overlap: int = 0,
+                    overlap_is_auto: bool = False) -> None:
     """ Warn if the gulp stride does not evenly divide a coarse channel.
 
     ``plan_gulps`` always aligns gulps so none straddle a coarse-channel edge; this
@@ -158,16 +159,23 @@ def check_gulp_size(nfpc: int | None, gulp_size: int, n_chan: int, n_overlap: in
     meaning the final gulp in each coarse channel overlaps more than ``n_overlap``.
     Does nothing if ``nfpc`` is None or a single gulp covers the whole band.
 
+    The search is still correct (hits are owned by the middle of each overlap), so the
+    message is only logged at debug level when the overlap was chosen automatically: the
+    auto overlap almost never divides a coarse channel, and the user did not pick it.
+
     Args:
         nfpc (int or None): fine channels per coarse channel (None if unknown).
         gulp_size (int): channels per gulp.
         n_chan (int): total number of channels.
         n_overlap (int): channels of overlap between consecutive gulps.
+        overlap_is_auto (bool): ``n_overlap`` came from ``auto_overlap`` rather than the
+            user; log at debug level instead of warning.
     """
     if nfpc is None or gulp_size >= n_chan or gulp_size >= nfpc:
         return
     stride = gulp_size - n_overlap
     if stride <= 0 or nfpc % stride != 0:
-        logger.warning(f"gulp_size ({gulp_size}) with overlap ({n_overlap}, step {stride}) does not divide "
+        log = logger.debug if overlap_is_auto else logger.warning
+        log(f"gulp_size ({gulp_size}) with overlap ({n_overlap}, step {stride}) does not divide "
                        f"fine channels per coarse channel ({nfpc}): the final gulp in each coarse channel "
                        f"will shift back to stay within the coarse channel.")

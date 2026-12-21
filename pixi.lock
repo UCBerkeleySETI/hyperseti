@@ -7879,6 +7879,7 @@ packages:
   - pandas>=2.0
   - h5py>=3.8
   - hdf5plugin>=4.0
+  - pyarrow>=14
   - pyyaml>=6.0
   - logbook>=1.4
   - astropy>=6.0

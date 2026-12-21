@@ -6,6 +6,7 @@ from hyperseti.hit_browser import HitBrowser
 import pandas as pd
 from pprint import pprint
 import os
+import shutil
 import h5py
 
 import pytest
@@ -49,10 +50,10 @@ def test_hit_db():
 def test_generate_metadata():
     pprint(generate_metadata())
 
-def test_browser():
+@pytest.mark.parametrize('dbfn', ['test_browser.hitdb', 'test_browser.h5'])   # Parquet, HDF5
+def test_browser(dbfn):
     try:
         # Create a db from a HitBrowser
-        dbfn = 'test_browser.hitdb'
         darr = from_h5(voyager_h5)
         v = pd.read_csv(voyager_csv)
         hb = HitBrowser(darr, v)
@@ -72,11 +73,13 @@ def test_browser():
         # catch exception
         with pytest.raises(FileNotFoundError):
             db = HitDatabase(dbfn, mode='r+')
-            db.h5['test_obs'].attrs['input_filename'] = 'MISSING.DATA'
+            db.add_obs('test_obs', v, input_filename='MISSING.DATA', overwrite=True)
             hb4 = db.browse_obs('test_obs')
             print(hb4.data_array)
     finally:
-        if os.path.exists(dbfn):
+        if os.path.isdir(dbfn):
+            shutil.rmtree(dbfn)
+        elif os.path.exists(dbfn):
             os.remove(dbfn)
 
 def test_col_schema():

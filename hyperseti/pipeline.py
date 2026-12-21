@@ -14,7 +14,7 @@ import pandas as pd
 from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
-from .config import max_boxcar, merge_config, resolve_config
+from .config import config_warnings, is_auto, max_boxcar, merge_config, none_if_auto, resolve_config
 from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_denominator, drift_to_shift
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
@@ -93,9 +93,9 @@ class GulpPipeline(object):
         dd_conf = self.config.setdefault('dedoppler', {})
         self.peaks = create_empty_hits_table(sk_col=(dd_conf.get('kernel', 'dedoppler') == 'ddsk'))
 
-        min_fdistance = hs_conf.get('min_fdistance', None)
+        min_fdistance = hs_conf.get('min_fdistance', 'auto')
         max_dd = dd_conf.get('max_dd', 0.0)
-        if min_fdistance is None:
+        if is_auto(min_fdistance):
             min_fdistance = calc_ndrift(data_array, max_dd)
             hs_conf['min_fdistance'] = min_fdistance
             logger.info(f"GulpPipeline: min_fdistance calculated to be {min_fdistance} bins")
@@ -130,7 +130,7 @@ class GulpPipeline(object):
             # Default: replace the DC spike when the channelisation is known, else skip quietly
             dc_enabled = get_nfpc(self.data_array) is not None
         if dc_enabled:
-            dc_opts = {k: v for k, v in dc_conf.items() if k != 'enabled' and v is not None}
+            dc_opts = {k: v for k, v in dc_conf.items() if k != 'enabled' and not is_auto(v)}
             logger.info("GulpPipeline.preprocess: Removing DC spikes")
             self.data_array = remove_dc_spike(self.data_array, **dc_opts)
 
@@ -141,7 +141,7 @@ class GulpPipeline(object):
                 'n_chan': int(be_conf['n_chan']),
                 'coarse_only': (be_conf.get('mode', 'coarse') != 'gulp'),
             }
-            if be_conf.get('nfpc') is not None:
+            if not is_auto(be_conf.get('nfpc')):
                 be_kwargs['nfpc'] = int(be_conf['nfpc'])
 
         bx_conf = pp_conf.get('blank_extrema', {})
@@ -172,7 +172,7 @@ class GulpPipeline(object):
                 self.data_array, mask=mask, poly_fit=poly_fit,
                 bandpass=bp_conf.get('method', None),
                 bandpass_n_points=bp_conf.get('n_points', 10000),
-                bandpass_window=bp_conf.get('window_size', None),
+                bandpass_window=none_if_auto(bp_conf.get('window_size')),
                 noise=pp_conf.get('noise_model', 'mad'),
                 bandpass_n_iter=int(bp_conf.get('n_iter', 3)),
                 bandpass_clip_sigma=float(bp_conf.get('clip_sigma', 5.0)),
@@ -220,6 +220,7 @@ class GulpPipeline(object):
         kernel = dd_conf.get('kernel', 'dedoppler')
         dd_conf['boxcar_size'] = 1
         dd_conf['apply_smearing_corr'] = False
+        dd_conf['min_dd'] = none_if_auto(dd_conf.get('min_dd'))
 
         if kernel == 'ddsk':
             logger.info("GulpPipeline.dedoppler: Running DDSK dedoppler kernel")
@@ -439,7 +440,7 @@ def auto_overlap(data_array: DataArray, config: dict) -> int:
     """
     dd_conf = config.get('dedoppler', {})
     max_dd = abs(float(dd_conf.get('max_dd', 0.0) or 0.0))
-    min_dd = dd_conf.get('min_dd', None)
+    min_dd = none_if_auto(dd_conf.get('min_dd'))
     dd_abs = max(max_dd, abs(float(min_dd)) if min_dd is not None else 0.0)
     ndrift = calc_ndrift(data_array, dd_abs)
     df = abs(float(data_array.frequency.step.to('Hz').value))
@@ -687,7 +688,7 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
             db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
     elif ftype == 'dat':
         write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
-                  barycentric=out_conf.get('barycentric', True), telescope=out_conf.get('telescope'))
+                  barycentric=out_conf.get('barycentric', True), telescope=none_if_auto(out_conf.get('telescope')))
     elif ftype == 'stamps':
         from .io.stamps import write_stamps
         stamp_conf = out_conf.get('stamps', {}) or {}
@@ -731,11 +732,11 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
     dc = pp.setdefault('dc_spike', {})
     if dc.get('enabled') == 'auto':
         dc['enabled'] = nfpc is not None
-    if dc.get('enabled') and dc.get('nfpc') is None and nfpc is not None:
+    if dc.get('enabled') and is_auto(dc.get('nfpc')) and nfpc is not None:
         dc['nfpc'] = int(nfpc)
 
     be = pp.setdefault('blank_edges', {})
-    if be.get('mode') == 'coarse' and be.get('n_chan', 0) > 0 and be.get('nfpc') is None and nfpc is not None:
+    if be.get('mode') == 'coarse' and be.get('n_chan', 0) > 0 and is_auto(be.get('nfpc')) and nfpc is not None:
         be['nfpc'] = int(nfpc)
 
     if pp.get('normalize', False):
@@ -750,20 +751,20 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
                 sk['n_sigma_lower'] = ns
 
         bp = pp.setdefault('bandpass', {})
-        if bp.get('method') in ('moving_average', 'moving_median') and bp.get('window_size') is None:
+        if bp.get('method') in ('moving_average', 'moving_median') and is_auto(bp.get('window_size')):
             n_pts = int(bp.get('n_points', 10000))
             bp['window_size'] = int(min(max(int(np.ceil(n_pts / max(n_time, 1))), 3), int(gulp_size)))
 
     dd = cfg.setdefault('dedoppler', {})
     max_dd = _plain_number(dd.get('max_dd', 0.0))
     dd['max_dd'] = max_dd
-    if dd.get('min_dd') is None and float(max_dd) >= 0:
+    if is_auto(dd.get('min_dd')) and float(max_dd) >= 0:
         dd['min_dd'] = -abs(float(max_dd))
-    elif dd.get('min_dd') is not None:
+    elif not is_auto(dd.get('min_dd')):
         dd['min_dd'] = _plain_number(dd['min_dd'])
 
     hs = cfg.setdefault('hitsearch', {})
-    if hs.get('min_fdistance') is None:
+    if is_auto(hs.get('min_fdistance')):
         hs['min_fdistance'] = int(calc_ndrift(ds, max_dd))
     else:
         hs['min_fdistance'] = int(hs['min_fdistance'])
@@ -805,6 +806,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             n_boxcar: int | None = None,
             screening: str | dict | None = _KEEP,
             verbose: bool = True,
+            set_values: dict | None = None,
             **overrides) -> HitBrowser:
     """Find ET across all frequency gulps in an input observation.
 
@@ -838,6 +840,8 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             off. Left out, the value in pipeline_config is kept. ``None`` for max_dd,
             threshold, plan and n_boxcar likewise keeps the configured value.
         verbose (bool): emit per-gulp progress logs (False for quiet runs).
+        set_values (dict): config values to set by dotted key, applied after the other
+            overrides, e.g. ``{'preprocess.sk_flag.n_sigma_upper': 8}``.
         ``**overrides``: Any other flat config override accepted by default_config,
             e.g. ``min_dd``, ``kernel``, ``apply_smearing_corr``, ``n_blank``.
 
@@ -855,7 +859,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
     overrides.update({k: v for k, v in named.items() if v is not None})
     if screening is not _KEEP:
         overrides['screening'] = screening
-    config = resolve_config(pipeline_config, **overrides)
+    config = resolve_config(pipeline_config, set_values=set_values, **overrides)
 
     prev_prog_level = proglog.level
     logger_setup = None
@@ -902,6 +906,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             gulp_size = n_chan
 
         whole_coarse = nfpc is not None and 0 < nfpc <= n_chan and gulp_size >= nfpc
+        overlap_is_auto = n_overlap is None or n_overlap == 'auto'
         if gulp_size >= n_chan or whole_coarse:
             n_overlap = 0
         elif n_overlap is None or n_overlap == 'auto':
@@ -909,9 +914,11 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         n_overlap = int(n_overlap)
         config = resolve_runtime_config(config, ds, gulp_size, n_overlap, nfpc=nfpc)
         logger.info(config)
+        for msg in config_warnings(config):
+            logger.warning(f"find_et: {msg}")
 
         # plan_gulps aligns gulps to coarse channels; this warns if stride doesn't divide nfpc
-        check_gulp_size(nfpc, gulp_size, n_chan, n_overlap)
+        check_gulp_size(nfpc, gulp_size, n_chan, n_overlap, overlap_is_auto=overlap_is_auto)
         if gulp_size < n_chan and not whole_coarse and n_overlap >= gulp_size // 2:
             raise ValueError(
                 f"find_et: gulp overlap ({n_overlap} channels) is too large for gulp_size {gulp_size}; "
@@ -959,7 +966,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
 
         screen_conf = config.get('screening', None)
         if screen_conf and screen_conf.get('enabled', False) and screen_conf.get('rules'):
-            tel = screen_conf.get('telescope')
+            tel = none_if_auto(screen_conf.get('telescope'))
             if tel is None:
                 tel = ds.attrs.get('telescope_id', None)
             dframe = screen_hits(
