@@ -26,6 +26,9 @@ from typing import IO
 import pandas as pd
 
 from .io.hit_writers import add_rest_frame_args, format_dat_row, write_dat, write_dat_header
+from .log import get_logger
+
+logger = get_logger('hyperseti.tsdat')
 
 DFCOLS = ["drift_rate", "f_start", "snr", "channel_idx"]
 
@@ -105,13 +108,13 @@ def cmd_tool(args: list[str] | None = None) -> None:
 
     path_csv_file = os.path.abspath(args.csv_file)
     if not exists(path_csv_file):
-        print(f"*** CSV file {args.csv_file} does not exist !", file=sys.stderr)
+        logger.error(f"CSV file {args.csv_file} does not exist")
         parser.print_help(sys.stderr)
         sys.exit(1)
 
     path_h5_file = os.path.abspath(args.h5_file)
     if not exists(path_h5_file):
-        print(f"*** HDF5 file {args.h5_file} does not exist !", file=sys.stderr)
+        logger.error(f"HDF5 file {args.h5_file} does not exist")
         parser.print_help(sys.stderr)
         sys.exit(1)
 
@@ -124,12 +127,12 @@ def cmd_tool(args: list[str] | None = None) -> None:
     df = pd.read_csv(path_csv_file, encoding="utf-8")
     missing = [c for c in DFCOLS if c not in df.columns]
     if missing:
-        print(f"*** CSV file {args.csv_file} is missing columns {missing} !", file=sys.stderr)
+        logger.error(f"CSV file {args.csv_file} is missing columns {missing}")
         sys.exit(1)
     write_dat(df, path_dat_file, path_h5_file, max_drift_rate=args.max_drift_rate,
               obs_length=args.obs_len, rest_frame=args.rest_frame)
     if len(df) < 1:
-        print("*** Empty .dat file written !")
+        logger.warning("Empty .dat file written")
 
 
 if __name__ == '__main__':

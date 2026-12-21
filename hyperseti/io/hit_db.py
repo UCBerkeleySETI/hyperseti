@@ -872,4 +872,9 @@ def cmd_convert(args: list[str] | None = None) -> None:
                    help="Replace observations the destination already holds.")
     a = p.parse_args(args)
     n = convert_hit_database(a.src, a.dst, format=a.format, overwrite_obs=a.overwrite_obs)
-    print(f"Copied {n} observation{'s' if n != 1 else ''} from {a.src} to {a.dst}")
+    prev_level = logger.level
+    try:
+        logger.level = min(logger.level, get_logger('find_et').level)
+        logger.info(f"Copied {n} observation{'s' if n != 1 else ''} from {a.src} to {a.dst}")
+    finally:
+        logger.level = prev_level

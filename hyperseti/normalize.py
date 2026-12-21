@@ -354,7 +354,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
     for ii in range(n_ifs):
         mask_b = mask_2d[ii]
         if flag_fraction_ifs[ii] > 0.98:
-            logger.critical(f"Too much data flagged (beam {ii}: {flag_fraction_ifs[ii]:2.3f}). Ignoring flags for this gulp.")
+            logger.warning(f"Too much data flagged (beam {ii}: {flag_fraction_ifs[ii]:2.3f}). Ignoring flags for this gulp.")
             mask_b = xp.zeros(n_chan, dtype='bool')
 
         d = data_array.data[:, ii]
@@ -372,7 +372,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
                 )
             good_bp = xp.isfinite(bp) & (bp > 0)
             if not bool(good_bp.any()):
-                logger.critical("normalize: bandpass estimate is non-positive everywhere; using unity")
+                logger.warning("normalize: bandpass estimate is non-positive everywhere; using unity")
                 bp = xp.ones_like(bp)
                 good_bp = xp.ones_like(bp, dtype=bool)
             safe_bp = xp.where(good_bp, bp, 1.0).astype(xp.float32)
@@ -389,7 +389,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             rel = xp.where(good_bp[None, :], rel - t_mean, xp.float32(0.0))
             centre, spread = _robust_stats(xp.compress(~mask_eff, rel, axis=1), noise)
             if float(spread) == 0 or not np.isfinite(float(spread)):
-                logger.critical("normalize: zero noise estimate, leaving data unscaled")
+                logger.warning("normalize: zero noise estimate, leaving data unscaled")
                 spread = xp.asarray(1.0)
             med_bp = xp.median(bp[good_bp])
             bp_out = xp.where(good_bp, bp, med_bp)
@@ -421,7 +421,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
                         raw_coeffs = np.pad(raw_coeffs, (poly_fit + 1 - len(raw_coeffs), 0))
                     poly_coeffs = xp.asarray(raw_coeffs[:poly_fit + 1])
                 except (TypeError, ValueError, np.linalg.LinAlgError):
-                    logger.critical("Error encountered in poly fitting!")
+                    logger.error("Error encountered in poly fitting!")
                     poly_coeffs = xp.zeros(poly_fit + 1)
                     fit = xp.zeros(n_chan, dtype='float64')
                 d_poly_ifs[ii] = poly_coeffs
@@ -438,7 +438,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
                 dstd = xp.sqrt(dvar)
 
             if float(dstd) == 0 or not np.isfinite(float(dstd)):
-                logger.critical("normalize: zero noise estimate (constant data?), leaving data unscaled")
+                logger.warning("normalize: zero noise estimate (constant data?), leaving data unscaled")
                 dstd = xp.asarray(1.0)
             d_mean_ifs[ii] = dmean
             d_std_ifs[ii] = dstd

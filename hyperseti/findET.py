@@ -10,8 +10,10 @@ import logbook
 
 from .config import CONFIG_PRESETS, parse_set_values, resolve_config
 from .gpu import require_cupy
-from .log import update_levels
+from .log import get_logger, update_levels
 from .version import HYPERSETI_VERSION
+
+logger = get_logger('find_et')
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -233,7 +235,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         sys.exit(0)
 
     if not args.input_path:
-        print("*** At least one input file must be supplied !", file=sys.stderr)
+        logger.error("At least one input file must be supplied")
         sys.exit(1)
 
     level_map = {"debug": logbook.DEBUG, "info": logbook.INFO, "warning": logbook.WARNING}
@@ -262,7 +264,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
             events_out=events_out, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
         )
         n_events = events['event_id'].nunique() if len(events) else 0
-        print(f"findET: {n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
+        logger.info(f"{n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
         return events
 
     if len(inputs) > 1:
@@ -277,8 +279,9 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
             per_file_type=args.per_file_type if args.out_dir else None,
             overwrite_obs=args.overwrite_obs, **find_et_kwargs,
         )
-        print(f"findET: searched {len(summary)} files; hits -> {out}")
-        print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
+        logger.info(f"Searched {len(summary)} files; hits -> {out}")
+        if not args.quiet:
+            print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
         return summary
 
     from .pipeline import find_et
@@ -288,7 +291,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         gpu_id=args.gpu_id, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
     )
     try:
-        print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")
+        logger.info(f"{len(hit_browser.hit_table)} hits -> {out}")
         if not args.quiet:
             print(hit_browser.hit_table.head(20).to_string())
     finally:

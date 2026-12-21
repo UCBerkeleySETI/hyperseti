@@ -20,7 +20,7 @@ import pandas as pd
 
 from .config import resolve_config
 from .gpu import as_gpu_list
-from .log import get_logger
+from .log import get_logger, set_pipeline_log_level
 
 logger = get_logger('hyperseti.survey')
 
@@ -34,8 +34,7 @@ def _init_worker(gpu_queue, log_level) -> None:
     """Process-pool initializer: claim one GPU for the lifetime of this worker."""
     global _WORKER_GPU
     _WORKER_GPU = gpu_queue.get()
-    from .pipeline import proglog
-    proglog.level = log_level
+    set_pipeline_log_level(log_level)
 
 
 def _search_file(filename: str, config: dict, gpu_id: int | None, find_et_kwargs: dict,

@@ -7,7 +7,7 @@ import importlib
 import sys
 import types
 
-from .log import update_levels, get_logger, set_log_level
+from .log import update_levels, get_logger, get_stage_logger, set_log_level
 from .gpu import HAS_CUPY
 from .version import HYPERSETI_VERSION
 
@@ -58,7 +58,7 @@ _GPU_ONLY = {
     'findET': ('.findET', None),
 }
 
-__all__ = ['update_levels', 'get_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSETI_VERSION',
+__all__ = ['update_levels', 'get_logger', 'get_stage_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSETI_VERSION',
            *_LAZY, *_GPU_ONLY]
 
 

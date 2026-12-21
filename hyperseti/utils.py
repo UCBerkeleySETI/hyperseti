@@ -29,7 +29,7 @@ def attach_gpu_device(new_id: int) -> None:
     try:
         cur_id = cupy.cuda.Device().id
         if new_id == cur_id:
-            logger.info(f"attach_gpu_device: Already using GPU ({new_id})")
+            logger.debug(f"attach_gpu_device: Already using GPU ({new_id})")
         else:  # pragma: no cover
                # (can't run unit test on single-GPU systems)
             cupy.cuda.Device(new_id).use()

@@ -129,7 +129,7 @@ def _route_logs_to_stderr() -> None:
         log.log_to_screen.pop_application()
     except AssertionError:   # another handler was pushed on top; leave the stack alone
         pass
-    handler = logbook.StreamHandler(sys.stderr, bubble=True)
+    handler = logbook.StreamHandler(sys.stderr, bubble=False)
     handler.format_string = log.log_to_screen.format_string
     handler.push_application()
 
