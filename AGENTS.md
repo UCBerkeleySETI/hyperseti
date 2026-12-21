@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Guidance for AI coding agents working **on** the hyperseti code base. To learn how to
-**use** hyperseti (run a search, read hits), read `skills/hyperseti/SKILL.md`. To call it
+Guidance for AI coding agents working on the hyperseti code base. To learn how to
+use hyperseti (run a search, read hits), read `skills/hyperseti/SKILL.md`. To call it
 as a set of tools, use the MCP server (`hyperseti-mcp`, see below).
 
 hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
 radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:
-preprocess (edge preflags, DC spike, SK flagging, bandpass flattening and normalisation),
+preprocess (edge preflags, DC spike, SK flagging, bandpass flattening, and normalization),
 dedoppler, peak finding (optional boxcar trials, iterative blanking), then optional RFI
 screening and cadence (ON/OFF) event search. The config sections follow the same order.
 
@@ -21,7 +21,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 | uv | `uv sync && uv run pytest` | `uv sync --extra cuda12 && uv run --extra cuda12 pytest` |
 
 - The pixi environments are `default` (CPU, tests), `gpu` (CuPy, pycapnp, tests),
-  `mcp` (`gpu` plus the MCP SDK) and `docs`.
+  `mcp` (`gpu` plus the MCP SDK), and `docs`.
 - If this checkout sits inside a larger pixi workspace, running `pixi` from inside the
   repo uses the repo's `[tool.pixi]` tables, not the outer workspace. Pass
   `--manifest-path` to choose the other one.
@@ -39,12 +39,12 @@ There are two supported ways to get a working environment. Both use the repo's o
   without CuPy: keep it passing.
 - Many tests use the Voyager 1 test files (about 50 MB each). `import hyperseti.test_data`
   looks for them in `$HYPERSETI_VOYAGER_DIR`, then `$HYPERSETI_TEST_DATA`, then
-  `../seti_benchmarking/voyager` next to the repo, and **downloads them** from
+  `../seti_benchmarking/voyager` next to the repo, and downloads them from
   bldata.berkeley.edu into the astropy cache if none has them. Set
   `HYPERSETI_VOYAGER_DIR` to a local copy to avoid the download.
 - Run one file while iterating: `pixi run -e gpu pytest test/test_pipeline.py --no-cov -q`.
-- CI: `tests.yml` (CPU, Python 3.11-3.13, uv), `gpu-tests.yml` (self-hosted GPU runner,
-  pixi, pushes to master), `docs.yml`, `release.yml`, `docker.yml`.
+- CI: `tests.yml` (CPU, Python 3.11–3.13, uv), `gpu-tests.yml` (self-hosted GPU runner,
+  pixi, pushes to master), `docs.yml`, `release.yml`, and `docker.yml`.
 
 ## Code layout
 
@@ -74,7 +74,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 - Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with types in parentheses.
   Sphinx uses napoleon with Google style only.
 - Logging uses logbook through `hyperseti.log.get_logger('hyperseti.<module>')`. Do not
-  use `print` in library code. The default handler writes to **stdout**.
+  use `print` in library code. The default handler writes to `stdout`.
 - Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
   (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
 - Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
@@ -95,8 +95,8 @@ There are two supported ways to get a working environment. Both use the repo's o
   identical hit tables. A config change that is meant to change no results must keep it
   passing.
 - Changes to search results (hit counts, S/N, defaults) go under
-  "Search behaviour (changes results)" in `CHANGELOG.md`, under the topmost (unreleased)
-  version heading. Entries are bullets with a bold lead.
+  'Search behaviour (changes results)' in `CHANGELOG.md`, under the topmost (unreleased)
+  version heading. Entries are bullets led by `Name (where):` and a verb.
 - No linter is configured. Match the surrounding style.
 
 ## Traps
@@ -107,15 +107,15 @@ There are two supported ways to get a working environment. Both use the repo's o
   coarse-channel edges. The default is `preprocess.normalize.bandpass.method: moving_median`.
 - `find_et()` returns a `HitBrowser` that keeps the input file open. Use it as a context
   manager or call `.close()`.
-- A new hit database (`.hitdb`) is a **directory** of Parquet files, not a file: clean it up
+- A new hit database (`.hitdb`) is a directory of Parquet files, not a file: clean it up
   with `shutil.rmtree`, not `os.remove`. Names ending in `.h5` / `.hdf5`, and existing HDF5
   databases, use the older one-file HDF5 layout (`HitDatabase.format` says which).
-- S/N in hyperseti is the dedoppler path sum of normalised data divided by sqrt(N_time).
+- S/N in hyperseti is the dedoppler path sum of normalized data divided by sqrt(N_time).
   It is not directly comparable with turboSETI or seticore S/N.
 
 ## MCP server
 
-`hyperseti-mcp` exposes searches, hit tables, screening and plots as MCP tools over
+`hyperseti-mcp` exposes searches, hit tables, screening, and plots as MCP tools over
 stdio. From a clone, run it with `pixi run -e mcp hyperseti-mcp` or
 `uv run --extra mcp --extra cuda12 hyperseti-mcp`.
 Set `HYPERSETI_MCP_ROOTS` (paths separated by `:`) to limit which directories it may read and
