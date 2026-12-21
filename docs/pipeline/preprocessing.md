@@ -159,7 +159,7 @@ IQRM's value is on bands where the amount of interference varies, where a single
 the wrong place for part of the band. Note that at the default `threshold: 3` it flags about 0.7% of
 channels of pure Gaussian noise per run, so about 1.5% with `statistic: sk`. On the Voyager file it flags
 2.1% of channels with `sk` and 1.1% with `cv`, mostly from that floor; since flagged channels only leave
-the noise statistics, this changes the hit S/N by about 1%. Combining `sk` with `iqrm` on SK puts two
+the noise statistics, this changes the hit S/N of Voyager's signals by 1–2%. Combining `sk` with `iqrm` on SK puts two
 thresholds on one statistic, and `hyperseti_check_config` warns that it is mostly redundant.
 
 [SumThreshold](https://ui.adsabs.harvard.edu/abs/2010MNRAS.405..155O/abstract) (Offringa et al. 2010),
