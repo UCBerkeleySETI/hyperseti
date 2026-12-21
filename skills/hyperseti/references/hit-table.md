@@ -12,7 +12,7 @@ on the config (kernel, bandpass method, block SK, screening).
 | `f_corrected` | MHz | `f_start` in `output.rest_frame` (barycentric by default, or lsrk; equals `f_start` for topocentric or when the source position / telescope is unknown). Frame and v_corr in `hits.attrs['rest_frame']`, `['v_corr']` |
 | `f_end` | MHz | Frequency at the centre of the last time step |
 | `drift_rate` | Hz/s | Doppler drift rate |
-| `snr` | - | Dedoppler path sum of normalised data / sqrt(N_time). Not comparable with turboSETI/seticore S/N |
+| `snr` | - | Dedoppler path sum of normalized data / sqrt(N_time). Not comparable with turboSETI/seticore S/N |
 | `boxcar_size` | channels | Width of the boxcar that found the hit |
 | `channel_idx` | channel | Absolute channel index of `f_start` in the file |
 | `gulp_channel_idx` | channel | Channel index inside its gulp |
@@ -23,14 +23,14 @@ on the config (kernel, bandpass method, block SK, screening).
 | `signal_extent` | Hz | Width of the signal |
 | `t_start`, `t_end` | MJD | Start and end of the track |
 | `duration` | s | Track duration |
-| `coarse_channel`, `coarse_channel_idx` | - | Coarse channel (-1 if unknown) |
+| `coarse_channel`, `coarse_channel_idx` | - | Coarse channel (−1 if unknown) |
 
 ## Header and pipeline bookkeeping
 
 `telescope_id`, `machine_id`, `nfpc`, `n_integration`, `blank_count`, `n_blank`,
 `gulp_idx`, `gulp_size`, `hits_in_gulp`, `bandpass`, and per beam `b{X}_gulp_mean`,
 `b{X}_gulp_std`, `b{X}_gulp_flag_frac`. A `poly` bandpass adds `n_poly` and
-`b{X}_gulp_poly_c{Y}`; a moving bandpass adds `bandpass_window`, `b{X}_bp_centre` and
+`b{X}_gulp_poly_c{Y}`; a moving bandpass adds `bandpass_window`, `b{X}_bp_centre`, and
 `b{X}_bp_spread`.
 
 ## RFI features
@@ -56,4 +56,4 @@ flag_frac=32, multibeam=64, beam_contrast=128`.
 ## Cadence events
 
 `find_events` and `find_et_cadence` return one row per (event, ON scan) with `event_id`,
-`scan_idx` and `filename` added to the hit columns.
+`scan_idx`, and `filename` added to the hit columns.

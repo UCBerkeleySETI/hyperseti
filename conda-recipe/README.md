@@ -1,12 +1,12 @@
 ## Conda recipes
 
-Recipe for building conda package. From the repository root directory, run:
+This recipe builds the conda package. From the repository root directory, run:
 
 ```
 conda-build conda-recipe -c conda-forge
 ```
 
-Upload to [anaconda/technosignatures](https://anaconda.org/technosignatures/hyperseti) channel:
+To upload the package to the [anaconda/technosignatures](https://anaconda.org/technosignatures/hyperseti) channel, run:
 
 ```
 anaconda login
