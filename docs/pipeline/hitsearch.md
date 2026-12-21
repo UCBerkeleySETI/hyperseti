@@ -87,7 +87,7 @@ Blanking stops early if an iteration finds no new hits, and each hit records the
 ## Hit table columns
 
 `find_et` returns every hit in one Pandas DataFrame, sorted by decreasing S/N. The columns fall into the
-groups below; the [hit database schema](../usage/hit_db.md#database-schema) gives the data type and units of each.
+groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) gives the data type and units of each.
 
 | Group | Columns |
 |---|---|
@@ -110,4 +110,4 @@ The interference features describe each hit's drift path in the raw data:
 * `flag_frac`: the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
 * `blk_sk` and `in_bb_segment`: the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
 
-To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.md) that `find_et` returns.
+To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.ipynb) that `find_et` returns.

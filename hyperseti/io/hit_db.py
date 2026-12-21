@@ -16,7 +16,7 @@ API, ``HitDatabase``:
   with one group per observation and one dataset per column.
 
 ``convert_hit_database()`` (and the ``hyperseti_convert_hitdb`` command) converts between them.
-See docs/usage/hit_db.md for the full description of both layouts.
+See docs/usage/hit_db.ipynb for the full description of both layouts.
 """
 from __future__ import annotations
 

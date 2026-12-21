@@ -12,7 +12,7 @@ in this order, each switched on by a key in `config['preprocess']` (steps 1, 2, 
 6. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
 
 Steps 2 and 6 run only when `normalize` is `True`, because both depend on the normalization statistics.
-The [defaults](../usage/config.md#defaults-full-canonical-schema) section lists every setting and its default.
+The [default settings](../usage/config.ipynb#the-default-settings) section lists every setting and its default.
 
 ## DC spike removal
 
@@ -154,7 +154,7 @@ coefficients (`b0_gulp_poly_c0`, ...).
 Bandpass removal works best when each gulp is much smaller than a coarse channel. `find_et` never lets a
 gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
-gulp edge (`pipeline.gulp_size` and `pipeline.n_overlap`; see the [defaults](../usage/config.md#defaults-full-canonical-schema)). Set the size with the `gulp_size`
+gulp edge (`pipeline.gulp_size` and `pipeline.n_overlap`; see [gulps and overlap](../usage/config.ipynb#gulps-and-overlap)). Set the size with the `gulp_size`
 argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 
@@ -176,7 +176,7 @@ config['preprocess']['blk_sk'] = {'n_chan_subband': 8192, 'n_dilate': 3, 'z_det'
 ```
 
 Block SK does not change the data. Instead, it adds the `blk_sk` and `in_bb_segment` columns to each hit,
-which [screening](../usage/screening.md) rules use to reject interference.
+which [screening](../usage/screening.ipynb) rules use to reject interference.
 
 ## Blanking
 

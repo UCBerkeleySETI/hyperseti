@@ -75,8 +75,8 @@ There are two supported ways to get a working environment. Both use the repo's o
 - Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
   (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
 - Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
-  in `config_schema.yml` (type, default, description), and `docs/usage/config.md`
-  (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
+  in `config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
+  notebook (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
   errors. Renaming or moving a key also needs a `Move` in `LEGACY_MOVES` (or a custom step
   in `migrate_config`), so old YAML files and configs stored in hit databases still load
   with a `DeprecationWarning`; do not silently drop legacy keys.
