@@ -45,12 +45,19 @@ recovers those hits.
 ## Boxcar trials and merging
 
 A signal that is wider than one channel has a lower S/N in any single channel. Boxcar trials recover that
-S/N by summing adjacent channels. With `config['pipeline']['n_boxcar'] = N`, the pipeline runs the dedoppler
-once per gulp, then filters the dedoppler plane and runs hitsearch for boxcar widths of 1, 2, 4, ...,
-2^(N-1) channels, so extra widths cost a filter pass each rather than a dedoppler. The filtered sums are
-scaled so the noise level, and therefore the threshold, stays the same.
+S/N by summing adjacent channels. With `config['hitsearch']['boxcar_search'] = {'enabled': True,
+'n_trials': N}`, the pipeline runs the dedoppler once per gulp, then filters the dedoppler plane and runs
+hitsearch for boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, so extra widths cost a filter pass each
+rather than a dedoppler. The filtered sums are scaled so the noise level, and therefore the threshold, stays
+the same.
 
-The same signal is often found in several boxcar trials. With `merge_boxcar_trials: True` (the default),
+The boxcar search is off by default, and the `wideband` preset turns it on with 10 trials. It is now mostly
+superseded by the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction), which
+recovers the S/N that a drifting signal loses within one integration, the main reason boxcar trials were
+run. Boxcar trials still help with signals that are intrinsically wider than a channel, but may be removed
+in a later version.
+
+The same signal is often found in several boxcar trials. With `hitsearch.merge_duplicates: true` (the default),
 the pipeline merges them: it takes hits in order of decreasing S/N and drops any other hit in the same beam
 whose drift-rate index and channel index are both within `w + 1` of it, where `w` is the larger of the two
 boxcar widths. Each hit records the width that found it as `boxcar_size`.
@@ -79,20 +86,19 @@ again. In the example below, blanking the brightest hit reveals the weaker hits 
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`blank_hits: {'n_blank': 4, 'padding': 16}`), where `N` is the
-number of search iterations and `P` is the number of extra channels blanked either side of each hit's drift path,
-beyond the hit's [signal extent](#signal-extent). Set `blank_hits: None` (or `n_blank=1`) to turn it off. The older form, `config['pipeline']['n_blank'] = N` with a padding of 4 channels,
-still works, but `blank_hits` takes precedence. Blanking stops early if an iteration finds no new hits, and
-each hit records the iteration that found it as `blank_count`.
+Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
+maximum number of search iterations and `padding` is the number of extra channels blanked either side of each hit's drift path,
+beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
+Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.
 
 ## Hit table columns
 
 `find_et` returns every hit in one Pandas DataFrame, sorted by decreasing S/N. The columns fall into the
-groups below; the [hit database schema](../usage/hit_db.md#database-schema) gives the data type and units of each.
+groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) gives the data type and units of each.
 
 | Group | Columns |
 |---|---|
-| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `snr`, and `ddsk` when `kernel: 'ddsk'` |
+| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `f_corrected` (MHz, `f_start` in `output.rest_frame`), `snr`, and `ddsk` when `kernel: 'ddsk'` |
 | Position | `channel_idx` (in the file), `gulp_channel_idx` (in the gulp), `beam_idx`, `driftrate_idx` |
 | Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
 | Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
@@ -104,6 +110,20 @@ groups below; the [hit database schema](../usage/hit_db.md#database-schema) give
 The coarse-channel columns are -1 when hyperseti cannot determine the number of fine channels per coarse
 channel (see [DC spike removal](preprocessing.md#dc-spike-removal)).
 
+`f_corrected` is `f_start` referred to the rest frame in `output.rest_frame`: `barycentric` (the default,
+the solar system barycentre), `lsrk` (the kinematic local standard of rest, in which the barycentre moves at
+20 km/s towards RA 18h, Dec +30° (B1900), as defined by astropy's `LSRK` frame) or `topocentric` (the
+telescope, so `f_corrected` equals `f_start`). The LSRK frequency applies the barycentric Doppler factor and
+then the LSRK one, `f_lsrk = f_topo / ((1 + v_bary/c)(1 + v_off/c))`, where `v_off` is the LSRK radial
+velocity of an object at rest at the barycentre (±20 km/s at most). One
+correction is computed for the observation midpoint, `f_corrected = f_start / (1 + v_corr / c)`, and drift
+rates are not corrected. The frame actually applied and `v_corr` (m/s) are in the table's
+`attrs['rest_frame']` and `attrs['v_corr']`, and are stored with the observation in a hit database. The
+barycentric correction needs the source position and a known telescope; without them, as for most
+simulated data, `f_corrected` equals `f_start` and `attrs['rest_frame']` is `topocentric`. The
+`Corrected_Frequency` column of `.dat` files is the same value, and `tsdat`, `hsconvert` and `findET` take
+`--rest-frame barycentric|lsrk|topocentric` (`--no-barycentric` still works and means `topocentric`).
+
 The interference features describe each hit's drift path in the raw data:
 
 * `power`: the mean excess power per time sample, in the input data units.
@@ -111,4 +131,4 @@ The interference features describe each hit's drift path in the raw data:
 * `flag_frac`: the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
 * `blk_sk` and `in_bb_segment`: the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
 
-To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.md) that `find_et` returns.
+To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.ipynb) that `find_et` returns.

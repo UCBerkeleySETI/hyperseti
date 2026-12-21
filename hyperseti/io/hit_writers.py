@@ -192,33 +192,64 @@ def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float,
     return np.minimum(fa, fb), np.maximum(fa, fb)
 
 
+def _resolve_rest_frame(rest_frame: str | None, barycentric: bool) -> str:
+    """``rest_frame`` if given, else the frame the legacy ``barycentric`` flag selects."""
+    from ..barycentric import check_rest_frame
+    return check_rest_frame(rest_frame if rest_frame is not None
+                            else ('barycentric' if barycentric else 'topocentric'))
+
+
+def add_rest_frame_args(parser) -> None:
+    """Add ``--rest-frame`` (alias ``--restframe``) and the legacy ``--no-barycentric`` to a CLI.
+
+    Both set ``args.rest_frame``; ``--no-barycentric`` means ``--rest-frame topocentric``.
+
+    Args:
+        parser (argparse.ArgumentParser): parser to extend.
+    """
+    from ..barycentric import REST_FRAMES
+    parser.add_argument('--rest-frame', '--restframe', dest='rest_frame', choices=REST_FRAMES,
+                        default='barycentric',
+                        help=".dat: frame of Corrected_Frequency (default: barycentric; "
+                             "topocentric writes the uncorrected frequency)")
+    parser.add_argument('--no-barycentric', dest='rest_frame', action='store_const', const='topocentric',
+                        help="Same as --rest-frame topocentric (kept for older scripts)")
+
+
 def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool = True,
-                            telescope: str | int | None = None) -> tuple[np.ndarray, bool]:
-    """ Corrected_Frequency for .dat files: barycentric frequency if it can be computed
+                            telescope: str | int | None = None,
+                            rest_frame: str | None = None) -> tuple[np.ndarray, bool]:
+    """ Corrected_Frequency for .dat files: the frequency in the chosen rest frame
 
     Args:
         f_topo (np.ndarray): topocentric frequencies, in MHz.
         ds (DataArray): input data, for the source position, telescope and observation
             midpoint (see hyperseti.barycentric.barycentric_velocity).
-        barycentric (bool): apply the correction; if False, return f_topo unchanged.
+        barycentric (bool): legacy switch, used when ``rest_frame`` is None: True means
+            'barycentric', False 'topocentric'.
         telescope (str, int or None): telescope name or sigproc ID, overriding the file's
             telescope_id (None: use the file's).
+        rest_frame (str or None): 'barycentric', 'lsrk' or 'topocentric' (overrides ``barycentric``).
 
     Returns:
         (f_corr, corrected): f_corr equals f_topo, with one warning, when the source
-        position or telescope is unknown (or barycentric is False, without a warning).
+        position or telescope is unknown (or the frame is 'topocentric', without a warning).
+
+    Raises:
+        ValueError: unknown rest frame.
     """
-    if not barycentric:
+    frame = _resolve_rest_frame(rest_frame, barycentric)
+    if frame == 'topocentric':
         return np.asarray(f_topo, dtype='float64'), False
-    from ..barycentric import barycentric_velocity, barycentric_frequency, BarycentricUnavailable
+    from ..barycentric import rest_frame_velocity, rest_frame_frequency, BarycentricUnavailable
     try:
-        v = barycentric_velocity(ds, telescope=telescope)
+        v = rest_frame_velocity(ds, frame, telescope=telescope)
     except BarycentricUnavailable as e:
         logger.warning(f"Corrected_Frequency written equal to Uncorrected_Frequency: "
-                       f"no barycentric correction ({e})")
+                       f"no {frame} correction ({e})")
         return np.asarray(f_topo, dtype='float64'), False
-    logger.info(f"Barycentric correction: v_corr = {v.to('m/s').value:.3f} m/s")
-    return barycentric_frequency(np.asarray(f_topo, dtype='float64'), v), True
+    logger.info(f"{frame.capitalize()} correction: v_corr = {v.to('m/s').value:.3f} m/s")
+    return rest_frame_frequency(np.asarray(f_topo, dtype='float64'), v), True
 
 
 DAT_COLUMNS = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corrected_Frequency",
@@ -269,7 +300,7 @@ def format_dat_row(tophit_count: int, drift_rate: float, snr: float, f_start: fl
 def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
               max_drift_rate: float | u.Quantity | None=None,
               extra_columns: bool=False, barycentric: bool=True, obs_length: float | None=None,
-              telescope: str | int | None=None) -> None:
+              telescope: str | int | None=None, rest_frame: str | None=None) -> None:
     """ Write hits as a turboSETI-format .dat file
 
     Args:
@@ -281,8 +312,12 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
         extra_columns (bool): append seticore2-style BlkSK and SK columns
                               (from blk_sk and hit_sk). Off by default, as turboSETI
                               tools expect exactly 12 columns.
-        barycentric (bool): write the barycentric frequency in Corrected_Frequency
-                            (needs the source position and a known telescope)
+        barycentric (bool): legacy switch, used when ``rest_frame`` is None: True writes
+                            the barycentric frequency in Corrected_Frequency (needs the
+                            source position and a known telescope), False the topocentric
+        rest_frame (str): 'barycentric', 'lsrk' or 'topocentric' frame for Corrected_Frequency.
+                          A hit table that already has ``f_corrected`` in that frame
+                          (``hits.attrs['rest_frame']``, set by find_et) is used as is.
         obs_length (float): observation length (s) for the header. Defaults to
                             N_time * tsamp of the data.
         telescope (str or int): telescope name or sigproc ID, overriding the file's
@@ -291,7 +326,7 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
     Notes:
         Uncorrected_Frequency is the frequency at the first timestep (f_start).
         Corrected_Frequency is f_start / (1 + v_corr / c), with v_corr from
-        hyperseti.barycentric at the observation midpoint.
+        hyperseti.barycentric.rest_frame_velocity at the observation midpoint.
         freq_start / freq_end are the lowest / highest channel-centre frequency the signal
         occupies: the drift path plus extent_lower / extent_upper (signal_frequency_range).
         Index is the channel index within the coarse channel.
@@ -313,8 +348,13 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
         cc, idx = _coarse_index(hits, md['nfpc'])
         f_start = hits['f_start'].to_numpy(dtype='float64')
         f_lo, f_hi = signal_frequency_range(hits, md['n_time'], md['tsamp'], md['foff'])
-        f_corr, _ = dat_corrected_frequency(f_start, ds, barycentric=barycentric and len(hits) > 0,
-                                            telescope=telescope)
+        frame = _resolve_rest_frame(rest_frame, barycentric)
+        if 'f_corrected' in hits.columns and hits.attrs.get('rest_frame') == frame:
+            f_corr = hits['f_corrected'].to_numpy(dtype='float64')
+        elif len(hits) == 0:
+            f_corr = f_start
+        else:
+            f_corr, _ = dat_corrected_frequency(f_start, ds, telescope=telescope, rest_frame=frame)
         n_per_cc = pd.Series(cc).map(pd.Series(cc).value_counts()).to_numpy()
 
         with open(filename, 'w') as fh:

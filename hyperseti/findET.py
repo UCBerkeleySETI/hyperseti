@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import logbook
 
-from .config import CONFIG_PRESETS, resolve_config
+from .config import CONFIG_PRESETS, parse_set_values, resolve_config
 from .gpu import require_cupy
 from .log import update_levels
 from .version import HYPERSETI_VERSION
@@ -68,6 +68,9 @@ def build_parser() -> ArgumentParser:
                         "Default: standard (cadence with --cadence).")
 
     g = p.add_argument_group("search overrides (applied on top of the config)")
+    g.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE",
+                   help="Set any config option by dotted key, e.g. --set dedoppler.plan=optimal "
+                        "(repeatable; VALUE is parsed as YAML). Applied after the flags below.")
     g.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
     g.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
     g.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
@@ -81,6 +84,10 @@ def build_parser() -> ArgumentParser:
                    help="Screening rule set: a bundled name (e.g. gbt_seticore2) or a YAML path.")
     g.add_argument("--screening-drop", action="store_true",
                    help="Drop screened hits instead of flagging them.")
+    g.add_argument("--rest-frame", "--restframe", dest="rest_frame", default=None,
+                   choices=["barycentric", "lsrk", "topocentric"],
+                   help="Frame of the f_corrected column and of .dat Corrected_Frequency "
+                        "(output.rest_frame; default barycentric).")
 
     g = p.add_argument_group("gulps and hardware")
     g.add_argument("--gulp_exponent", "-z", type=int, default=None,
@@ -102,8 +109,9 @@ def build_parser() -> ArgumentParser:
                    help="With several inputs: also write one file per input here (see --per-file-type).")
     g.add_argument("--per-file-type", choices=('csv', 'dat', 'hits'), default='csv',
                    help="Type of the per-input files written to --out-dir. Default: csv.")
-    g.add_argument("--no-overwrite-obs", dest="overwrite_obs", action="store_false",
-                   help="Fail instead of replacing an observation already in the hit database.")
+    g.add_argument("--no-overwrite-obs", dest="overwrite_obs", action="store_false", default=None,
+                   help="Fail instead of replacing an observation already in the hit database "
+                        "(sets output.hit_database.overwrite_obs: false).")
 
     g = p.add_argument_group("cadence search")
     g.add_argument("--cadence", type=str, default=None,
@@ -122,6 +130,9 @@ def build_parser() -> ArgumentParser:
                    help="Logger names to set to DEBUG level.")
     g.add_argument("--logfile", "-L", type=str, default=None,
                    help="Also write the log to this file (single-file searches).")
+    g.add_argument("--log-config", action="store_true",
+                   help="Write the full resolved config (including defaults) to <output>.yaml "
+                        "(single-file searches).")
     g.add_argument("--quiet", "-q", action="store_true", help="Only print warnings and the summary.")
     p.add_argument("--version", "-v", default=False, action="store_true",
                    help="Display version ID and exit to O/S.")
@@ -133,8 +144,8 @@ def build_config(args: Namespace) -> dict:
 
     With neither --config nor --preset, the preset is ``'cadence'`` if --cadence is given
     and ``'standard'`` otherwise. Search overrides (--max-dd, --min-dd, --kernel, --plan,
-    --smearing-corr, --threshold, --n-boxcar, --screening, --screening-drop) replace the
-    config's values when given.
+    --smearing-corr, --threshold, --n-boxcar, --rest-frame, --screening, --screening-drop) replace the
+    config's values when given, and --set KEY=VALUE options are applied after them.
 
     Args:
         args (Namespace): Parsed arguments from build_parser().
@@ -152,13 +163,20 @@ def build_config(args: Namespace) -> dict:
         ('smearing_corr', 'apply_smearing_corr'),
         ('threshold', 'threshold'),
         ('n_boxcar', 'n_boxcar'),
+        ('rest_frame', 'rest_frame'),
     ):
         val = getattr(args, attr, None)
         if val is not None:
             overrides[key] = val
-    config = resolve_config(args.config, preset=preset, **overrides)
+    set_values = parse_set_values(getattr(args, 'set_values', None))
+    config = resolve_config(args.config, preset=preset, set_values=set_values, **overrides)
     if args.screening is not None:
-        config['screening'] = {'rules': args.screening, 'drop': bool(args.screening_drop)}
+        config['screening'] = {
+            **config.get('screening', {}),
+            'enabled': True,
+            'rules': args.screening,
+            'drop': bool(args.screening_drop),
+        }
     elif getattr(args, 'screening_drop', False) and isinstance(config.get('screening'), dict):
         config['screening']['drop'] = True
     return config
@@ -266,8 +284,8 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
     from .pipeline import find_et
     hit_browser = find_et(
         inputs[0], config, filename_out=out, filetype_out=args.output_type,
-        log_output=args.logfile if args.logfile else False, gpu_id=args.gpu_id,
-        overwrite_obs=args.overwrite_obs, **find_et_kwargs,
+        log_config=args.log_config, log_output=args.logfile if args.logfile else False,
+        gpu_id=args.gpu_id, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
     )
     try:
         print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")

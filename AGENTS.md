@@ -1,0 +1,123 @@
+# AGENTS.md
+
+Guidance for AI coding agents working **on** the hyperseti code base. To learn how to
+**use** hyperseti (run a search, read hits), read `skills/hyperseti/SKILL.md`. To call it
+as a set of tools, use the MCP server (`hyperseti-mcp`, see below).
+
+hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
+radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:
+preprocess (edge preflags, DC spike, SK flagging, bandpass flattening and normalisation),
+dedoppler, peak finding (optional boxcar trials, iterative blanking), then optional RFI
+screening and cadence (ON/OFF) event search. The config sections follow the same order.
+
+## Environments
+
+There are two supported ways to get a working environment. Both use the repo's own
+`pyproject.toml`.
+
+| Tool | CPU | GPU (CUDA 12 driver) |
+|---|---|---|
+| pixi | `pixi run test` | `pixi run -e gpu test` |
+| uv | `uv sync && uv run pytest` | `uv sync --extra cuda12 && uv run --extra cuda12 pytest` |
+
+- The pixi environments are `default` (CPU, tests), `gpu` (CuPy, pycapnp, tests),
+  `mcp` (`gpu` plus the MCP SDK) and `docs`.
+- If this checkout sits inside a larger pixi workspace, running `pixi` from inside the
+  repo uses the repo's `[tool.pixi]` tables, not the outer workspace. Pass
+  `--manifest-path` to choose the other one.
+- After changing dependencies in `pyproject.toml`, update both lockfiles:
+  `pixi install -e <env>` (rewrites `pixi.lock`) and `uv lock` (rewrites `uv.lock`).
+  CI runs `uv sync --locked`, so a stale `uv.lock` fails CI.
+
+## Tests
+
+- `test/` is flat (`test_*.py`). pytest settings live in `pyproject.toml`
+  (`addopts = "--verbose --cov=hyperseti"`); add `--no-cov` for faster local runs.
+- Without CuPy, `test/conftest.py` skips the GPU-only modules listed in
+  `GPU_ONLY_MODULES`. Single GPU tests use `pytest.mark.skipif(not HAS_CUPY, ...)`.
+  `test/test_cpu_only.py` checks that the CPU-only surface still imports and works
+  without CuPy: keep it passing.
+- Many tests use the Voyager 1 test files (about 50 MB each). `import hyperseti.test_data`
+  looks for them in `$HYPERSETI_VOYAGER_DIR`, then `$HYPERSETI_TEST_DATA`, then
+  `../seti_benchmarking/voyager` next to the repo, and **downloads them** from
+  bldata.berkeley.edu into the astropy cache if none has them. Set
+  `HYPERSETI_VOYAGER_DIR` to a local copy to avoid the download.
+- Run one file while iterating: `pixi run -e gpu pytest test/test_pipeline.py --no-cov -q`.
+- CI: `tests.yml` (CPU, Python 3.11-3.13, uv), `gpu-tests.yml` (self-hosted GPU runner,
+  pixi, pushes to master), `docs.yml`, `release.yml`, `docker.yml`.
+
+## Code layout
+
+| Path | What it holds |
+|---|---|
+| `hyperseti/__init__.py` | Public API. Most names load lazily (PEP 562); GPU-only names are in `_GPU_ONLY` |
+| `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
+| `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
+| `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
+| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`), `pad_flags` |
+| `hyperseti/preflag.py`, `flags/*.yaml` | Preflag frequency ranges and flag files (bundled `gbt_known_rfi`) |
+| `hyperseti/barycentric.py` | Rest frames (`REST_FRAMES`, `rest_frame_velocity`, `add_rest_frame` for the `f_corrected` column) |
+| `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
+| `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
+| `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
+| `hyperseti/screening.py`, `rules/*.yaml` | Rule-based RFI screening |
+| `hyperseti/cadence.py`, `cadence_cluster.py` | ON/OFF cadence event search (seticore-style and HDBSCAN) |
+| `hyperseti/survey.py` | Multi-file searches (`find_et_batch`, `run_cadence`) |
+| `hyperseti/findET.py`, `convert.py`, `tsdat.py`, `check_config.py` | CLI tools |
+| `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`) |
+| `docs/` | Sphinx + MyST docs; `docs/usage/` is the user guide |
+
+## Conventions
+
+- `from __future__ import annotations`, PEP 604 unions, and CuPy/setigen/matplotlib
+  types imported under `TYPE_CHECKING`.
+- Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with types in parentheses.
+  Sphinx uses napoleon with Google style only.
+- Logging uses logbook through `hyperseti.log.get_logger('hyperseti.<module>')`. Do not
+  use `print` in library code. The default handler writes to **stdout**.
+- Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
+  (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
+- Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
+  in `config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
+  notebook (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
+  errors. Renaming or moving a key also needs a `Move` in `LEGACY_MOVES` (or a custom step
+  in `migrate_config`), so old YAML files and configs stored in hit databases still load
+  with a `DeprecationWarning`; do not silently drop legacy keys.
+- Values derived from the data or header are the string `'auto'` (schema type `auto`), not
+  `None`; `None` is only an input alias. Code that passes a config value on to a function
+  expecting `None` must use `none_if_auto()` / `is_auto()` from `hyperseti.config`.
+- A step that chooses between algorithms has a `method` key and one options block per
+  algorithm, listed under `methods:` beside `fields:` in the schema. Only the selected
+  block is used; `hyperseti_check_config` folds the others. `GulpPipeline.preprocess()`
+  calls one method per step (`_preflag`, `_dc_spike`, `_flag`, `_normalize`, ...), each
+  reading only its own config node; keep new steps in that pattern.
+- Golden test: `test/test_config_v2_pipeline.py` checks that old and new configs give
+  identical hit tables. A config change that is meant to change no results must keep it
+  passing.
+- Changes to search results (hit counts, S/N, defaults) go under
+  "Search behaviour (changes results)" in `CHANGELOG.md`, under the topmost (unreleased)
+  version heading. Entries are bullets with a bold lead.
+- No linter is configured. Match the surrounding style.
+
+## Traps
+
+- The dedoppler plane needs about `N_drift x N_chan x 4` bytes of GPU memory; reduce
+  `gulp_size` rather than raising limits when a test runs out of memory.
+- Without bandpass flattening, real Green Bank data gives hundreds of false hits at the
+  coarse-channel edges. The default is `preprocess.normalize.bandpass.method: moving_median`.
+- `find_et()` returns a `HitBrowser` that keeps the input file open. Use it as a context
+  manager or call `.close()`.
+- A new hit database (`.hitdb`) is a **directory** of Parquet files, not a file: clean it up
+  with `shutil.rmtree`, not `os.remove`. Names ending in `.h5` / `.hdf5`, and existing HDF5
+  databases, use the older one-file HDF5 layout (`HitDatabase.format` says which).
+- S/N in hyperseti is the dedoppler path sum of normalised data divided by sqrt(N_time).
+  It is not directly comparable with turboSETI or seticore S/N.
+
+## MCP server
+
+`hyperseti-mcp` exposes searches, hit tables, screening and plots as MCP tools over
+stdio. From a clone, run it with `pixi run -e mcp hyperseti-mcp` or
+`uv run --extra mcp --extra cuda12 hyperseti-mcp`.
+Set `HYPERSETI_MCP_ROOTS` (paths separated by `:`) to limit which directories it may read and
+write. Its tests are in `test/test_mcp_server.py` and are skipped when the `mcp` package
+is missing.

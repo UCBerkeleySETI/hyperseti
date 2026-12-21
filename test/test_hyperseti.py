@@ -192,7 +192,6 @@ def test_find_et():
         'preprocess': {
             'sk_flag': True,
             'normalize': True,
-            'n_poly': 5,
             'dc_spike': True,                   # test file has a DC spike at the coarse channel centre
             'blank_extrema': {'threshold': 10000},
             'blank_edges': {'n_chan': 16384}

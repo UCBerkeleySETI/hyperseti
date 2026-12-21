@@ -43,8 +43,12 @@ def test_default_and_resolve_config(tmp_path):
     cfg = default_config('wideband', max_dd=4.5, threshold=12.0, n_blank=2, screening='gbt_seticore2')
     assert cfg['dedoppler']['max_dd'] == 4.5
     assert cfg['hitsearch']['threshold'] == 12.0
-    assert cfg['pipeline']['blank_hits']['n_blank'] == 2
-    assert cfg['screening'] == {'rules': 'gbt_seticore2', 'drop': False}
+    assert cfg['hitsearch']['iterative_blanking']['enabled'] is True
+    assert cfg['hitsearch']['iterative_blanking']['max_iter'] == 2
+    assert cfg['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
+    assert cfg['screening'] == {
+        'enabled': True, 'rules': 'gbt_seticore2', 'drop': False, 'reject_nan': True,
+    }
 
     yaml_path = tmp_path / "custom.yaml"
     yaml_path.write_text("dedoppler:\n  max_dd: 3.0\n")

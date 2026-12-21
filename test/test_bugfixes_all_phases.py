@@ -375,7 +375,8 @@ def test_bug12_blank_hits_blank_mask_updates_ddsk_and_n_valid():
         x[t, 0, 504 + t] += 150.0
     da = _make_da(x, df=1.0, dt=1.0)
     cfg = {
-        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': 'moving_average', 'bandpass_window': 128},
+        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': 'moving_average',
+                       'bandpass_window': 128, 'noise': 'std'},
         'dedoppler': {'kernel': 'ddsk', 'max_dd': 1.5, 'plan': 'optimal', 'apply_smearing_corr': False},
         'hitsearch': {'threshold': 10.0, 'min_fdistance': 16},
         'pipeline': {'n_blank': 2, 'blank_hits': {'n_blank': 2, 'padding': 2}},

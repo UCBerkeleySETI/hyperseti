@@ -41,6 +41,23 @@ def test_load_data():
         a = np.array([1,2,3])
         load_data(a)
     
+
+
+@pytest.mark.parametrize('ascending', [False, True])
+def test_from_setigen_frequency_axis(ascending):
+    """Channel i has setigen's frequency get_frequency(i), for either orientation of fch1.
+
+    setigen keeps frame.data in increasing frequency order; with ascending=False (the
+    default) fch1 is the highest frequency, not channel 0's.
+    """
+    frame = stg.Frame(fchans=1024, tchans=4, df=2.79 * u.Hz, dt=18 * u.s, fch1=6000 * u.MHz,
+                      ascending=ascending)
+    d = from_setigen(frame)
+    hz = (d.frequency.start + np.arange(1024) * d.frequency.step).to('Hz').value
+    np.testing.assert_allclose(hz, frame.get_frequency(np.arange(1024)), rtol=0, atol=1e-3)
+    np.testing.assert_array_equal(np.asarray(d.data)[:, 0, :], frame.data)
+
+
 if __name__ == "__main__":
     test_setigen()
     test_load_data()

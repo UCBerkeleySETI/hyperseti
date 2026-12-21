@@ -1531,6 +1531,7 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
         )
 
     base_config = resolve_config(pipeline_config, preset='cadence')
+    resolved_config = None
     on_flags = parse_cadence(pattern, len(filenames))
     scans = []
     for fn, is_on in zip(filenames, on_flags):
@@ -1540,6 +1541,8 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
         logger.info(f"find_et_cadence: {'ON ' if is_on else 'OFF'} {fn}")
         hb = find_et(fn, cfg, **find_et_kwargs)
         try:
+            if resolved_config is None and is_on:
+                resolved_config = hb.config
             scans.append(Scan.from_data_array(hb.hit_table, hb.data_array, is_on))
         finally:
             close = getattr(hb, 'close', None)
@@ -1547,7 +1550,8 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
                 close()
 
     events = find_events(scans, method=method, **(method_kwargs or {}))
-    result = CadenceResult(events=events, scans=scans, pattern=pattern, method=method, config=base_config)
+    result = CadenceResult(events=events, scans=scans, pattern=pattern, method=method,
+                           config=resolved_config if resolved_config is not None else base_config)
     if db_out is not None:
         result.to_db(db_out, mode='w', overwrite=True)
     return result

@@ -2,6 +2,7 @@ import pylab as plt
 import cupy as cp
 import numpy as np
 import os
+import shutil
 
 from hyperseti.io import from_fil, from_h5
 from hyperseti.pipeline import logger
@@ -72,7 +73,9 @@ def test_pipeline_to_db():
     finally:
         fns = ('test_voyager.hitdb', )
         for fn in fns:
-            if os.path.exists(fn):
+            if os.path.isdir(fn):
+                shutil.rmtree(fn)          # Parquet hit database
+            elif os.path.exists(fn):
                 os.remove(fn)
 
 

@@ -54,9 +54,21 @@ Pipeline stages
 ---------------
 
 .. automodule:: hyperseti.normalize
-   :members: normalize, moving_average_bandpass
+   :members: normalize, moving_average_bandpass, moving_median_bandpass
 
 .. automodule:: hyperseti.kurtosis
+   :members:
+
+.. automodule:: hyperseti.flagging
+   :members: FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags, sk
+
+.. automodule:: hyperseti.flagging.iqrm
+   :members:
+
+.. automodule:: hyperseti.flagging.sumthreshold
+   :members:
+
+.. automodule:: hyperseti.preflag
    :members:
 
 .. automodule:: hyperseti.blanking

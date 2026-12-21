@@ -1,6 +1,6 @@
 [project]
 name = "hyperseti"
-version = "1.2.0"
+version = "2.0.0"
 description = "GPU-accelerated code for searching radio astronomy spectral datasets for narrowband technosignatures (SETI)"
 readme = "README.md"
 license = "MIT"
@@ -25,6 +25,7 @@ dependencies = [
     "pandas>=2.0",
     "h5py>=3.8",
     "hdf5plugin>=4.0",
+    "pyarrow>=14",                    # Parquet hit databases
     "pyyaml>=6.0",
     "Logbook>=1.4",
     "astropy>=6.0",
@@ -40,11 +41,15 @@ cuda11 = ["cupy-cuda11x>=10.0"]
 cuda12 = ["cupy-cuda12x>=12.0"]
 cuda13 = ["cupy-cuda13x>=13.0"]
 capnp = ["pycapnp>=2.0"]              # seticore .hits (Cap'n Proto) output
+mcp = ["mcp>=2.4"]                    # hyperseti-mcp server for AI agents (see AGENTS.md)
 
 [project.scripts]
 findET = "hyperseti.findET:cmd_tool"
 tsdat = "hyperseti.tsdat:cmd_tool"
 hsconvert = "hyperseti.convert:cmd_tool"
+hyperseti_check_config = "hyperseti.check_config:cmd_tool"
+hyperseti_convert_hitdb = "hyperseti.io.hit_db:cmd_convert"
+hyperseti-mcp = "hyperseti.mcp_server:main"
 
 [project.urls]
 Homepage = "https://hyperseti.readthedocs.io"
@@ -77,10 +82,10 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["hyperseti"]   # includes the package data: rules/*.yaml, io/hit.capnp, io/hit_db_schema.yml
+packages = ["hyperseti"]   # includes the package data: rules/*.yaml, flags/*.yaml, io/hit.capnp, io/hit_db_schema.yml
 
 [tool.hatch.build.targets.sdist]
-include = ["hyperseti", "test", "docs", "examples", "README.md", "CHANGELOG.md"]
+include = ["hyperseti", "test", "docs", "examples", "skills", "README.md", "CHANGELOG.md", "AGENTS.md"]
 exclude = ["docs/_build", "test/test_data"]
 
 [tool.uv]
@@ -106,6 +111,7 @@ scikit-learn = ">=1.5"
 pandas = ">=2.0"
 h5py = ">=3.8"
 hdf5plugin = ">=4.0"
+pyarrow = ">=14"
 pyyaml = ">=6.0"
 logbook = ">=1.4"
 astropy = ">=6.0"
@@ -125,9 +131,13 @@ cuda-version = "12.*"
 cupy = ">=13"
 pycapnp = ">=2.0"
 
+[tool.pixi.feature.mcp.dependencies]
+mcp = ">=2.4"
+
 [tool.pixi.environments]
 default = { features = ["test"], solve-group = "default" }
 gpu = { features = ["gpu", "test"], solve-group = "gpu" }
+mcp = { features = ["gpu", "test", "mcp"], solve-group = "gpu" }
 docs = { features = ["docs"], solve-group = "default" }
 
 [tool.pixi.tasks]

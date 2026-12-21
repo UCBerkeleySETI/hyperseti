@@ -27,7 +27,7 @@ def test_normalize_basic():
     d = d.reshape([n_int, n_ifs, n_chan])**2
     d = create_data_array(d)
 
-    d_norm = normalize(d)
+    d_norm = normalize(d, noise='std')
     print(d_norm.data.mean(), d_norm.data.std())
     assert np.isclose(d_norm.data.mean(), 0, atol=1e-6)
     assert np.isclose(d_norm.data.std(), 1.0, atol=1e-6)
@@ -45,7 +45,7 @@ def test_normalize_bandpass(plot=False):
     if plot:
         plt.plot(d.data.mean(axis=0).squeeze())
 
-    d_norm = normalize(d, poly_fit=2)
+    d_norm = normalize(d, poly_fit=2, noise='std')
     print(d_norm.data.mean(), d_norm.data.std())
     if plot:
         plt.plot(d_norm.data.mean(axis=0).squeeze())
@@ -73,7 +73,7 @@ def test_normalize_multi_if(plot=False):
         plt.plot(d.data[:, 2].mean(axis=0))
         plt.plot(d.data[:, 2].mean(axis=0))
 
-    d_norm = normalize(d, poly_fit=2)
+    d_norm = normalize(d, poly_fit=2, noise='std')
     d.data, d_norm.data = cp.asnumpy(d.data), cp.asnumpy(d_norm.data)
 
     print(d_norm.data.mean(), d_norm.data.std())
@@ -110,7 +110,7 @@ def test_normalize_mask(plot=False):
     
     # Over 20% of data will be masked
     mask = d.data.mean(axis=0).squeeze() > 15
-    d_norm = normalize(d, mask=mask)
+    d_norm = normalize(d, mask=mask, noise='std')
     #print(d_norm.mean(), d_norm.std())
     
     plt.figure()

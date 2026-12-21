@@ -16,6 +16,12 @@ def from_setigen(stg_frame: stg.Frame) -> DataArray:
         stg_frame (setigen.Frame): Setigen frame object
     
     Returns a DataArray object generated from setigen.
+
+    setigen keeps ``frame.data`` in increasing frequency order whatever ``frame.ascending``
+    says (``frame.fs`` is increasing, and ``frame.get_frequency(i) == frame.fs[i]``);
+    ``ascending`` only says whether ``fch1`` is the lowest or the highest frequency. The
+    frequency axis therefore starts at ``frame.fs[0]`` with step ``+df``, so channel ``i``
+    has setigen's frequency ``frame.get_frequency(i)``.
     """
 
     data  = np.expand_dims(stg_frame.data, axis=1)
@@ -28,7 +34,8 @@ def from_setigen(stg_frame: stg.Frame) -> DataArray:
         'time':      TimeScale('time', stg_frame.ts[0], stg_frame.dt, 
                                data.shape[0], time_format='unix', time_delta_format='sec'),
         'beam_id':   DimensionScale('beam_id', 0, 1, data.shape[1], units=''),
-        'frequency': DimensionScale('frequency', stg_frame.fch1, stg_frame.df, 
+        # Channel 0 is the lowest frequency (fs[0]), not fch1 (the highest when not ascending)
+        'frequency': DimensionScale('frequency', float(stg_frame.fs[0]), stg_frame.df,
                                     data.shape[2], units='Hz')
     }
     

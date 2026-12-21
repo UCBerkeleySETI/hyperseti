@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 # Scale factor converting median absolute deviation to Gaussian standard deviation
 MAD_TO_STD = 1.4826
 
+# Multiplicative local bandpass estimators sharing window/centre/spread metadata
+_LOCAL_BANDPASS_METHODS = ('moving_average', 'moving_median')
+
 
 def _robust_stats(x: np.ndarray | cupy.ndarray, noise: str) -> tuple:
     """Return (centre, spread) of x using 'std' (mean/std) or 'mad' (median/1.4826*MAD)."""
@@ -136,19 +139,129 @@ def moving_average_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
     return bp
 
 
+def _linear_fit_eval(x_fit: np.ndarray, y_fit: np.ndarray, x_eval: np.ndarray) -> np.ndarray | None:
+    """Unweighted degree-1 linear fit on ``(x_fit, y_fit)`` evaluated at ``x_eval``."""
+    if x_fit.shape[0] < 2:
+        return None
+    x_mean = float(x_fit.mean())
+    y_mean = float(y_fit.mean())
+    dx = x_fit - x_mean
+    denom = float((dx * dx).sum())
+    if denom <= 1e-12:
+        return None
+    slope = float((dx * (y_fit - y_mean)).sum()) / denom
+    return y_mean + slope * (x_eval - x_mean)
+
+
+def moving_median_bandpass(spec: np.ndarray | cupy.ndarray, window: int,
+                           mask: np.ndarray | cupy.ndarray | None = None) -> np.ndarray | cupy.ndarray:
+    """Robust moving-median bandpass estimate of a 1D spectrum.
+
+    Uses ``scipy.ndimage.median_filter`` on the 1D spectrum (transferred to the host when
+    given a CuPy array, because SciPy's 1D median filter is orders of magnitude faster than
+    CuPy's for large windows). Flagged channels (``mask == True``) are excluded before
+    filtering and filled by linear interpolation across gaps. The half-window at each end
+    (and any masked edge channels) is replaced by a linear fit to the un-clamped interior
+    median-filtered points, so sloped roll-off at the band edges is followed without
+    boundary-clamping noise bias or sensitivity to unmasked edge spikes.
+
+    Args:
+        spec (np.ndarray or cp.ndarray): 1D spectrum (n_chan,).
+        window (int): moving-median window, in channels (clipped to [1, n_chan]).
+        mask (np.ndarray or cp.ndarray or None): boolean mask (n_chan,), True = flagged
+            channel to exclude. None means no channels are flagged.
+
+    Returns:
+        np.ndarray or cp.ndarray: bandpass estimate (float64, n_chan,), same backend as spec.
+    """
+    from scipy.ndimage import median_filter
+
+    on_gpu = is_cupy_array(spec)
+    xp = array_module(spec)
+    spec_np = to_numpy(spec).astype(np.float64, copy=False)
+    n = spec_np.shape[0]
+    if n == 0:
+        return xp.asarray(spec_np, dtype=xp.float64) if on_gpu else spec_np.copy()
+
+    w_eff = int(min(max(window, 1), n))
+    if mask is None:
+        n_good = n
+        good_idx = None
+        good_vals = spec_np
+    else:
+        mask_np = to_numpy(mask).astype(bool, copy=False)
+        good_idx = np.flatnonzero(~mask_np)
+        n_good = int(good_idx.shape[0])
+        if n_good == 0:
+            out_zero = np.zeros(n, dtype=np.float64)
+            return xp.asarray(out_zero) if on_gpu else out_zero
+        good_vals = spec_np[good_idx]
+
+    w_good = int(min(max(w_eff, 1), n_good))
+    if n_good <= w_good:
+        out_const = np.full(n, float(np.median(good_vals)), dtype=np.float64)
+        return xp.asarray(out_const) if on_gpu else out_const
+
+    bp_good = median_filter(good_vals, size=w_good, mode='nearest')
+    hl = w_good // 2
+    hr = w_good - 1 - hl
+    n_int = n_good - hl - hr
+
+    if good_idx is None:
+        out = bp_good.astype(np.float64, copy=True)
+        if n_int >= 2:
+            m = int(min(max(w_good, 4), n_int))
+            if hl > 0:
+                x_l = np.arange(hl, hl + m, dtype=np.float64)
+                fit_l = _linear_fit_eval(x_l, bp_good[hl:hl + m], np.arange(hl, dtype=np.float64))
+                if fit_l is not None:
+                    out[:hl] = fit_l
+            if hr > 0:
+                r0 = n_good - hr - m
+                x_r = np.arange(r0, n_good - hr, dtype=np.float64)
+                fit_r = _linear_fit_eval(x_r, bp_good[r0:n_good - hr], np.arange(n_good - hr, n_good, dtype=np.float64))
+                if fit_r is not None:
+                    out[n_good - hr:] = fit_r
+    else:
+        all_idx = np.arange(n, dtype=np.float64)
+        good_idx_f = good_idx.astype(np.float64)
+        out = np.interp(all_idx, good_idx_f, bp_good)
+        if n_int >= 2:
+            m = int(min(max(w_good, 4), n_int))
+            left_end = int(good_idx[hl])
+            if hl > 0 and left_end > 0:
+                fit_l = _linear_fit_eval(good_idx_f[hl:hl + m], bp_good[hl:hl + m], all_idx[:left_end])
+                if fit_l is not None:
+                    out[:left_end] = fit_l
+            right_start = int(good_idx[n_good - hr]) if hr > 0 else n
+            if hr > 0 and right_start < n:
+                r0 = n_good - hr - m
+                fit_r = _linear_fit_eval(
+                    good_idx_f[r0:n_good - hr], bp_good[r0:n_good - hr], all_idx[right_start:]
+                )
+                if fit_r is not None:
+                    out[right_start:] = fit_r
+
+    return xp.asarray(out) if on_gpu else out
+
+
 def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = None,
               poly_fit: int = 0, bandpass: str | None = None, bandpass_n_points: int = 10000,
-              bandpass_window: int | None = None, noise: str = 'std') -> DataArray:
+              bandpass_window: int | None = None, noise: str = 'mad',
+              bandpass_n_iter: int = 3, bandpass_clip_sigma: float = 5.0) -> DataArray:
     """Apply normalization (on GPU for CuPy arrays, or CPU for NumPy arrays).
 
-    Converts data into units of S/N: normalized = (data - level(f)) / scale(f).
+    Converts data into units of S/N: normalized = (data - level(f)) / scale(f) - time_offset(t).
+    ``time_offset`` is the per-integration baseline that the moving bandpasses remove
+    (zero for the polynomial / constant models), so the raw data are recovered exactly by
+    ``(normalized + time_offset[:, t]) * scale + level``.
     Supports 1D (n_chan,) or 2D (n_ifs, n_chan) boolean RFI channel masks.
 
     The data are modified in place. Non-finite samples are set to 0 and their channels
     are masked. If more than 98% of a beam's channels are masked, its mask is ignored.
-    The per-beam level, scale and fit parameters are stored in
-    ``data_array.attrs['preprocess']``, so that cutouts can be normalized the same way
-    later.
+    The per-beam level and scale (n_ifs, n_chan), time_offset (n_ifs, n_time) and fit
+    parameters are stored in ``data_array.attrs['preprocess']``, so that later steps can
+    recover raw power and cutouts can be normalized the same way.
 
     Args:
         data_array (DataArray): data with shape (time, beam_id, frequency).
@@ -157,18 +270,20 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             are left out of the bandpass and noise estimates. None means no mask.
         poly_fit (int): degree of a polynomial fitted to the time-averaged spectrum and
             subtracted before estimating the noise. 0 means no fit. Ignored when
-            bandpass is 'moving_average'.
+            bandpass is 'moving_average' or 'moving_median'.
         bandpass (str or None): bandpass model: None or 'poly' (polynomial of degree
-            poly_fit, or a constant level if poly_fit is 0), or 'moving_average'
-            (moving_average_bandpass; the data are divided by the bandpass, so the scale
-            follows it).
-        bandpass_n_points (int): for 'moving_average', the target number of samples
-            (time steps x channels) per window; the window is ceil(bandpass_n_points /
-            n_time) channels.
-        bandpass_window (int or None): for 'moving_average', window in channels,
-            overriding bandpass_n_points. Either way the window is clipped to [3, n_chan].
-        noise (str): noise estimator: 'std' (mean and standard deviation) or 'mad'
-            (median and 1.4826 * median absolute deviation).
+            poly_fit, or a constant level if poly_fit is 0), 'moving_average'
+            (moving_average_bandpass), or 'moving_median' (moving_median_bandpass).
+            For the moving estimators, the data are divided by the bandpass, so the
+            scale follows it.
+        bandpass_n_points (int): for 'moving_average' and 'moving_median', the target
+            number of samples (time steps x channels) per window; the window is
+            ceil(bandpass_n_points / n_time) channels.
+        bandpass_window (int or None): for 'moving_average' and 'moving_median', window
+            in channels, overriding bandpass_n_points. Either way the window is clipped
+            to [3, n_chan].
+        noise (str): noise estimator: 'mad' (median and 1.4826 * median absolute
+            deviation, default) or 'std' (mean and standard deviation).
 
     Returns:
         DataArray: the same data_array, normalized in place.
@@ -178,8 +293,10 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             the wrong shape.
     """
     logger.debug(f"normalize: poly_fit={poly_fit}, bandpass={bandpass}, noise={noise}")
-    if bandpass not in (None, 'poly', 'moving_average'):
-        raise ValueError(f"Unknown bandpass method '{bandpass}': use None, 'poly' or 'moving_average'")
+    if bandpass not in (None, 'poly', *_LOCAL_BANDPASS_METHODS):
+        raise ValueError(
+            f"Unknown bandpass method '{bandpass}': use None, 'poly', 'moving_average' or 'moving_median'"
+        )
     if noise not in ('std', 'mad'):
         raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
     t0 = time.time()
@@ -223,8 +340,11 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
     bp_window = None
     bp_centre = np.zeros(n_ifs)
     bp_spread = np.ones(n_ifs)
+    # Per-integration baseline removed by the moving bandpasses, in units of scale:
+    # raw = (normalized + time_offset[beam, t]) * scale + level
+    time_offset = np.zeros((n_ifs, n_int), dtype='float32')
 
-    use_poly = (poly_fit > 0 and bandpass != 'moving_average')
+    use_poly = (poly_fit > 0 and bandpass not in _LOCAL_BANDPASS_METHODS)
     if use_poly:
         d_poly_ifs = xp.zeros((n_ifs, poly_fit + 1))
         x_scale = float(max(n_chan - 1, 1))
@@ -240,10 +360,16 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         d = data_array.data[:, ii]
         spec = d.mean(axis=0)
 
-        if bandpass == 'moving_average':
+        if bandpass in _LOCAL_BANDPASS_METHODS:
             window = bandpass_window if bandpass_window is not None else int(np.ceil(bandpass_n_points / n_int))
             window = int(min(max(window, 3), n_chan))
-            bp = moving_average_bandpass(spec, window, mask=mask_b)
+            if bandpass == 'moving_median':
+                bp = moving_median_bandpass(spec, window, mask=mask_b)
+            else:
+                bp = moving_average_bandpass(
+                    spec, window, mask=mask_b,
+                    n_iter=bandpass_n_iter, clip_sigma=bandpass_clip_sigma,
+                )
             good_bp = xp.isfinite(bp) & (bp > 0)
             if not bool(good_bp.any()):
                 logger.critical("normalize: bandpass estimate is non-positive everywhere; using unity")
@@ -255,6 +381,12 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
                 mask_eff = mask_b
 
             rel = xp.where(good_bp[None, :], d / safe_bp[None, :] - 1.0, xp.float32(0.0))
+            # Remove per-timestep baseline drift on unflagged channels so edge-truncated
+            # drift paths average to zero rather than accumulating a positive or negative bias.
+            unflagged_rel = xp.compress(~mask_eff, rel, axis=1)
+            t_mean = xp.nanmean(unflagged_rel, axis=1, keepdims=True)
+            t_mean = xp.where(xp.isfinite(t_mean), t_mean, xp.float32(0.0))
+            rel = xp.where(good_bp[None, :], rel - t_mean, xp.float32(0.0))
             centre, spread = _robust_stats(xp.compress(~mask_eff, rel, axis=1), noise)
             if float(spread) == 0 or not np.isfinite(float(spread)):
                 logger.critical("normalize: zero noise estimate, leaving data unscaled")
@@ -266,6 +398,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             bp_window = window
             bp_centre[ii] = float(centre)
             bp_spread[ii] = float(spread)
+            time_offset[ii] = to_numpy(t_mean[:, 0] / spread).astype('float32')
             d_mean_ifs[ii] = xp.mean(bp_out)
             d_std_ifs[ii] = xp.mean(bp_out) * spread
             norm_b = (rel - centre) / spread
@@ -321,12 +454,13 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         'std': d_std_ifs,
         'level': level,
         'scale': scale,
+        'time_offset': time_offset,
         'flagged_fraction': flag_fraction,
         'flagged_fraction_per_beam': flag_fraction_ifs,
         'bandpass': bandpass or 'poly',
         'noise': noise,
     }
-    if bandpass == 'moving_average':
+    if bandpass in _LOCAL_BANDPASS_METHODS:
         # Enough to reproduce the normalisation of a cutout (HitBrowser.extract_hit)
         pp_dict['bandpass_window'] = bp_window
         pp_dict['bp_centre'] = bp_centre
@@ -416,10 +550,12 @@ def normalize_cutout(
 
         c_lo_rel = chan0 - w0
         c_hi_rel = chanX - w0
+        bp_mode = str(hit['bandpass']) if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else 'moving_average'
+        bp_fn = moving_median_bandpass if bp_mode == 'moving_median' else moving_average_bandpass
         for jj in range(n_beam):
             b = beam_start + jj
             spec = wide[:, jj].mean(axis=0)
-            bp = moving_average_bandpass(spec, int(min(max(window, 3), max(len(spec), 1))))
+            bp = bp_fn(spec, int(min(max(window, 3), max(len(spec), 1))))
             pos = bp > 0
             fill_bp = np.nanmedian(bp[pos]) if np.any(pos) else 1.0
             bp = np.where(pos, bp, fill_bp).astype('float32')

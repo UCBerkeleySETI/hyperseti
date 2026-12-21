@@ -74,6 +74,30 @@ def test_merge_hits_physical_drift_option():
     assert len(merge_hits(df, use_physical_drift=True, delta_dd=0.05)) == 2
 
 
+def test_merge_hits_track_overlap():
+    # Bright narrow carrier at ch 659989, drift -0.367 Hz/s; wide boxcar duplicate
+    # starts 410 ch away at -3.99 Hz/s and sweeps over the carrier track by t_end.
+    df = pd.DataFrame({
+        "snr": [1064.0, 31.6, 18.8],
+        "driftrate_idx": [48, 0, 53],
+        "drift_rate": [-0.367, -3.99, -0.265],
+        "channel_idx": [659989, 659579, 684149],
+        "boxcar_size": [2, 256, 128],
+        "beam_idx": [0, 0, 0],
+    })
+    # Without track overlap params, the 410-ch-away ghost survives
+    assert len(merge_hits(df, use_physical_drift=True, delta_dd=0.02)) == 3
+    # With track overlap enabled, the ghost is merged while the distant sideband stays
+    merged = merge_hits(
+        df,
+        use_physical_drift=True,
+        delta_dd=0.02,
+        track_duration=292.057776 * 15 / 16,
+        f_step_hz=-2.7939677238464355,
+    )
+    assert list(merged["channel_idx"]) == [659989, 684149]
+
+
 def test_get_signal_extents_cpu_series_index():
     data = np.zeros((3, 1, 32), dtype="float32")
     data[1, 0, 10:17] = 20.0
@@ -132,7 +156,7 @@ def test_normalize_high_order_poly_and_2d_mask():
     mask2d = cp.zeros((n_b, n_f), dtype=bool)
     mask2d[0, 1000:1010] = True
     da = _make_array(noise, on_gpu=True)
-    out = normalize(da, mask=mask2d, poly_fit=5)
+    out = normalize(da, mask=mask2d, poly_fit=5, noise="std")
     assert np.isclose(float(out.data[:, 0, ~cp.asnumpy(mask2d[0])].mean()), 0.0, atol=1e-4)
     assert np.isclose(float(out.data[:, 0, ~cp.asnumpy(mask2d[0])].std()), 1.0, atol=1e-3)
     assert len(out.attrs["preprocess"]["flagged_fraction_per_beam"]) == 2
@@ -215,3 +239,32 @@ def test_block_sk_zero_level_and_find_et_custom_log(tmp_path):
         assert "screen_pass" in hb.hit_table.columns
         assert "screen_flags" in hb.hit_table.columns
     assert log_path.exists()
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
+def test_blank_hits_uses_merged_peaks():
+    from hyperseti.pipeline import GulpPipeline
+
+    # Bright narrow tone at ch 512 with a weaker sideband at ch 620 (108 ch away).
+    # With min_fdistance=200, iteration 1 hides ch 620 behind ch 512. Wide boxcars
+    # (up to 256) also trigger on ch 512 with large extents; blanking must use only
+    # the merged hit so ch 620 survives to be found in iteration 2.
+    rng = np.random.default_rng(42)
+    data = rng.normal(100.0, 1.0, (16, 1, 1024)).astype("float32")
+    data[:, 0, 512] += 200.0
+    data[:, 0, 620] += 40.0
+    da = _make_array(data, df=1.0, dt=1.0, on_gpu=True)
+    cfg = {
+        "preprocess": {"normalize": True, "bandpass": None, "sk_flag": False, "blank_edges": 0, "dc_spike": False},
+        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": False},
+        "hitsearch": {"threshold": 10.0, "min_fdistance": 200},
+        "pipeline": {
+            "n_boxcar": 9,
+            "merge_boxcar_trials": True,
+            "blank_hits": {"n_blank": 3, "padding": 4},
+        },
+    }
+    hits = GulpPipeline(da, cfg).run()
+    chans = set(int(c) for c in hits["channel_idx"])
+    assert 512 in chans
+    assert 620 in chans

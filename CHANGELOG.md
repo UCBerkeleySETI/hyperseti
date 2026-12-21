@@ -2,7 +2,129 @@
 
 All notable changes to `hyperseti` are documented in this file.
 
-## [Unreleased]
+## [2.0.0] (unreleased)
+
+### Flagging methods, preflag lists and rest frames
+None of these changes the default search: with the default config, hit tables are identical to before
+apart from the new `f_corrected` column (checked on Voyager and setigen data for every preset and moved key).
+
+- **IQRM and SumThreshold flagging** (`preprocess.flagging.method: iqrm | sumthreshold`, or in a list with
+  `sk`). `iqrm` (Morello et al. 2022) is a locally adaptive outlier test on a per-channel statistic
+  (`statistic: sk`, log2 SK tested in both tails, or `cv`), ported step for step from the reference `iqrm`
+  package with the vote counting vectorised for CuPy; tests check it gives the same mask. `sumthreshold`
+  (Offringa et al. 2010) runs on the residual from a moving-median bandpass, one CUDA kernel per window
+  size (`hyperseti/kernels/sumthreshold.py`; NumPy on CPU), and flags channels with more than
+  `max_frac_chan` of their samples flagged; `axes: frequency` (default), `time` or `both`. On the Voyager
+  file (1 048 576 channels) IQRM flags 2.1% of channels (`sk`) or 1.1% (`cv`), close to its 0.7%-per-run
+  rate on pure noise, and SumThreshold 309 channels; each takes about 0.1–0.2 s on the GPU.
+  `hyperseti_check_config` warns about `[sk, iqrm]` on SK and about SumThreshold along time. `sk` and
+  `iqrm` are skipped for single spectra (`flagging.NEEDS_TIME_STEPS`).
+- **Preflag ranges and flag files** (`preprocess.preflag.ranges`, `preprocess.preflag.file`; new
+  `hyperseti.preflag` module): known-bad bands, inline (`[{f_lo, f_hi, name}]`, MHz) or from YAML / CSV
+  flag files, are flagged like the coarse-channel edges: left out of the statistics and zeroed. The bundled
+  `gbt_known_rfi` list holds the four bands seticore2 rejects outright (the `reject: true` regions of
+  `gbt_seticore2`). Ranges are validated in the config (`f_lo <= f_hi`, known keys); list options in the
+  schema can now declare `items`.
+- **`f_corrected` hit column and `--rest-frame`**: `find_et` adds `f_corrected`, `f_start` in
+  `output.rest_frame` (barycentric by default, at the observation midpoint), and records the frame and
+  v_corr in `hits.attrs` and in the hit database. When the correction cannot be computed (no source
+  position, as for setigen data) `f_corrected` equals `f_start` and the frame is recorded as topocentric.
+  `.dat` `Corrected_Frequency` reuses the column. `tsdat`, `hsconvert` and `findET` take `--rest-frame
+  barycentric|topocentric` (alias `--restframe`; `--no-barycentric` still works), and `write_dat`,
+  `convert`, `HitBrowser.to_dat` take `rest_frame=`. New `barycentric.REST_FRAMES`,
+  `rest_frame_velocity`, `rest_frame_frequency` and `add_rest_frame`. A geocentric frame is not planned.
+- **LSRK rest frame** (`output.rest_frame: lsrk`, `--rest-frame lsrk`): frequencies in the kinematic local
+  standard of rest, as astropy's `LSRK` frame defines it (the barycentre moves at 20 km/s towards RA 18h,
+  Dec +30 deg, B1900). The barycentric and LSRK Doppler factors are multiplied rather than the velocities
+  added: for Voyager (barycentric v_corr -14.689 km/s, LSRK offset +18.644 km/s) adding them would shift
+  frequencies by 25 Hz, about 9 channels. New `barycentric.lsrk_offset_velocity`.
+
+### Configuration (schema v2)
+The config layout now follows the pipeline: sections and the steps inside them are listed in the order
+they run, every optional step has `enabled`, and a step with alternative algorithms has a `method` key and
+one options block per method. Search results do not change: a golden test
+(`test/test_config_v2_pipeline.py`) checks that old and new configs give identical hit tables on Voyager
+and setigen data, and every config and preset was checked the same way against the code before the change.
+Every older key still works, with one `DeprecationWarning` that names the new key; configs stored in hit
+databases are converted when read.
+
+- **New layout** (phase 2):
+  - `pipeline` first, then `observation`, `preprocess`, `dedoppler`, `hitsearch`, `screening`, `output`.
+  - **`observation`** (new): `telescope` and `nfpc`, replacing `output.telescope`, `screening.telescope`,
+    `preprocess.dc_spike.nfpc` and `preprocess.blank_edges.nfpc`. Old copies that disagree raise an error.
+    A value set here now also sets the gulp layout (it was only used by DC spike removal and edge blanking).
+  - **`preprocess`**, in run order: `preflag` (with `edges`, was `blank_edges`), `dc_spike`, `flagging`
+    (was `sk_flag`), `normalize`, `blank_extrema`, `block_sk`.
+  - **`preprocess.flagging`**: `enabled`, `method` (`sk`, or a list whose flags are combined), `padding`
+    (was `pad_mask: true`, now any number of channels), `action` (`mask`), and the SK thresholds in an
+    `sk` block. `n_sigma` is an input shorthand for both thresholds. New `hyperseti.flagging` package
+    with the method registry (`FLAGGING_METHODS`) and `pad_flags()`.
+  - **`preprocess.normalize`**: `enabled` (was the `normalize` bool, still accepted as a shorthand),
+    `method` (was `noise_model`), and `bandpass` (was `preprocess.bandpass`) with `enabled`, `method` and
+    one block per method: `moving_median: {n_points, window_size}`, `moving_average: {n_points,
+    window_size, n_iter, clip_sigma}`, `poly: {order}`. `bandpass.method: null` becomes `enabled: false`,
+    or `method: poly` when `poly_order` was above 0 (it fitted a polynomial then).
+  - **`hitsearch`**: `merge_duplicates` (was `pipeline.merge_boxcar_trials`), `boxcar_search: {enabled,
+    n_trials}` (was `pipeline.n_boxcar`; off by default, and mostly superseded by
+    `dedoppler.apply_smearing_corr`), and `iterative_blanking` (was under `pipeline`).
+  - **`output`**: `rest_frame: barycentric | topocentric` (was `barycentric: true | false`),
+    `stamps.enabled` (new: also write `<output stem>.stamps.h5` with any output type), and
+    `hit_database.overwrite_obs` (new; `find_et`, `find_et_batch`, `run_cadence` and `findET
+    --no-overwrite-obs` use it when not given explicitly).
+  - Presets: `wideband` is `hitsearch.boxcar_search: {enabled: true, n_trials: 10}`.
+- **`GulpPipeline.preprocess()`** calls one method per step (`_preflag`, `_dc_spike`, `_flag`,
+  `_normalize`, `_blank_extrema`, `_block_sk`), each reading only its own config node.
+- **Flat overrides** keep their names (`n_boxcar`, `noise_model`, `sk_flag`, `blank_edges`, `bandpass`,
+  `poly_fit`, ...) and set the new keys; new ones are `rest_frame`, `telescope`, `nfpc`, `flagging`,
+  `normalize`, `boxcar_search`, `iterative_blanking`, `stamps` and `merge_duplicates`.
+- **Warnings**: a disabled step with changed options is reported (for example `boxcar_search.n_trials` with
+  `enabled: false`), and a 1.x key moved twice warns once.
+- `examples/parkes_uwl.yaml` and the bundled Voyager test config use the new layout.
+
+The rest of this section is phase 1: new machinery, with the old layout.
+- **`auto` for derived values**: options worked out from the data or the file header are now `'auto'` instead of
+  `null`: `dc_spike.nfpc`, `dc_spike.dc_bin`, `bandpass.window_size`, `blank_edges.nfpc`, `dedoppler.min_dd`,
+  `hitsearch.min_fdistance`, `screening.telescope` and `output.telescope` (joining `gulp_size`, `n_overlap` and
+  `dc_spike.enabled`). `null` is still accepted for them as an input alias. `null` elsewhere means "none".
+  Code reading a config directly should test with `hyperseti.config.is_auto()` / `none_if_auto()`.
+- **Schema version 2** (`config_schema.yml`): `auto` is a field type; a step can list per-algorithm option blocks
+  under `methods:`, selected by its `method` key (a name or a list). The validator, `schema_defaults()`,
+  `schema_node()`, the renderer and the warnings understand them (no step uses them yet).
+- **Migrations** (`migrate_config()`, was `_normalize_config_input`): table-driven (`LEGACY_MOVES`, `SHORTHANDS`)
+  with the same results as before. Configs stored in hit databases by older versions are migrated when read
+  (`HitDatabase.get_obs_config()`).
+- **`--set KEY=VALUE`** on `findET` and `hyperseti_check_config`, and `set_values=` on `find_et()` /
+  `resolve_config()`: set any option by dotted key. Legacy keys and shorthands work there too.
+- **No-op warnings** (`config_warnings()`): settings that have no effect (an option the chosen bandpass method does
+  not use, preprocessing options with `normalize: false`, screening rules that need `block_sk` or the `ddsk`
+  kernel while they are off, a changed but unused method block). `hyperseti_check_config` shows them and
+  `find_et` logs them.
+- **`hyperseti_check_config`**: a `flow:` line summarising the steps that will run; disabled steps fold to
+  `enabled: false` plus their changed options, and unused method blocks to one line (`--all` shows everything);
+  `--explain KEY` describes an option or step, with the presets that change it; `--template` prints a commented
+  starter config that round-trips.
+- `dedoppler()` / `dedoppler_cpu()` accept `min_dd='auto'`.
+- `test_find_et` no longer passes `preprocess.n_poly`, a key the pipeline never read and the schema rejects.
+
+### Hit databases: Parquet
+- **New hit databases are Parquet** (`hyperseti/io/hit_db.py`): a directory with a manifest (`_hitdb.yaml`)
+  and one Parquet file per observation, Hive-partitioned as `obs_id=<URI-encoded obs_id>/hits.parquet`, so
+  pandas, pyarrow, DuckDB, Polars or R can read a whole survey with `obs_id` as a column. Columns keep the
+  schema dtypes and carry their description and units as Arrow field metadata; provenance and the pipeline
+  config are footer metadata (`hyperseti.<name>`). Files are written under a temporary name and renamed, so
+  readers never see a partial observation. In a synthetic benchmark (32 columns), reading or querying every
+  hit was about 10x faster (2000 observations x 200 hits: 1.5 s instead of 15 s). The database was smaller
+  with many small observations (104 MB instead of 244 MB), but about 20% larger with 200 observations x
+  20000 hits of random values, which compress poorly.
+- **HDF5 databases still work**: an existing HDF5 database is opened in its own layout, and a new one is
+  HDF5 if its name ends in `.h5` / `.hdf5` or with `HitDatabase(..., format='hdf5')`. `db.format` says which;
+  `db.h5` is `None` for Parquet. `hyperseti_convert_hitdb` / `convert_hit_database()` convert between them,
+  keeping all metadata.
+- **Breaking**: `findET -o survey.hitdb` and `find_et(..., filename_out='x.hitdb')` now create a directory.
+  `add_obs(compression=...)` defaults to `'auto'` (`zstd` for Parquet, `lzf` for HDF5). `HitDatabase` gains
+  `mode='x'`, `format=`, `get_obs(..., columns=)` and `to_dataframe(..., columns=)`; `to_dataframe` fills
+  columns that only some observations have with nulls.
+- `pyarrow>=14` is now a dependency.
 
 ### Packaging and CI
 - **Packaging**: `pyproject.toml` uses standard PEP 621 `[project]` metadata with the `hatchling` build backend instead of Poetry. Development dependencies are PEP 735 dependency groups (`test`, `docs`, `dev`), and the CUDA extras (`cuda11`, `cuda12`, `cuda13`, `gpu`) and `capnp` are unchanged, so `pip install hyperseti[cuda12]` still works.
@@ -22,14 +144,32 @@ All notable changes to `hyperseti` are documented in this file.
 - Removed the unused `filter_adjacent_kernel` from `kernels/peak_finder.py`.
 
 ### Search behaviour (changes results)
-- **Defaults** (`hyperseti/config.py`, new): every option now has one default in `DEFAULT_CONFIG`, which is the `standard` preset, merged into every config by `merge_config()` (used by `find_et`, `GulpPipeline`, `findET`, the survey functions and `resolve_config()`). The other presets are defined as changes to it (`PRESET_CHANGES`), so `None`, `{}` and `'standard'` give the same search. The `wideband` preset now keeps the smearing correction on, since it combines correctly with boxcar trials. Normalisation, SK flagging of the noise statistics, the moving-average bandpass, DC-spike removal when the channelisation is known (`dc_spike: 'auto'`) and the smearing correction are now on by default; set a key to `False` to turn a step off. Configs that set `poly_fit` without a `bandpass` keep the polynomial bandpass. On Voyager 1 the defaults find all 5 Voyager signals with the carrier at S/N 1064 (788 without the smearing correction; ~450 false hits without bandpass flattening).
+- **setigen frequencies** (`hyperseti.io.setigen.from_setigen`): setigen keeps `frame.data` in increasing
+  frequency order, and with its default `ascending=False`, `fch1` is the *highest* frequency. hyperseti
+  started the axis at `fch1` going up, so every frequency of a setigen frame (`f_start`, `f_end`,
+  `f_corrected`, plot axes, preflag ranges) was too high by the bandwidth less one channel. The axis now
+  starts at `frame.fs[0]`, so channel `i` has setigen's `frame.get_frequency(i)` for either orientation.
+  Channel indices, drift rates and S/N are unchanged.
+- **`hit_sk` and `blk_sk` use the exact raw power** (`normalize`, `rfi.hit_features`, `rfi.block_sk`): the
+  moving bandpasses also remove a per-integration baseline, which the stored `level` and `scale` left out, so
+  `raw = normalized × scale + level` did not hold and the raw power these features rebuild was slightly off.
+  `normalize()` now stores it as `preprocess['time_offset']` (beam, time), in units of `scale`, so that
+  `raw = (normalized + time_offset[t]) × scale + level` exactly, and both features use it. On Voyager, `hit_sk`
+  of the carrier and bright sidebands changes by about 0.5% (5.68 to 5.71 for the brightest sideband) and of
+  faint noise-like hits by up to about 5%; `blk_sk` by less than 0.2%. Hit counts, S/N and every other column
+  are unchanged, and no hit changes its `gbt_seticore2` screening result.
+- **Defaults** (`hyperseti/config.py`, new): every option now has one default in `DEFAULT_CONFIG`, which is the `standard` preset, merged into every config by `merge_config()` (used by `find_et`, `GulpPipeline`, `findET`, the survey functions and `resolve_config()`). The other presets are defined as changes to it (`PRESET_CHANGES`), so `None`, `{}` and `'standard'` give the same search. The `wideband` preset now keeps the smearing correction on, since it combines correctly with boxcar trials. Normalisation, SK flagging of the noise statistics, a moving bandpass (moving-median since the schema change below), DC-spike removal when the channelisation is known (`dc_spike: 'auto'`) and the smearing correction are now on by default; set a key to `False` to turn a step off. Configs that set `poly_fit` without a `bandpass` keep the polynomial bandpass. On Voyager 1 the defaults find all 5 Voyager signals with the carrier at S/N 1064 (788 without the smearing correction; ~450 false hits without bandpass flattening).
 - **Drift-rate grid**: a drift path is now defined by its total shift between the first and last samples, `(N_time - 1)` intervals apart, so the drift step is `foff / ((N_time - 1) * tsamp)` (as in bliss) instead of `foff / (N_time * tsamp)`. One helper, `dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and CPU stamp code. The Voyager carrier is reported at -0.3674 Hz/s (bliss: -0.3674). `f_end` is now the frequency at the last sample centre.
 - **Gulp overlap and ownership** (`pipeline.plan_gulps`, `auto_overlap`): gulps never straddle a coarse channel, overlap inside it by enough channels for any signal within the drift range (`n_overlap: 'auto'`, the new default), and each hit is kept only by the gulp holding the midpoint of its drift path. Signals crossing a gulp edge are no longer cut short or lost, and are not duplicated. Every gulp is full size, so GPU buffers are allocated once.
 - **Edge blanking** (`blanking.blank_edges`): `blank_edges` now zeroes channels at each coarse-channel edge, located by absolute channel index, instead of at every gulp edge, which left holes inside each coarse channel. `mode='gulp'` keeps the old behaviour.
 - **Boxcar trials and the smearing correction** (`dedoppler.apply_matched_filter`, `kernels/smear_corr.py`): the dedoppler runs once per gulp (and blanking pass); each boxcar width is then a filter pass on the dedoppler plane, since a frequency boxcar commutes with the shift-and-sum. The width and smearing boxcars are applied as one CUDA filter (their convolution), normalised by the root sum of squared weights, so S/N stays calibrated when both are used. The "Not sure yet" warning is gone. DDSK is computed on the unfiltered plane.
+- **Moving-median bandpass** (`normalize.moving_median_bandpass`, new): the default bandpass is now a mask-aware moving median with linear extrapolation at the edges, with MAD noise estimation (`preprocess.bandpass.method: moving_median`, `noise_model: mad`). It is more robust to strong narrowband signals and RFI than the moving average, so hit S/N changes slightly. `bandpass.method: moving_average` gives the previous behaviour.
 - The `stepped` plan docs wrongly said it searched beyond `max_dd`; it stops at `max_dd`, and the docs now say so.
 
 ### New features
+- **Schema-validated config** (`hyperseti/config_schema.yml`, new): options are grouped by stage (`preprocess`, `dedoppler`, `hitsearch`, `pipeline`, `screening`, `output`), with nested groups such as `preprocess.bandpass` and `preprocess.sk_flag`. `merge_config()` expands shorthands (`bandpass: moving_average`, `sk_flag: true`), migrates the old flat keys (`bandpass_n_points`, `noise`, `blank_hits`, ...) with a `DeprecationWarning`, fills in the defaults and validates the result, rejecting unknown keys, wrong types and out-of-range values with one `ValueError` that lists every problem.
+- **`hyperseti_check_config`** (new command-line tool): validates a YAML config or preset, with optional overrides, and prints it with the defaults filled in (`--changed-only`, `--yaml`). The exit status is 1 for an invalid config.
+- **Agent support**: `AGENTS.md` (with `CLAUDE.md` importing it) tells AI coding agents how to set up, test and change hyperseti. `skills/hyperseti/` is an Agent Skill (`SKILL.md` plus config and hit-table references) that tells agents how to use the package. `hyperseti-mcp` (`hyperseti/mcp_server.py`, new `mcp` extra and pixi environment) is an MCP server whose tools check the GPU, inspect a data file, validate a config, run a search or cadence search, read, screen and convert hit tables, and plot a hit as a PNG. It also serves the config schema, presets and hit-table columns as resources. `HYPERSETI_MCP_ROOTS` limits the directories it may use. `get_config`, `run_search` and `search_cadence` take `set_values` (any option by dotted key), `get_config` returns the config's no-effect warnings, `list_observations` reports the database format, and a hit-database output path that holds something other than a hit database is refused.
 - **Parallel and multi-file searches**: `find_et(..., prefetch=True)` reads the next gulp in a background thread while the GPU searches the current one; `gpu_id=[0, 1]` splits the gulps of one file between one worker process per GPU. `hyperseti.survey` (new) adds `find_et_batch()` (many files, one worker per GPU, hits gathered in one hit database), `iter_find_et()` and `run_cadence()` (scans searched in parallel, then a cadence event search).
 - **`findET`**: takes several inputs (a survey into one hit database), `--cadence ABACAD` (end-to-end cadence search with `--cadence-method`, `--off-threshold`, `--events-out`), `--output-type`, `--n-overlap`, `--screening`, a GPU list (`-g 0,1`), `--out-dir` per-file outputs and search overrides (`--max-dd`, `--threshold`, `--kernel`, ...). A config file is optional, and the default output is `<input>.hitdb` instead of `./hits.csv`. `findET.run()` returns the results for scripting; the console entry point exits with status 0.
 - **Hit databases append**: `find_et` opens hit databases in append mode and stores each search as one observation (`obs_id`, default the file basename), replacing only that observation (`overwrite_obs=False` raises instead).
@@ -37,7 +177,7 @@ All notable changes to `hyperseti` are documented in this file.
 - **Stamps** (`hyperseti/io/stamps.py`, new): `write_stamps()` / `read_stamps()` store per-hit cutouts (raw or S/N-normalised) in one HDF5 file; `HitBrowser.to_stamps()`, `hsconvert --to stamps`, and `find_et` output `*.stamps.h5`. (seticore's `.stamps` hold raw voltages, which filterbank input cannot provide.)
 - **Injection-recovery and sensitivity** (`hyperseti/injection.py`, new): `make_background`, `inject_signals`, `injection_recovery`, `recovery_summary`, `plot_recovery`, and `min_flux_density` / `min_eirp` / `sensitivity` (Enriquez et al. 2017).
 - **Multi-beam**: `incoherentPower` in `.hits` output is the incoherent sum over beams along the hit's drift path (`hit_writers.incoherent_power`); screening rule sets can include a `multibeam:` section that flags signals seen in many beams (new `multibeam` and `beam_contrast` flags and a bundled `multibeam` rule set). Rule sets can be combined as a list.
-- **Moving-average cutouts**: hits record the moving-average window and per-gulp centre and spread, so `HitBrowser.extract_hit()` / `view_hit()` re-normalise cutouts as the search did.
+- **Moving-bandpass cutouts**: hits record the moving-average or moving-median window and per-gulp centre and spread, so `HitBrowser.extract_hit()` / `view_hit()` re-normalise cutouts as the search did.
 
 ### Performance and internals
 - **Start-up**: `import hyperseti` loads public names on first use, and scikit-learn, matplotlib.pyplot and astropy.coordinates are imported only when needed: `import hyperseti` drops from 2.5 s to about 1 s, and a Voyager `findET` run in the comparison harness from 6.9 s to about 3 s.

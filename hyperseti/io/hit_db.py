@@ -1,16 +1,38 @@
-"""HDF5 hit database: hit tables from many observations in one file."""
+"""Hit database: hit tables from many observations, stored as Parquet (default) or HDF5.
+
+A hit database keeps one hit table per observation, each with its pipeline config and
+provenance (software versions, creation time, input file). Two storage layouts share one
+API, ``HitDatabase``:
+
+* **Parquet** (default for new databases): a directory holding a manifest, ``_hitdb.yaml``,
+  and one Parquet file per observation in a Hive-partitioned layout,
+  ``obs_id=<URI-encoded obs_id>/hits.parquet``. Any Parquet reader (pandas, pyarrow,
+  DuckDB, Polars, Spark, R arrow) can read the whole database, with ``obs_id`` as a column.
+  Each column carries its description and units from ``hit_db_schema.yml`` as Arrow field
+  metadata; the provenance and pipeline config are key-value metadata in each file's footer
+  (keys ``hyperseti.<name>``). Files are written to a temporary name and renamed, so readers
+  never see a partly written observation.
+* **HDF5** (older databases, and new ones whose name ends in ``.h5`` / ``.hdf5``): one file,
+  with one group per observation and one dataset per column.
+
+``convert_hit_database()`` (and the ``hyperseti_convert_hitdb`` command) converts between them.
+See docs/usage/hit_db.ipynb for the full description of both layouts.
+"""
 from __future__ import annotations
 
 import getpass
 import html
 import os
+import shutil
 import socket
 import sys
+import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+from urllib.parse import quote, unquote
 
 import h5py
-import hdf5plugin
+import hdf5plugin  # noqa: F401  (registers HDF5 compression filters)
 import numpy as np
 import pandas as pd
 import yaml
@@ -26,6 +48,16 @@ if TYPE_CHECKING:
 
 logger = get_logger('hyperseti.io.hit_db')
 
+DB_CLASS = 'HYPERSETI_DB'                 # Format name (HDF5 root attribute CLASS, manifest 'format')
+MANIFEST_NAME = '_hitdb.yaml'             # Parquet layout: manifest file in the database directory
+PARQUET_LAYOUT_VERSION = 1                # Parquet layout version, in the manifest
+PARTITION_KEY = 'obs_id'                  # Parquet layout: Hive partition key
+HITS_FILE = 'hits.parquet'                # Parquet layout: file name inside each partition
+META_PREFIX = 'hyperseti.'                # Parquet layout: prefix of footer metadata keys
+FORMATS = ('parquet', 'hdf5')
+_HDF5_EXTENSIONS = ('.h5', '.hdf5')
+_STR_DTYPES = ('str', 'string', 'utf-8')
+
 
 def _safe_username() -> str:
     """Return current username without requiring a controlling tty."""
@@ -37,7 +69,7 @@ def _safe_username() -> str:
 
 def generate_metadata(input_filename: str | None = None, input_filepath: str | None = None,
                       include_user: bool = False) -> dict:
-    """Create basic provenance metadata for an observation group.
+    """Create basic provenance metadata for an observation.
 
     Records the Python and hyperseti versions and the creation time (UTC, ISO 8601).
     The username, host name and working directory identify a person and their
@@ -49,7 +81,7 @@ def generate_metadata(input_filename: str | None = None, input_filepath: str | N
         include_user (bool): also record ``username``, ``host`` and ``workdir``.
 
     Returns:
-        dict: metadata, suitable for HDF5 group attributes.
+        dict: metadata (string values).
     """
     user_dict = {
         'python_version': sys.version,
@@ -67,39 +99,69 @@ def generate_metadata(input_filename: str | None = None, input_filepath: str | N
     return user_dict
 
 
-class HitDatabase(object):
-    """HDF5-backed database for storing hits from multiple observations.
+def _col_schema(name: str) -> dict:
+    """Schema entry for a column, or ``{'dtype': None}`` (with a warning) if it is not in the schema."""
+    try:
+        return get_col_schema(name)
+    except KeyError:
+        logger.warning(f"Column ID {name} not in schema.")
+        return {'dtype': None}
 
-    HitDatabase provides:
-        hit_db.list_obs()        - List all observations within the database file
-        hit_db.add_obs()         - Add a new observation to database
-        hit_db.remove_obs()      - Delete an observation from database
-        hit_db.get_obs()         - Retrieve hit data table as DataFrame
-        hit_db.get_obs_schema()  - Retrieve column descriptions from hit_db schema
-        hit_db.get_obs_config()  - Retrieve observation pipeline config YAML (or None)
-        hit_db.get_obs_metadata()- Retrieve observation metadata dict
-        hit_db.summary()         - Summary DataFrame across all observations
-        hit_db.to_dataframe()    - Concatenate all observations into one DataFrame
-        hit_db.query(expr)       - Query hits across all observations
-        hit_db.browse_obs()      - Return a HitBrowser object to browse/plot data
-    """
 
-    def __init__(self, filename: str | os.PathLike, mode: str = 'r'):
-        """Initialize HitDatabase object.
+def _order_columns(df: pd.DataFrame, first: tuple[str, ...] = ()) -> pd.DataFrame:
+    """Columns in the order: ``first``, then schema order, then any other columns as stored."""
+    schema_keys = list(get_schema().keys())
+    cols = [c for c in first if c in df.columns]
+    cols += [c for c in schema_keys if c in df.columns and c not in cols]
+    cols += [c for c in df.columns if c not in cols]
+    return df[cols]
 
-        Args:
-            filename (str or PathLike): Path to database file.
-            mode (str): HDF5 open mode ('r', 'r+', 'w', 'w-', 'x', 'a').
-        """
-        self.filename = os.fspath(filename)
-        self.h5 = None
-        self.h5 = h5py.File(self.filename, mode=mode)
-        if mode in ('w', 'x', 'w-') or (mode == 'a' and 'CLASS' not in self.h5.attrs):
-            self.h5.attrs['CLASS'] = 'HYPERSETI_DB'
+
+def _is_str_col(target_dtype: str | None, col_data: pd.Series) -> bool:
+    return target_dtype in _STR_DTYPES or (
+        target_dtype is None and (pd.api.types.is_string_dtype(col_data) or col_data.dtype == object)
+    )
+
+
+def _cast_column(col: pd.Series, target_dtype: str, name: str) -> pd.Series:
+    """Cast a column to its schema dtype; integer and bool columns with missing values become nullable."""
+    try:
+        return col.astype(target_dtype)
+    except (ValueError, TypeError):
+        nullable = {'bool': 'boolean'}.get(target_dtype, target_dtype.capitalize())   # int32 -> Int32
+        try:
+            return col.astype(nullable)
+        except (ValueError, TypeError):
+            logger.warning(f"Column {name} cannot be stored as {target_dtype}; keeping {col.dtype}")
+            return col
+
+
+# Hit-table attrs stored with each observation (frame of the f_corrected column)
+REST_FRAME_ATTRS = ('rest_frame', 'v_corr')
+
+
+def _attr_str(val: object) -> str:
+    """Metadata values are stored as strings (numpy scalars and bytes are converted)."""
+    if isinstance(val, (bytes, np.bytes_)):
+        return val.decode('utf-8', errors='replace')
+    return str(val)
+
+
+# ------------------------------------------------------------------ HDF5 layout
+
+class _HDF5Store:
+    """One HDF5 file: a group per observation, a dataset per column, metadata as group attributes."""
+    format = 'hdf5'
+    default_compression = 'lzf'
+
+    def __init__(self, filename: str, mode: str):
+        self.filename = filename
+        self.h5 = h5py.File(filename, mode=mode)
+        if mode in ('w', 'x', 'w-') or (mode in ('a', 'r+') and 'CLASS' not in self.h5.attrs):
+            self.h5.attrs['CLASS'] = DB_CLASS
             self.h5.attrs['VERSION'] = HYPERSETI_VERSION
 
     def close(self) -> None:
-        """Close the underlying HDF5 file if still open."""
         h5 = getattr(self, 'h5', None)
         if h5 is not None:
             try:
@@ -107,6 +169,340 @@ class HitDatabase(object):
                     h5.close()
             except Exception:
                 pass
+
+    @property
+    def is_open(self) -> bool:
+        h5 = getattr(self, 'h5', None)
+        return bool(h5 is not None and h5.id.valid)
+
+    def list_obs(self) -> list[str]:
+        return list(self.h5.keys())
+
+    def has(self, obs_id: str) -> bool:
+        return obs_id in self.h5
+
+    def delete(self, obs_id: str) -> None:
+        del self.h5[obs_id]
+
+    def write(self, obs_id: str, hit_table: pd.DataFrame, attrs: dict, compression: str | None) -> None:
+        if obs_id in self.h5:
+            del self.h5[obs_id]
+        obs_group = self.h5.create_group(obs_id)
+        n_rows = len(hit_table)
+        for key in hit_table.columns:
+            col_md = _col_schema(key)
+            col_data = hit_table[key]
+            target_dtype = col_md['dtype']
+            is_str = _is_str_col(target_dtype, col_data)
+            if is_str:
+                target_dtype = h5py.string_dtype(encoding='utf-8')
+                col_data = col_data.fillna('').astype(str).to_numpy(dtype=object)
+            dset_kwargs = {'dtype': target_dtype}
+            if compression and n_rows > 0 and not is_str:
+                dset_kwargs['compression'] = compression
+            dset = obs_group.create_dataset(key, data=col_data, **dset_kwargs)
+            for md_key in ('description', 'units'):
+                if col_md.get(md_key):
+                    dset.attrs[md_key] = col_md[md_key]
+        for key, val in attrs.items():
+            obs_group.attrs[key] = val
+
+    def read(self, obs_id: str, columns: list[str] | None = None) -> pd.DataFrame:
+        obs_group = self.h5[obs_id]
+        keys = [k for k in obs_group.keys() if columns is None or k in columns]
+        obs_dict = {}
+        for key in keys:
+            if columns is None:
+                try:
+                    get_col_schema(key)
+                except KeyError:
+                    logger.warning(f"Obs key {key} is not in schema, attempting to load anyway")
+            arr = obs_group[key][:]
+            if isinstance(arr, np.ndarray) and (arr.dtype == object or arr.dtype.kind == 'S'):
+                arr = [v.decode('utf-8', errors='replace') if isinstance(v, (bytes, np.bytes_)) else v
+                       for v in arr]
+            obs_dict[key] = arr
+        return pd.DataFrame(obs_dict)
+
+    def attrs(self, obs_id: str) -> dict:
+        return dict(self.h5[obs_id].attrs.items())
+
+    def col_info(self, obs_id: str) -> dict:
+        d = {}
+        for dset_name, dset in self.h5[obs_id].items():
+            d[dset_name] = dict(dset.attrs)
+            d[dset_name]['dtype'] = dset.dtype
+        return d
+
+    def n_rows(self, obs_id: str) -> int:
+        grp = self.h5[obs_id]
+        if 'snr' in grp:
+            return len(grp['snr'])
+        return len(next(iter(grp.values()))) if len(grp) > 0 else 0
+
+    def read_many(self, obs_ids: list[str], columns: list[str] | None = None) -> pd.DataFrame:
+        dfs = []
+        for obs_id in obs_ids:
+            df = _order_columns(self.read(obs_id, columns))
+            df.insert(0, PARTITION_KEY, obs_id)
+            dfs.append(df)
+        return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
+
+
+# ------------------------------------------------------------------ Parquet layout
+
+def _manifest() -> dict:
+    return {
+        'format': DB_CLASS,
+        'layout': 'parquet',
+        'layout_version': PARQUET_LAYOUT_VERSION,
+        'created_with': f'hyperseti {HYPERSETI_VERSION}',
+        'observations': f'{PARTITION_KEY}=<URI-encoded obs_id>/{HITS_FILE} (Hive partitioning)',
+        'columns': 'hyperseti/io/hit_db_schema.yml; also stored as Arrow field metadata (description, units)',
+        'file_metadata': f"footer key-value metadata '{META_PREFIX}<name>': provenance and pipeline_config (YAML)",
+    }
+
+
+def is_parquet_hit_database(path: str | os.PathLike) -> bool:
+    """True if ``path`` is a directory holding a Parquet hit database manifest."""
+    return os.path.isfile(os.path.join(os.fspath(path), MANIFEST_NAME))
+
+
+class _ParquetStore:
+    """A directory with a manifest and one Hive-partitioned Parquet file per observation."""
+    format = 'parquet'
+    default_compression = 'zstd'
+
+    def __init__(self, path: str, mode: str):
+        import pyarrow  # noqa: F401  (fail early with a clear ImportError)
+
+        self.path = path
+        self.writable = mode != 'r'
+        self.closed = False
+        exists = os.path.exists(path)
+        if exists and not os.path.isdir(path):
+            raise ValueError(f"{path} is a file, not a Parquet hit database directory")
+        is_db = exists and is_parquet_hit_database(path)
+
+        if mode in ('r', 'r+'):
+            if not exists:
+                raise FileNotFoundError(f"Hit database not found: {path}")
+            if not is_db:
+                raise ValueError(f"{path} is not a hyperseti hit database (no {MANIFEST_NAME})")
+        elif mode in ('x', 'w-'):
+            if exists:
+                raise FileExistsError(f"{path} already exists")
+            self._create()
+        elif mode == 'w':
+            if exists and not is_db and os.listdir(path):
+                raise ValueError(f"Refusing to overwrite {path}: it is not a hyperseti hit database "
+                                 f"(no {MANIFEST_NAME})")
+            for obs_dir in self._obs_dirs():
+                shutil.rmtree(os.path.join(path, obs_dir))
+            self._create()
+        elif mode == 'a':
+            if exists and not is_db and os.listdir(path):
+                raise ValueError(f"{path} is a non-empty directory but not a hyperseti hit database "
+                                 f"(no {MANIFEST_NAME})")
+            if not is_db:
+                self._create()
+        else:
+            raise ValueError(f"Unknown mode '{mode}' (use 'r', 'r+', 'a', 'w', 'w-' or 'x')")
+
+    def _create(self) -> None:
+        os.makedirs(self.path, exist_ok=True)
+        with open(os.path.join(self.path, MANIFEST_NAME), 'w') as fh:
+            fh.write("# hyperseti hit database, Parquet layout: see the hyperseti docs (usage/hit_db)\n")
+            yaml.safe_dump(_manifest(), fh, sort_keys=False)
+
+    def close(self) -> None:
+        self.closed = True        # Nothing is held open; this marks the object as closed
+
+    @property
+    def is_open(self) -> bool:
+        return not self.closed
+
+    def _obs_dirs(self) -> list[str]:
+        if not os.path.isdir(self.path):
+            return []
+        prefix = f'{PARTITION_KEY}='
+        return sorted(d for d in os.listdir(self.path)
+                      if d.startswith(prefix) and os.path.isfile(os.path.join(self.path, d, HITS_FILE)))
+
+    def _dir(self, obs_id: str) -> str:
+        return os.path.join(self.path, f'{PARTITION_KEY}={quote(obs_id, safe="")}')
+
+    def _file(self, obs_id: str) -> str:
+        return os.path.join(self._dir(obs_id), HITS_FILE)
+
+    def _check_writable(self) -> None:
+        if not self.writable:
+            raise OSError(f"Hit database {self.path} is open read-only (mode='r')")
+
+    def list_obs(self) -> list[str]:
+        n = len(PARTITION_KEY) + 1
+        return [unquote(d[n:]) for d in self._obs_dirs()]
+
+    def has(self, obs_id: str) -> bool:
+        return os.path.isfile(self._file(obs_id))
+
+    def delete(self, obs_id: str) -> None:
+        self._check_writable()
+        shutil.rmtree(self._dir(obs_id))
+
+    def write(self, obs_id: str, hit_table: pd.DataFrame, attrs: dict, compression: str | None) -> None:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        self._check_writable()
+        if not obs_id:
+            raise ValueError("obs_id must be a non-empty string")
+        # Cast to the schema dtypes, as the HDF5 layout does
+        arrays, fields = [], []
+        for key in hit_table.columns:
+            col_md = _col_schema(key)
+            col_data = hit_table[key].reset_index(drop=True)
+            target_dtype = col_md['dtype']
+            if _is_str_col(target_dtype, col_data):
+                arr = pa.array(col_data.fillna('').astype(str).tolist(), type=pa.string())
+            else:
+                if target_dtype is not None:
+                    col_data = _cast_column(col_data, target_dtype, key)
+                arr = pa.array(col_data, from_pandas=True)
+            field_md = {k.encode(): str(col_md[k]).encode() for k in ('description', 'units') if col_md.get(k)}
+            arrays.append(arr)
+            fields.append(pa.field(key, arr.type, metadata=field_md or None))
+        file_md = {f'{META_PREFIX}{k}'.encode(): _attr_str(v).encode('utf-8') for k, v in attrs.items()}
+        file_md[f'{META_PREFIX}obs_id'.encode()] = obs_id.encode('utf-8')
+        table = pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata=file_md))
+
+        os.makedirs(self._dir(obs_id), exist_ok=True)
+        tmp = os.path.join(self._dir(obs_id), f'.{HITS_FILE}.{uuid.uuid4().hex}.tmp')
+        try:
+            pq.write_table(table, tmp, compression=compression or 'none')
+            os.replace(tmp, self._file(obs_id))      # atomic: readers see the old or the new file
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def _read_table(self, obs_id: str, columns: list[str] | None = None):
+        import pyarrow.parquet as pq
+        if columns is not None:
+            present = set(pq.read_schema(self._file(obs_id)).names)
+            columns = [c for c in columns if c in present]
+        return pq.read_table(self._file(obs_id), columns=columns).replace_schema_metadata(None)
+
+    def read(self, obs_id: str, columns: list[str] | None = None) -> pd.DataFrame:
+        return self._read_table(obs_id, columns).to_pandas()
+
+    def attrs(self, obs_id: str) -> dict:
+        import pyarrow.parquet as pq
+        md = pq.read_schema(self._file(obs_id)).metadata or {}
+        n = len(META_PREFIX)
+        return {k.decode()[n:]: v.decode('utf-8', errors='replace') for k, v in md.items()
+                if k.decode().startswith(META_PREFIX) and k.decode() != f'{META_PREFIX}obs_id'}
+
+    def col_info(self, obs_id: str) -> dict:
+        import pyarrow.parquet as pq
+        d = {}
+        for field in pq.read_schema(self._file(obs_id)):
+            info = {k.decode(): v.decode() for k, v in (field.metadata or {}).items()}
+            try:
+                info['dtype'] = np.dtype(field.type.to_pandas_dtype())
+            except (NotImplementedError, TypeError):
+                info['dtype'] = np.dtype(object)
+            d[field.name] = info
+        return d
+
+    def n_rows(self, obs_id: str) -> int:
+        import pyarrow.parquet as pq
+        return pq.ParquetFile(self._file(obs_id)).metadata.num_rows
+
+    def read_many(self, obs_ids: list[str], columns: list[str] | None = None) -> pd.DataFrame:
+        import pyarrow as pa
+        tables = []
+        for obs_id in obs_ids:
+            tbl = self._read_table(obs_id, columns)
+            tables.append(tbl.add_column(0, PARTITION_KEY, pa.array([obs_id] * tbl.num_rows, pa.string())))
+        if not tables:
+            return pd.DataFrame()
+        # Observations may differ in columns (e.g. ddsk, multi-beam): missing ones become null
+        return pa.concat_tables(tables, promote_options='permissive').to_pandas()
+
+
+def _pick_format(filename: str, format: str) -> str:
+    """Storage layout for a path: from what exists there, else from ``format`` / the extension."""
+    if format not in ('auto',) + FORMATS:
+        raise ValueError(f"Unknown hit database format '{format}' (use 'auto', 'parquet' or 'hdf5')")
+    if os.path.isdir(filename):
+        found = 'parquet'
+    elif os.path.isfile(filename):
+        if not h5py.is_hdf5(filename):
+            raise ValueError(f"{filename} is neither an HDF5 hit database nor a Parquet hit database directory")
+        found = 'hdf5'
+    else:
+        if format != 'auto':
+            return format
+        return 'hdf5' if os.path.splitext(filename)[1].lower() in _HDF5_EXTENSIONS else 'parquet'
+    if format not in ('auto', found):
+        raise ValueError(f"{filename} is an existing {found} hit database, but format='{format}' was requested")
+    return found
+
+
+# ------------------------------------------------------------------ public API
+
+class HitDatabase(object):
+    """Database of hit tables from many observations, stored as Parquet (default) or HDF5.
+
+    HitDatabase provides:
+        hit_db.list_obs()        - List all observations within the database
+        hit_db.add_obs()         - Add a new observation to database
+        hit_db.remove_obs()      - Delete an observation from database
+        hit_db.get_obs()         - Retrieve hit data table as DataFrame
+        hit_db.get_obs_schema()  - Retrieve column descriptions and dtypes
+        hit_db.get_obs_config()  - Retrieve observation pipeline config (or None)
+        hit_db.get_obs_metadata()- Retrieve observation metadata dict
+        hit_db.summary()         - Summary DataFrame across all observations
+        hit_db.to_dataframe()    - Concatenate observations into one DataFrame
+        hit_db.query(expr)       - Query hits across all observations
+        hit_db.browse_obs()      - Return a HitBrowser object to browse/plot data
+    """
+
+    def __init__(self, filename: str | os.PathLike, mode: str = 'r', format: str = 'auto'):
+        """Open or create a hit database.
+
+        An existing database is opened in its own layout: a directory is a Parquet
+        database, a file is an HDF5 one. A new database is Parquet unless ``format``
+        says otherwise or the name ends in ``.h5`` / ``.hdf5``.
+
+        Args:
+            filename (str or PathLike): Path to the database (a directory for Parquet,
+                a file for HDF5).
+            mode (str): 'r' (read), 'r+' (read/write, must exist), 'a' (read/write,
+                create if missing), 'w' (create, removing any existing observations),
+                'w-' or 'x' (create, fail if it exists).
+            format (str): 'auto', 'parquet' or 'hdf5' (see above).
+
+        Raises:
+            ValueError: If the path holds something that is not a hit database, or an
+                existing database in a different layout from ``format``.
+            FileNotFoundError: If ``mode`` is 'r' or 'r+' and the database does not exist.
+        """
+        self.filename = os.fspath(filename)
+        self.h5 = None
+        self._store = None
+        self.format = _pick_format(self.filename, format)
+        if self.format == 'hdf5':
+            self._store = _HDF5Store(self.filename, mode)
+            self.h5 = self._store.h5          # The open h5py.File, for HDF5 databases
+        else:
+            self._store = _ParquetStore(self.filename, mode)
+
+    def close(self) -> None:
+        """Close the database (the HDF5 file, if any)."""
+        store = getattr(self, '_store', None)
+        if store is not None:
+            store.close()
 
     def __del__(self):
         self.close()
@@ -119,17 +515,17 @@ class HitDatabase(object):
 
     @property
     def _is_open(self) -> bool:
-        """True if the HDF5 file is open."""
-        h5 = getattr(self, 'h5', None)
-        return bool(h5 is not None and h5.id.valid)
+        """True if the database is open."""
+        store = getattr(self, '_store', None)
+        return bool(store is not None and store.is_open)
 
     def __len__(self) -> int:
         if not self._is_open:
             return 0
-        return len(self.h5.keys())
+        return len(self.list_obs())
 
     def __contains__(self, obs_id: str) -> bool:
-        return self._is_open and obs_id in self.h5
+        return self._is_open and self._store.has(obs_id)
 
     def __getitem__(self, obs_id: str) -> pd.DataFrame:
         return self.get_obs(obs_id)
@@ -137,7 +533,7 @@ class HitDatabase(object):
     def __repr__(self) -> str:
         if not self._is_open:
             return f"< HitDatabase: {self.filename} (closed) >"
-        return f"< HitDatabase: {self.filename} N_obs: {len(self)} >"
+        return f"< HitDatabase: {self.filename} ({self.format}) N_obs: {len(self)} >"
 
     def _repr_html_(self) -> str:
         """HTML summary table for Jupyter."""
@@ -145,38 +541,44 @@ class HitDatabase(object):
         if not self._is_open:
             return f"<div><strong>HitDatabase</strong>: <code>{fn}</code> (closed)</div>"
         df = self.summary()
-        header = f"<div><strong>HitDatabase</strong>: <code>{fn}</code> ({len(self)} observations)</div>"
+        header = (f"<div><strong>HitDatabase</strong>: <code>{fn}</code> ({self.format}, "
+                  f"{len(self)} observations)</div>")
         if len(df) == 0:
             return header + "<div><em>Empty database</em></div>"
         return header + df._repr_html_()
 
+    def _require(self, obs_id: str) -> None:
+        if not self._store.has(obs_id):
+            raise KeyError(f"Observation '{obs_id}' not found in {self.filename}")
+
     def list_obs(self) -> list[str]:
-        """List all observations in the file.
+        """List all observations in the database.
 
         Returns:
-            list[str]: observation IDs (HDF5 group names).
+            list[str]: observation IDs.
         """
-        return list(self.h5.keys())
+        return self._store.list_obs()
 
     def add_obs(self, obs_id: str, hit_table: pd.DataFrame, input_filename: str | os.PathLike | None = None,
-                config: dict | None = None, overwrite: bool = False, compression: str | None = 'lzf',
+                config: dict | None = None, overwrite: bool = False, compression: str | None = 'auto',
                 store_path: bool = True, include_user: bool = False) -> None:
         """Add an observation hit table to the database.
 
-        Each column is stored as one dataset, with the dtype, description and units from
-        the hit_db schema where the column is known; other string columns are stored as
-        UTF-8. Provenance from generate_metadata() is stored as group attributes:
-        software versions and creation time, plus the input file name and (with
-        ``store_path``) its absolute directory, which browse_obs() uses to reload the data.
-        Nothing that identifies the user or host is stored unless ``include_user`` is True.
+        Columns are stored with the dtype, description and units from the hit_db schema
+        where the column is known; other string columns are stored as UTF-8. Provenance
+        from generate_metadata() is stored with the table: software versions and creation
+        time, plus the input file name and (with ``store_path``) its absolute directory,
+        which browse_obs() uses to reload the data. Nothing that identifies the user or
+        host is stored unless ``include_user`` is True.
 
         Args:
             obs_id (str): Unique name for observation (e.g. input filterbank filename).
             hit_table (pd.DataFrame): Hit DataFrame to store.
             input_filename (str or PathLike): Path to original data file.
-            config (dict): Pipeline config dict stored as YAML in group attrs.
+            config (dict): Pipeline config dict, stored as YAML.
             overwrite (bool): If True, replace an existing obs_id instead of raising.
-            compression (str or None): HDF5 dataset compression for numeric columns.
+            compression (str or None): Compression codec. ``'auto'`` means ``'zstd'``
+                for Parquet and ``'lzf'`` (numeric columns) for HDF5; ``None`` means none.
             store_path (bool): record the input file's absolute directory as
                 ``input_filepath``. Set False when sharing a database outside your own
                 systems (the path can contain a username); browse_obs() then needs
@@ -186,57 +588,37 @@ class HitDatabase(object):
         Raises:
             ValueError: if obs_id already exists and overwrite is False.
         """
-        if obs_id in self.h5:
-            if overwrite:
-                del self.h5[obs_id]
-            else:
-                raise ValueError(
-                    f"Observation '{obs_id}' already exists in {self.filename}. "
-                    "Pass overwrite=True to replace it."
-                )
-
-        obs_group = self.h5.create_group(obs_id)
-        n_rows = len(hit_table)
-        for key in hit_table.columns:
-            try:
-                col_md = get_col_schema(key)
-            except KeyError:
-                logger.warning(f"Column ID {key} not in schema.")
-                col_md = {'dtype': None}
-
-            col_data = hit_table[key]
-            target_dtype = col_md['dtype']
-            is_str_col = target_dtype in ('str', 'string', 'utf-8') or (
-                target_dtype is None and (pd.api.types.is_string_dtype(col_data) or col_data.dtype == object)
+        if self._store.has(obs_id) and not overwrite:
+            raise ValueError(
+                f"Observation '{obs_id}' already exists in {self.filename}. "
+                "Pass overwrite=True to replace it."
             )
-            if is_str_col:
-                target_dtype = h5py.string_dtype(encoding='utf-8')
-                col_data = col_data.fillna('').astype(str).to_numpy(dtype=object)
-
-            dset_kwargs = {'dtype': target_dtype}
-            if compression and n_rows > 0 and not is_str_col:
-                dset_kwargs['compression'] = compression
-
-            dset = obs_group.create_dataset(key, data=col_data, **dset_kwargs)
-
-            for md_key in ('description', 'units'):
-                if col_md.get(md_key):
-                    dset.attrs[md_key] = col_md[md_key]
-
-        for key, val in generate_metadata(include_user=include_user).items():
-            obs_group.attrs[key] = val
-
+        attrs = generate_metadata(include_user=include_user)
         if config is not None:
-            obs_group.attrs['pipeline_config'] = yaml.safe_dump(config)
-
+            attrs['pipeline_config'] = yaml.safe_dump(config, sort_keys=False)
+        # Frame of the f_corrected column (set by find_et / barycentric.add_rest_frame)
+        for key in REST_FRAME_ATTRS:
+            if key in hit_table.attrs:
+                attrs[key] = hit_table.attrs[key]
         if input_filename is not None:
             abs_path = os.path.abspath(os.fspath(input_filename))
             if store_path:
-                obs_group.attrs['input_filepath'] = os.path.dirname(abs_path)
-            obs_group.attrs['input_filename'] = os.path.basename(abs_path)
+                attrs['input_filepath'] = os.path.dirname(abs_path)
+            attrs['input_filename'] = os.path.basename(abs_path)
+        if compression == 'auto':
+            compression = self._store.default_compression
+        elif self.format == 'parquet' and compression == 'lzf':
+            compression = 'zstd'          # lzf is an HDF5-only filter
+        self._store.write(obs_id, hit_table, attrs, compression)
+
+    def _copy_obs(self, obs_id: str, hit_table: pd.DataFrame, attrs: dict, compression: str | None = 'auto') -> None:
+        """Store a hit table with the given metadata unchanged (used to convert databases)."""
+        if compression == 'auto':
+            compression = self._store.default_compression
+        self._store.write(obs_id, hit_table, {k: _attr_str(v) for k, v in attrs.items()}, compression)
 
     def remove_obs(self, obs_id: str) -> None:
-        """Delete an observation group from the database.
+        """Delete an observation from the database.
 
         Args:
             obs_id (str): observation to delete.
@@ -244,77 +626,68 @@ class HitDatabase(object):
         Raises:
             KeyError: if obs_id is not in the database.
         """
-        if obs_id not in self.h5:
-            raise KeyError(f"Observation '{obs_id}' not found in {self.filename}")
-        del self.h5[obs_id]
+        self._require(obs_id)
+        self._store.delete(obs_id)
 
-    def get_obs(self, obs_id: str) -> pd.DataFrame:
-        """Retrieve a hit DataFrame for obs_id from the HDF5 database.
+    def get_obs(self, obs_id: str, columns: list[str] | None = None) -> pd.DataFrame:
+        """Retrieve the hit DataFrame for obs_id.
 
         Schema columns come first, in schema order, then any other stored columns.
-        Byte strings are decoded as UTF-8.
+        The frame of ``f_corrected`` is restored to ``attrs['rest_frame']`` and
+        ``attrs['v_corr']`` (m/s), where stored.
 
         Args:
             obs_id (str): observation to read.
+            columns (list[str] or None): columns to read (None: all). Columns the
+                observation does not have are left out.
 
         Returns:
             pd.DataFrame: the hit table.
+
+        Raises:
+            KeyError: if obs_id is not in the database.
         """
-        obs_group = self.h5[obs_id]
-        obs_dict = {}
-        schema = get_schema()
-
-        obs_keys = list(obs_group.keys())
-        schema_keys = list(schema.keys())
-        for key in schema_keys:
-            if key in obs_keys:
-                obs_keys.pop(obs_keys.index(key))
-                obs_dict[key] = obs_group[key][:]
-        for key in obs_keys:
-            try:
-                get_col_schema(key)
-            except KeyError:
-                logger.warning(f"Obs key {key} is not in schema, attempting to load anyway")
-            obs_dict[key] = obs_group[key][:]
-
-        for key, arr in obs_dict.items():
-            if isinstance(arr, np.ndarray) and (arr.dtype == object or arr.dtype.kind == 'S'):
-                obs_dict[key] = [
-                    v.decode('utf-8', errors='replace') if isinstance(v, (bytes, np.bytes_)) else v
-                    for v in arr
-                ]
-
-        return pd.DataFrame(obs_dict)
+        self._require(obs_id)
+        df = _order_columns(self._store.read(obs_id, columns)).reset_index(drop=True)
+        md = self._store.attrs(obs_id)
+        if 'rest_frame' in md:
+            df.attrs['rest_frame'] = _attr_str(md['rest_frame'])
+        if 'v_corr' in md:
+            df.attrs['v_corr'] = float(md['v_corr'])
+        return df
 
     def get_obs_metadata(self, obs_id: str) -> dict:
-        """Retrieve metadata attributes dictionary for obs_id.
+        """Retrieve the metadata stored with obs_id.
 
         Args:
             obs_id (str): observation to read.
 
         Returns:
-            dict: the group's HDF5 attributes (provenance, input file, pipeline config YAML).
+            dict: provenance (``python_version``, ``hyperseti_version``, ``created_at``),
+            input file (``input_filename``, ``input_filepath``) and ``pipeline_config``
+            (YAML), where stored.
         """
-        return dict(self.h5[obs_id].attrs.items())
+        self._require(obs_id)
+        return self._store.attrs(obs_id)
 
     def get_obs_schema(self, obs_id: str) -> dict:
-        """Retrieve stored dataset attributes and dtypes for obs_id.
+        """Retrieve the stored column descriptions, units and dtypes for obs_id.
 
         Args:
             obs_id (str): observation to read.
 
         Returns:
-            dict: {column: {'description': ..., 'units': ..., 'dtype': np.dtype}}, with the
-            attributes stored on each column's dataset.
+            dict: {column: {'description': ..., 'units': ..., 'dtype': np.dtype}}, as
+            stored with each column (description and units only for schema columns).
         """
-        d = {}
-        for dset_name, dset in self.h5[obs_id].items():
-            d[dset_name] = dict(dset.attrs)
-            d[dset_name]['dtype'] = dset.dtype
-        return d
+        self._require(obs_id)
+        return self._store.col_info(obs_id)
 
     def get_obs_config(self, obs_id: str) -> dict | None:
         """Retrieve pipeline config dict for obs_id, or None if not stored.
+
+        Configs stored by older hyperseti versions are migrated to the current layout
+        (without deprecation warnings, since the stored copy cannot be edited).
 
         Args:
             obs_id (str): observation to read.
@@ -322,10 +695,12 @@ class HitDatabase(object):
         Returns:
             dict or None: the pipeline config parsed from YAML, or None if not stored.
         """
-        attrs = self.h5[obs_id].attrs
+        attrs = self.get_obs_metadata(obs_id)
         if 'pipeline_config' not in attrs:
             return None
-        return yaml.safe_load(attrs['pipeline_config'])
+        from ..config import migrate_config
+        stored = yaml.safe_load(attrs['pipeline_config'])
+        return migrate_config(stored, warn=False) if isinstance(stored, dict) else stored
 
     def summary(self) -> pd.DataFrame:
         """Return a summary DataFrame with one row per observation.
@@ -340,54 +715,46 @@ class HitDatabase(object):
         ]
         rows = []
         for obs_id in self.list_obs():
-            grp = self.h5[obs_id]
-            n_hits = len(grp['snr']) if 'snr' in grp else (
-                len(next(iter(grp.values()))) if len(grp) > 0 else 0
-            )
-            if n_hits > 0 and 'snr' in grp:
-                snr_vals = grp['snr'][:]
-                max_snr = float(np.nanmax(snr_vals)) if np.any(np.isfinite(snr_vals)) else np.nan
-            else:
-                max_snr = np.nan
-            if n_hits > 0 and 'f_start' in grp:
-                freqs = grp['f_start'][:]
-                if np.any(np.isfinite(freqs)):
-                    min_f, max_f = float(np.nanmin(freqs)), float(np.nanmax(freqs))
-                else:
-                    min_f, max_f = np.nan, np.nan
-            else:
-                min_f, max_f = np.nan, np.nan
+            n_hits = self._store.n_rows(obs_id)
+            max_snr, min_f, max_f = np.nan, np.nan, np.nan
+            if n_hits > 0:
+                df = self._store.read(obs_id, ['snr', 'f_start'])
+                if 'snr' in df and np.any(np.isfinite(df['snr'])):
+                    max_snr = float(np.nanmax(df['snr']))
+                if 'f_start' in df and np.any(np.isfinite(df['f_start'])):
+                    min_f, max_f = float(np.nanmin(df['f_start'])), float(np.nanmax(df['f_start']))
+            attrs = self._store.attrs(obs_id)
             rows.append({
                 'obs_id': obs_id,
                 'n_hits': n_hits,
                 'max_snr': max_snr,
                 'min_freq_mhz': min_f,
                 'max_freq_mhz': max_f,
-                'input_filename': grp.attrs.get('input_filename', ''),
-                'created_at': grp.attrs.get('created_at', ''),
+                'input_filename': _attr_str(attrs.get('input_filename', '')),
+                'created_at': _attr_str(attrs.get('created_at', '')),
             })
         return pd.DataFrame(rows, columns=cols)
 
-    def to_dataframe(self, obs_ids: list[str] | None = None) -> pd.DataFrame:
+    def to_dataframe(self, obs_ids: list[str] | None = None, columns: list[str] | None = None) -> pd.DataFrame:
         """Concatenate hit tables across observations, adding an 'obs_id' column.
 
-        Also available as ``get_all_obs``.
+        Also available as ``get_all_obs``. Columns that only some observations have are
+        null for the others.
 
         Args:
             obs_ids (list[str] or None): observations to include (None: all).
+            columns (list[str] or None): columns to read (None: all).
 
         Returns:
             pd.DataFrame: all hits, with obs_id as the first column (empty if no observations).
         """
         ids = self.list_obs() if obs_ids is None else list(obs_ids)
-        dfs = []
         for obs_id in ids:
-            df = self.get_obs(obs_id)
-            df.insert(0, 'obs_id', obs_id)
-            dfs.append(df)
-        if not dfs:
-            return pd.DataFrame()
-        return pd.concat(dfs, ignore_index=True)
+            self._require(obs_id)
+        df = self._store.read_many(ids, columns)
+        if len(df.columns) == 0:
+            return df
+        return _order_columns(df, first=(PARTITION_KEY,)).reset_index(drop=True)
 
     get_all_obs = to_dataframe
 
@@ -441,9 +808,9 @@ class HitDatabase(object):
             if data_dir is not None:
                 dirs.append(os.fspath(data_dir))
             if md.get('input_filepath'):
-                dirs.append(md['input_filepath'])
+                dirs.append(_attr_str(md['input_filepath']))
             for d in dirs:
-                candidate = os.path.join(d, md['input_filename'])
+                candidate = os.path.join(d, _attr_str(md['input_filename']))
                 if os.path.exists(candidate):
                     fn = candidate
                     break
@@ -456,3 +823,53 @@ class HitDatabase(object):
             f"Cannot find original data for '{obs_id}'. "
             "Pass data_array=<DataArray> or data_dir=<path> to browse_obs()."
         )
+
+
+def convert_hit_database(src: str | os.PathLike, dst: str | os.PathLike, format: str = 'parquet',
+                         overwrite_obs: bool = False) -> int:
+    """Copy every observation of a hit database into another, e.g. HDF5 to Parquet.
+
+    Hit tables, column dtypes and all stored metadata (provenance, input file, pipeline
+    config) are copied unchanged; ``dst`` is created if missing.
+
+    Args:
+        src (str or PathLike): Source hit database (either layout).
+        dst (str or PathLike): Destination; must not be the same path as ``src``.
+        format (str): Layout of a new ``dst``: 'parquet', 'hdf5' or 'auto' (from the name).
+            An existing ``dst`` keeps its own layout and must match unless 'auto'.
+        overwrite_obs (bool): Replace observations that ``dst`` already holds (else raise).
+
+    Returns:
+        int: Number of observations copied.
+
+    Raises:
+        ValueError: If ``src`` and ``dst`` are the same, or an observation exists in
+            ``dst`` and ``overwrite_obs`` is False.
+    """
+    if os.path.abspath(os.fspath(src)) == os.path.abspath(os.fspath(dst)):
+        raise ValueError("convert_hit_database: src and dst must differ")
+    with HitDatabase(src, mode='r') as sdb, HitDatabase(dst, mode='a', format=format) as ddb:
+        obs_ids = sdb.list_obs()
+        clash = [o for o in obs_ids if o in ddb]
+        if clash and not overwrite_obs:
+            raise ValueError(f"{dst} already holds {clash[:5]}{'...' if len(clash) > 5 else ''}; "
+                             "pass overwrite_obs=True to replace them")
+        for obs_id in obs_ids:
+            ddb._copy_obs(obs_id, sdb.get_obs(obs_id), sdb.get_obs_metadata(obs_id))
+    return len(obs_ids)
+
+
+def cmd_convert(args: list[str] | None = None) -> None:
+    """Console entry point ``hyperseti_convert_hitdb``: convert a hit database between layouts."""
+    from argparse import ArgumentParser
+    p = ArgumentParser(description="Copy a hyperseti hit database into another layout (default: HDF5 to "
+                                   "Parquet), keeping every observation's hits and metadata.")
+    p.add_argument('src', help="Source hit database (an HDF5 file or a Parquet directory).")
+    p.add_argument('dst', help="Destination hit database (created if missing).")
+    p.add_argument('--format', choices=('parquet', 'hdf5', 'auto'), default='parquet',
+                   help="Layout of a new destination (default: parquet; auto: from the name).")
+    p.add_argument('--overwrite-obs', action='store_true',
+                   help="Replace observations the destination already holds.")
+    a = p.parse_args(args)
+    n = convert_hit_database(a.src, a.dst, format=a.format, overwrite_obs=a.overwrite_obs)
+    print(f"Copied {n} observation{'s' if n != 1 else ''} from {a.src} to {a.dst}")

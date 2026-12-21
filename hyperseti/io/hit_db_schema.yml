@@ -8,6 +8,11 @@ f_start:
   dtype: float64
   mandatory: true
   units: MHz
+f_corrected:
+  description: f_start in the rest frame of output.rest_frame (barycentric or topocentric), corrected at the observation midpoint (MHz)
+  dtype: float64
+  mandatory: false
+  units: MHz
 drift_rate:
   description: Drift rate trial for detected hit (Hz/s)
   dtype: float64
@@ -86,19 +91,19 @@ boxcar_size:
 # Preprocessing information 
 # Placehold vars: X runs from [0, N_beam], Y runs from [0, N_poly_coeffs]
 bandpass:
-  description: Bandpass removal method used during normalization (e.g. moving_average or poly)
+  description: Bandpass removal method used during normalization (e.g. moving_median, moving_average or poly)
   dtype: str
   mandatory: false
 bandpass_window:
-  description: Moving-average bandpass window in channels
+  description: Local moving bandpass window in channels
   dtype: int32
   mandatory: false
 bX_bp_centre:
-  description: Per-gulp centre of flattened data for moving-average bandpass, beam X (bX)
+  description: Per-gulp centre of flattened data for local moving bandpass, beam X (bX)
   dtype: float32
   mandatory: false
 bX_bp_spread:
-  description: Per-gulp spread of flattened data for moving-average bandpass, beam X (bX)
+  description: Per-gulp spread of flattened data for local moving bandpass, beam X (bX)
   dtype: float32
   mandatory: false
 n_poly:

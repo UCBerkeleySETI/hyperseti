@@ -59,9 +59,14 @@ from astropy.utils.exceptions import AstropyWarning
 from erfa import ErfaWarning
 
 from .coarse_channel import telescope_id as _telescope_id
+from .log import get_logger
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from .data_array import DataArray
+
+logger = get_logger('hyperseti.barycentric')
 
 C_M_S = SPEED_OF_LIGHT.to('m/s').value
 
@@ -235,3 +240,142 @@ def barycentric_factor(data_array: DataArray, telescope: str | int | None = None
             raise
         return None
     return float(barycentric_frequency(1.0, v))
+
+
+# --- Rest frames -----------------------------------------------------------------
+# Frames a hit's frequency can be referred to (``output.rest_frame``). To add one, give
+# rest_frame_velocity a branch that returns its v_corr (same sign convention as above).
+#
+# LSRK, the kinematic local standard of rest (astropy.coordinates.LSRK; Gordon 1975):
+# the barycentre moves at 20 km/s towards RA 18h, Dec +30 deg (B1900) relative to it.
+# An object at rest at the barycentre, in direction n, recedes from the LSRK at
+# v_off = n . V_bary,LSRK, which astropy gives as the LSRK radial velocity of a
+# barycentric object with zero velocity. Referring f_bary to the LSRK is one more
+# Doppler factor, so f_lsrk = f_topo / ((1 + v_bary / c) (1 + v_off / c)); v_corr for
+# 'lsrk' is defined by 1 + v_corr / c = (1 + v_bary / c)(1 + v_off / c). Composing the
+# factors rather than adding the velocities avoids an error of v_bary * v_off / c^2
+# (~1e-8 of the frequency, ~10 Hz at 1.4 GHz).
+REST_FRAMES = ('barycentric', 'lsrk', 'topocentric')
+
+
+def lsrk_offset_velocity(sky_coord: SkyCoord) -> u.Quantity:
+    """ Radial velocity, relative to the LSRK, of an object at rest at the barycentre
+
+    Args:
+        sky_coord (SkyCoord): source direction (any frame astropy can transform to ICRS).
+
+    Returns:
+        Quantity: v_off in m/s, positive when such an object recedes from the LSRK
+        (+20 km/s towards the solar apex, -20 km/s away from it).
+    """
+    from astropy.coordinates import ICRS, LSRK
+    icrs = sky_coord.transform_to(ICRS())
+    c = SkyCoord(ra=icrs.ra, dec=icrs.dec, distance=1 * u.Mpc, pm_ra_cosdec=0 * u.mas / u.yr,
+                 pm_dec=0 * u.mas / u.yr, radial_velocity=0 * u.km / u.s, frame='icrs')
+    return c.transform_to(LSRK()).radial_velocity.to('m/s')
+
+
+def check_rest_frame(frame: str) -> str:
+    """ Return ``frame`` if it names a known rest frame
+
+    Args:
+        frame (str): 'barycentric', 'lsrk' or 'topocentric'.
+
+    Returns:
+        str: ``frame``.
+
+    Raises:
+        ValueError: if ``frame`` is not in REST_FRAMES.
+    """
+    if frame not in REST_FRAMES:
+        raise ValueError(f"rest_frame must be one of {list(REST_FRAMES)}, got {frame!r}")
+    return frame
+
+
+def rest_frame_velocity(data_array: DataArray | None, frame: str = 'barycentric',
+                        telescope: str | int | None = None) -> u.Quantity:
+    """ Velocity correction v_corr that refers an observation's frequencies to ``frame``
+
+    The corrected frequency is ``f_topo / (1 + v_corr / c)`` (see rest_frame_frequency).
+
+    Args:
+        data_array (DataArray): observation (see barycentric_velocity); unused for
+            'topocentric'.
+        frame (str): 'barycentric' (solar system barycentre), 'lsrk' (kinematic local
+            standard of rest) or 'topocentric' (the telescope: no correction).
+        telescope (str or int): telescope name or sigproc ID, overriding the file's.
+
+    Returns:
+        Quantity: v_corr in m/s (0 for 'topocentric'; for 'lsrk', the barycentric and
+        LSRK Doppler factors combined, see the notes above REST_FRAMES).
+
+    Raises:
+        ValueError: unknown frame.
+        BarycentricUnavailable: the correction needs a sky position, telescope or time
+            that the observation does not have.
+    """
+    check_rest_frame(frame)
+    if frame == 'topocentric':
+        return 0.0 * u.m / u.s
+    v_bary = barycentric_velocity(data_array, telescope=telescope)
+    if frame == 'barycentric':
+        return v_bary
+    v_off = lsrk_offset_velocity(data_array.attrs['sky_coord'])
+    factor = (1.0 + (v_bary / (C_M_S * u.m / u.s)).decompose().value) * \
+             (1.0 + (v_off / (C_M_S * u.m / u.s)).decompose().value)
+    return (factor - 1.0) * C_M_S * u.m / u.s
+
+
+def rest_frame_frequency(f_topo: float | np.ndarray | u.Quantity,
+                         v_corr: u.Quantity | float) -> float | np.ndarray | u.Quantity:
+    """ Frequency in the rest frame of ``v_corr``: f_topo / (1 + v_corr / c)
+
+    Args:
+        f_topo (float, array or Quantity): topocentric frequency (any unit; returned in the same).
+        v_corr (Quantity or float): velocity correction (Quantity, or float in m/s).
+
+    Returns:
+        float, array or Quantity: corrected frequency, same type and unit as f_topo.
+    """
+    return barycentric_frequency(f_topo, v_corr)
+
+
+def add_rest_frame(hits: pd.DataFrame, data_array: DataArray, frame: str = 'barycentric',
+                   telescope: str | int | None = None) -> pd.DataFrame:
+    """ Add ``f_corrected``: each hit's ``f_start`` in the rest frame ``frame``
+
+    One correction is computed for the observation midpoint (see the module notes);
+    drift rates are not corrected. The frame actually applied, and v_corr, are stored in
+    ``hits.attrs['rest_frame']`` and ``hits.attrs['v_corr']`` (m/s). If the barycentric
+    correction cannot be computed (no sky position or unknown telescope, as for most
+    simulated data), ``f_corrected`` equals ``f_start`` and ``attrs['rest_frame']`` is
+    'topocentric'.
+
+    Args:
+        hits (pd.DataFrame): hit table with ``f_start`` (MHz); modified in place.
+        data_array (DataArray): the searched observation.
+        frame (str): 'barycentric', 'lsrk' or 'topocentric'.
+        telescope (str or int): telescope name or sigproc ID, overriding the file's.
+
+    Returns:
+        pd.DataFrame: ``hits``, with ``f_corrected`` (float64, MHz) after ``f_start``.
+
+    Raises:
+        ValueError: unknown frame.
+    """
+    check_rest_frame(frame)
+    try:
+        v = rest_frame_velocity(data_array, frame, telescope=telescope)
+        applied = frame
+    except BarycentricUnavailable as e:
+        logger.info(f"f_corrected equals f_start: no {frame} correction ({e})")
+        v, applied = 0.0 * u.m / u.s, 'topocentric'
+    f_start = hits['f_start'].to_numpy(dtype='float64')
+    f_corr = rest_frame_frequency(f_start, v)
+    if 'f_corrected' in hits.columns:
+        hits['f_corrected'] = f_corr
+    else:
+        hits.insert(int(hits.columns.get_loc('f_start')) + 1, 'f_corrected', f_corr)
+    hits.attrs['rest_frame'] = applied
+    hits.attrs['v_corr'] = float(v.to('m/s').value)
+    return hits

@@ -10,6 +10,7 @@ from astropy import units as u
 
 from ._lazy import pyplot as plt   # imported on first use
 from .coarse_channel import gulp_channel_offset
+from .config import none_if_auto
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, dedoppler_cpu
 from .gpu import HAS_CUPY, as_gpu, to_numpy
@@ -320,7 +321,7 @@ class HitBrowser(object):
         self.hit_table.to_csv(os.fspath(filename), index=index, **kwargs)
 
     def to_dat(self, filename: str | os.PathLike, max_drift_rate: float | None = None,
-               extra_columns: bool = False) -> None:
+               extra_columns: bool = False, rest_frame: str | None = None) -> None:
         """Write hit_table as a turboSETI-format .dat file.
 
         Args:
@@ -329,13 +330,18 @@ class HitBrowser(object):
                 means ``config['dedoppler']['max_dd']``, if a config is attached.
             extra_columns (bool): Append hyperseti-specific columns (see
                 ``hyperseti.io.hit_writers.write_dat``).
+            rest_frame (str): 'barycentric', 'lsrk' or 'topocentric' frame for
+                Corrected_Frequency. ``None`` means ``config['output']['rest_frame']``
+                if a config is attached, else 'barycentric'.
         """
         from .io.hit_writers import write_dat
         if max_drift_rate is None and self.config is not None:
             max_drift_rate = self.config.get('dedoppler', {}).get('max_dd', None)
+        if rest_frame is None:
+            rest_frame = ((self.config or {}).get('output') or {}).get('rest_frame', 'barycentric')
         write_dat(
             self.hit_table, os.fspath(filename), self.data_array,
-            max_drift_rate=max_drift_rate, extra_columns=extra_columns,
+            max_drift_rate=max_drift_rate, extra_columns=extra_columns, rest_frame=rest_frame,
         )
 
     def to_stamps(self, filename: str | os.PathLike, padding: int = 40, normalized: bool = False,
@@ -430,8 +436,13 @@ class HitBrowser(object):
         if apply_preprocessing:
             from .normalize import normalize, normalize_cutout
 
-            pp_conf = (self.config or {}).get('preprocess', {})
-            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else pp_conf.get('bandpass', None)
+            from .config import migrate_config
+            # Stored configs may predate the current layout; migrate quietly
+            norm_conf = migrate_config(self.config or {}, warn=False).get('preprocess', {}).get('normalize', {})
+            bp_conf = norm_conf.get('bandpass', {})
+            bp_method = bp_conf.get('method') if bp_conf.get('enabled', True) else None
+            bp_mode = hit['bandpass'] if ('bandpass' in hit.index and pd.notna(hit['bandpass'])) else bp_method
+            bp_block = bp_conf.get(bp_mode, {}) if isinstance(bp_mode, str) else {}
             norm_arr, pp_dict, norm_method = normalize_cutout(
                 to_numpy(data_sel.data), hit, chan0, chanX, gulp_chan0,
                 full_data_array=self.data_array, fallback_stamp_stats=False,
@@ -440,15 +451,17 @@ class HitBrowser(object):
                 data_sel.data = as_gpu(norm_arr) if space == 'gpu' else norm_arr
                 data_sel.attrs['preprocess'] = pp_dict
                 data_sel.units = 'S/N'
-            elif bp_mode == 'moving_average':
+            elif bp_mode in ('moving_average', 'moving_median'):
                 # No stored bandpass statistics (older hit tables): re-normalise the cutout alone
                 data_sel.data = data_sel.data.astype('float32', copy=True)
                 data_sel = normalize(
                     data_sel,
-                    bandpass='moving_average',
-                    bandpass_n_points=pp_conf.get('bandpass_n_points', 10000),
-                    bandpass_window=pp_conf.get('bandpass_window', None),
-                    noise=pp_conf.get('noise', 'std'),
+                    bandpass=bp_mode,
+                    bandpass_n_points=bp_block.get('n_points', 10000),
+                    bandpass_window=none_if_auto(bp_block.get('window_size')),
+                    noise=norm_conf.get('method', 'mad'),
+                    bandpass_n_iter=int(bp_block.get('n_iter', 3)),
+                    bandpass_clip_sigma=float(bp_block.get('clip_sigma', 5.0)),
                 )
                 data_sel.units = 'S/N'
             else:

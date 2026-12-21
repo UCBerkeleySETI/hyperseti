@@ -5,6 +5,7 @@ import pylab as plt
 import cupy as cp
 import pandas as pd
 import os
+import shutil
 
 from hyperseti.test_data import voyager_h5, voyager_csv
 
@@ -23,7 +24,9 @@ def test_browser():
         hb.to_db('test_browser.hitdb', 'test_obs')
 
     finally:
-        if os.path.exists('test_browser.hitdb'):
+        if os.path.isdir('test_browser.hitdb'):
+            shutil.rmtree('test_browser.hitdb')    # Parquet hit database
+        elif os.path.exists('test_browser.hitdb'):
             os.remove('test_browser.hitdb')
 
 if __name__ == "__main__":

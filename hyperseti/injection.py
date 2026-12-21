@@ -22,7 +22,7 @@ the signal adds per timestep, summed over channels, is ``snr * sigma / sqrt(N_ti
 For a signal that falls in one channel per timestep (``width=0``) the injected S/N is
 what the dedoppler kernel measures on the matching drift trial. A signal spread over
 ``w`` channels is recovered at roughly ``snr / sqrt(w)`` by a boxcar of matching width
-(``pipeline: n_boxcar``), and at about ``snr / w`` without boxcar trials.
+(``hitsearch: boxcar_search``), and at about ``snr / w`` without boxcar trials.
 
 Drift convention
 ----------------
@@ -44,7 +44,7 @@ import pandas as pd
 from astropy import units as u
 from scipy.special import ndtr
 
-from .config import max_boxcar, resolve_config
+from .config import is_auto, max_boxcar, resolve_config
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
 from .dimension_scale import DimensionScale, TimeScale
@@ -259,31 +259,46 @@ def _normalise_signals(signals: dict | list[dict] | pd.DataFrame, data_array: Da
     foff_hz = float(data_array.frequency.step.to('Hz').value)
 
     def _as_float(col, unit):
-        """Column values as float64 in unit (Quantities converted, plain numbers taken as is)."""
-        return np.array([float(u.Quantity(v, unit).value) if isinstance(v, u.Quantity) else float(v)
+        """Column values as float64 in unit (Quantities converted, plain numbers taken as is).
+
+        Missing entries (None/NaN, e.g. a key only some signals carry) become NaN.
+        """
+        return np.array([np.nan if v is None or (np.isscalar(v) and pd.isna(v))
+                         else float(u.Quantity(v, unit).value) if isinstance(v, u.Quantity) else float(v)
                          for v in col], dtype='float64')
 
-    if 'channel' in sig and sig['channel'].notna().all():
-        sig['channel'] = sig['channel'].astype('float64')
-    elif 'f_start' in sig:
-        f_mhz = _as_float(sig['f_start'], u.MHz)
-        sig['channel'] = (f_mhz * 1e6 - f0_hz) / foff_hz
-    else:
-        raise ValueError("inject_signals: each signal needs 'f_start' (MHz) or 'channel'")
-    sig['f_start'] = (f0_hz + sig['channel'].to_numpy() * foff_hz) / 1e6
+    def _column(name, unit=None):
+        """Column `name` as float64 (NaN where a signal omits it or the column is absent)."""
+        if name not in sig:
+            return np.full(len(sig), np.nan)
+        return _as_float(sig[name], unit or u.dimensionless_unscaled)
 
-    sig['drift_rate'] = _as_float(sig['drift_rate'], u.Hz / u.s) if 'drift_rate' in sig else 0.0
-    sig['snr'] = sig['snr'].astype('float64')
+    # Signals may mix keys (some give 'channel', others 'f_start'; some 'width', others
+    # not), so choose the source per row: a row's own 'channel' wins over its 'f_start'.
+    channel = _column('channel')
+    from_f = np.isnan(channel)
+    channel[from_f] = (_column('f_start', u.MHz)[from_f] * 1e6 - f0_hz) / foff_hz
+    if np.isnan(channel).any():
+        bad = np.flatnonzero(np.isnan(channel)).tolist()
+        raise ValueError(f"inject_signals: each signal needs 'f_start' (MHz) or 'channel' (rows {bad} have neither)")
+    sig['channel'] = channel
+    sig['f_start'] = (f0_hz + channel * foff_hz) / 1e6
 
-    if 'width_chans' in sig and sig['width_chans'].notna().all():
-        sig['width_chans'] = sig['width_chans'].astype('float64')
-        sig['width'] = sig['width_chans'] * abs(foff_hz)
-    elif 'width' in sig:
-        sig['width'] = _as_float(sig['width'], u.Hz)
-        sig['width_chans'] = sig['width'] / abs(foff_hz)
-    else:
-        sig['width'] = 0.0
-        sig['width_chans'] = 0.0
+    drift = _column('drift_rate', u.Hz / u.s)
+    sig['drift_rate'] = np.where(np.isnan(drift), 0.0, drift)
+    snr = _column('snr')
+    if np.isnan(snr).any():
+        bad = np.flatnonzero(np.isnan(snr)).tolist()
+        raise ValueError(f"inject_signals: each signal needs an 'snr' (rows {bad} have none)")
+    sig['snr'] = snr
+
+    # Width per row: 'width_chans', else 'width' (Hz), else 0
+    width_chans = _column('width_chans')
+    from_hz = np.isnan(width_chans)
+    width_chans[from_hz] = _column('width', u.Hz)[from_hz] / abs(foff_hz)
+    width_chans = np.where(np.isnan(width_chans), 0.0, width_chans)
+    sig['width_chans'] = width_chans
+    sig['width'] = width_chans * abs(foff_hz)
     if 'profile' not in sig:
         sig['profile'] = 'box'
     sig['profile'] = sig['profile'].fillna('box')
@@ -488,11 +503,12 @@ def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_
 
 
 def _blank_edge_chans(config: dict) -> int:
-    """Channels blanked at each edge by preprocess/blank_edges."""
-    be = (config.get('preprocess') or {}).get('blank_edges', 0)
-    if isinstance(be, dict):
-        return int(be.get('n_chan', 0))
-    return int(be or 0)
+    """Channels zeroed at each edge by ``preprocess.preflag.edges`` (config in any accepted layout)."""
+    from .config import migrate_config
+    preflag = migrate_config(config, warn=False).get('preprocess', {}).get('preflag', {})
+    if preflag.get('enabled', True) is False:
+        return 0
+    return int(preflag.get('edges', {}).get('n_chan', 32))
 
 
 def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int | None = None) -> np.ndarray:
@@ -562,12 +578,12 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     parameters.
 
     Injected power also limits how many signals share a batch. With
-    ``preprocess: noise: 'std'`` (the default) the pipeline's noise estimate is the RMS of
+    ``preprocess: noise: 'std'``, the pipeline's noise estimate is the RMS of
     all pixels, signals included, and a signal of S/N s adds s**2 / N_time to the summed
     variance. A batch therefore holds at most
     ``max_noise_bias * N_time * n_chan / mean(snr**2)`` signals, which keeps the
     variance inflation below max_noise_bias (1 % by default, about 0.5 % in S/N).
-    With ``noise: 'mad'`` this limit is not applied.
+    With ``noise: 'mad'`` (the default) this limit is not applied.
 
     Args:
         config (dict): Pipeline config for find_et. Pass a complete config: the test
@@ -637,8 +653,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     max_dd = float(u.Quantity(max_dd, u.Hz / u.s).value) if isinstance(max_dd, u.Quantity) else float(max_dd)
     max_drift = max([abs(d) for d in drift_g] + [abs(max_dd)])
     n_drift = calc_ndrift(bg_meta, max_drift)
-    min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', None)
-    min_fd = n_drift if min_fd is None else int(min_fd)
+    min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', 'auto')
+    min_fd = n_drift if is_auto(min_fd) else int(min_fd)
     max_box = max_boxcar(full_cfg)
     max_w = max(width_g) / abs(foff_hz)
     spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_w) + 2 * max_box + 16)
@@ -653,7 +669,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         raise ValueError("injection_recovery: empty grid")
 
     # Channels per signal needed to keep the injected power within the noise budget
-    noise_mode = (full_cfg.get('preprocess') or {}).get('noise', 'std')
+    noise_mode = full_cfg['preprocess']['normalize']['method']
     if max_noise_bias is None or noise_mode == 'mad':
         chans_per_power = 0.0
     else:
@@ -750,7 +766,11 @@ def _wilson(k: np.ndarray, n: np.ndarray, z: float = 1.0) -> tuple[np.ndarray, n
     denom = 1 + z**2 / n
     centre = (p + z**2 / (2 * n)) / denom
     half = z * np.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / denom
-    return centre - half, centre + half
+    # At k = 0 or k = n the bound equals p exactly; rounding can put it a hair past p,
+    # so keep the interval bracketing p (and inside [0, 1])
+    lo = np.clip(centre - half, 0.0, p)
+    hi = np.clip(centre + half, p, 1.0)
+    return lo, hi
 
 
 def recovery_summary(df: pd.DataFrame, by: Sequence[str] = ('snr',), z: float = 1.0) -> pd.DataFrame:
@@ -809,7 +829,9 @@ def plot_recovery(df: pd.DataFrame, x: str = 'snr', by: str | None = None, ax: A
     groups = [(None, df)] if by is None else list(df.groupby(by))
     for key, sub in groups:
         s = recovery_summary(sub, by=[x], z=z).reset_index()
-        yerr = np.vstack([s['completeness'] - s['completeness_lo'], s['completeness_hi'] - s['completeness']])
+        # matplotlib rejects negative error bars; clip in case lo/hi round past completeness
+        yerr = np.clip(np.vstack([s['completeness'] - s['completeness_lo'],
+                                  s['completeness_hi'] - s['completeness']]), 0.0, None)
         key_str = f"{key:g}" if isinstance(key, (int, float, np.number)) else str(key)
         label = None if by is None else f"{by} = {key_str}"
         ax.errorbar(s[x], s['completeness'], yerr=yerr, marker='o', capsize=3, label=label, **plot_kwargs)

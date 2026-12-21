@@ -1,0 +1,443 @@
+# Exhaustive canonical schema for hyperseti pipeline configuration.
+# Every key in hyperseti.config.DEFAULT_CONFIG must appear here (and vice versa).
+# Used by hyperseti.config.validate_config(), hyperseti_check_config and docs/usage/config.ipynb.
+#
+# Node kinds:
+#   fields:   mapping of key -> field spec or nested node (a step or sub-step)
+#   methods:  (optional, beside fields) one nested node per algorithm a step can use; the
+#             step's `method` field selects one (or a list of) these keys, and only the
+#             selected blocks are used. Every block keeps its defaults in DEFAULT_CONFIG.
+# Field spec keys:
+#   type:     one or a list of bool | int | number | str | dict | list | null | auto
+#             ('auto' is the literal string 'auto': derived from the data or file header;
+#             null is accepted as an input alias for it and stored as 'auto')
+#   allowed:  allowed values (each item, for a list value); min / gt: numeric bounds
+#   default, description: required
+
+# Sections run in pipeline order, and so do the steps inside each section. Every optional
+# step is a mapping whose first key is `enabled`.
+
+version: 2
+
+sections:
+  pipeline:
+    description: How the observation is split into gulps of channels for the GPU.
+    fields:
+      gulp_size:
+        type: [int, auto]
+        min: 1
+        default: auto
+        description: "Channels per gulp, or 'auto' (min(nfpc // 4, 2**18) when nfpc is known, else 2**18)."
+      n_overlap:
+        type: [int, auto]
+        min: 0
+        default: auto
+        description: "Overlap in channels between gulps inside a coarse channel, or 'auto' (enough for any signal within the drift range)."
+
+  observation:
+    description: Overrides for values normally read from the file header.
+    fields:
+      telescope:
+        type: [str, int, auto]
+        default: auto
+        description: "Telescope name or sigproc ID, used by screening rules and the rest-frame correction ('auto': the header telescope_id)."
+      nfpc:
+        type: [int, auto]
+        min: 1
+        default: auto
+        description: "Fine channels per coarse channel, used by DC spike removal and coarse-channel edge flagging ('auto': from the header or known Breakthrough Listen channelisations)."
+
+  preprocess:
+    description: Per-gulp data conditioning, in this order. Flags only change the normalization statistics unless a step says it zeroes data.
+    fields:
+      preflag:
+        description: Channels known in advance to be bad. They are left out of the normalization statistics and zeroed afterwards.
+        fields:
+          enabled:
+            type: bool
+            default: true
+            description: Apply the preflags below.
+          edges:
+            description: Channels at coarse-channel (or gulp) edges, where the polyphase filterbank response rolls off.
+            fields:
+              n_chan:
+                type: int
+                min: 0
+                default: 32
+                description: Channels flagged at each edge (0 flags none).
+              mode:
+                type: str
+                allowed: [coarse, gulp]
+                default: coarse
+                description: "'coarse' flags coarse-channel edges (needs nfpc); 'gulp' flags every gulp edge."
+          file:
+            type: [str, list, 'null']
+            default: null
+            items: {type: str}
+            description: "Flag file of known-bad frequency ranges, or a list of them: a bundled list (gbt_known_rfi) or a path to YAML ({ranges: [{f_lo, f_hi, name}]}) or CSV (header f_lo,f_hi,name), in MHz."
+          ranges:
+            type: list
+            default: []
+            items:
+              type: dict
+              keys:
+                f_lo: {type: number, required: true, description: Lower frequency (MHz).}
+                f_hi: {type: number, required: true, description: Upper frequency (MHz).}
+                name: {type: str, description: Label for logs.}
+            description: "Known-bad frequency ranges, [{f_lo: MHz, f_hi: MHz, name: str}]; every channel overlapping a range is flagged."
+      dc_spike:
+        description: Replace the DC spike at the centre of each coarse channel by the mean of its neighbours.
+        fields:
+          enabled:
+            type: [bool, auto]
+            default: auto
+            description: "'auto' removes the DC spike when fine channels per coarse channel (nfpc) is known."
+          n_chan:
+            type: int
+            min: 1
+            default: 1
+            description: Number of channels to replace centred on the DC bin.
+          n_avg:
+            type: int
+            min: 1
+            default: 4
+            description: Number of neighbouring channels on each side to average.
+          dc_bin:
+            type: [int, auto]
+            min: 0
+            default: auto
+            description: "DC bin offset within each coarse channel ('auto': nfpc // 2, checked if foff > 0)."
+      flagging:
+        description: Data-driven RFI flags. Flagged channels are left out of the normalization statistics (runs only when normalize is enabled).
+        fields:
+          enabled:
+            type: bool
+            default: true
+            description: Flag channels before normalization.
+          method:
+            type: [str, list]
+            allowed: [sk, iqrm, sumthreshold]
+            default: sk
+            description: "Flagging algorithm, or a list of them (their flags are combined): 'sk', 'iqrm' or 'sumthreshold'."
+          padding:
+            type: int
+            min: 0
+            default: 1
+            description: Channels added to each side of every flagged channel.
+          action:
+            type: str
+            allowed: [mask]
+            default: mask
+            description: "'mask' leaves flagged channels out of the normalization statistics without changing the data."
+        methods:
+          sk:
+            description: Spectral kurtosis of each channel over time (Nita & Gary 2010); needs at least 2 time steps.
+            fields:
+              n_sigma_upper:
+                type: number
+                gt: 0
+                default: 10.0
+                description: Upper-tail threshold in sigma of log2(SK). (Input shorthand n_sigma sets both thresholds.)
+              n_sigma_lower:
+                type: number
+                gt: 0
+                default: 10.0
+                description: Lower-tail threshold in sigma of log2(SK).
+              flag_upper:
+                type: bool
+                default: true
+                description: Flag channels with high SK (impulsive or variable RFI).
+              flag_lower:
+                type: bool
+                default: true
+                description: Flag channels with low SK (steady narrowband tones) and non-finite or non-positive SK.
+          iqrm:
+            description: Inter-quartile range mitigation (Morello et al. 2022) on a per-channel statistic; a locally adaptive outlier threshold. Needs at least 2 time steps.
+            fields:
+              statistic:
+                type: str
+                allowed: [sk, cv]
+                default: sk
+                description: "Per-channel statistic: 'sk' (log2 SK, tested for high and low values) or 'cv' (std / mean over time)."
+              radius:
+                type: [int, auto]
+                min: 1
+                default: auto
+                description: "Largest lag in channels ('auto': n_chan // 10 of the gulp)."
+              threshold:
+                type: number
+                gt: 0
+                default: 3.0
+                description: Outlier threshold in Gaussian sigma (IQR / 1.349) of the lagged differences.
+          sumthreshold:
+            description: SumThreshold (Offringa et al. 2010) on the residual from a moving-median bandpass, reduced to a channel mask by occupancy.
+            fields:
+              axes:
+                type: str
+                allowed: [frequency, time, both]
+                default: frequency
+                description: "Window direction: 'frequency' (across channels at each time), 'time' (along each channel; also flags slowly drifting signals) or 'both'."
+              threshold:
+                type: number
+                gt: 0
+                default: 6.0
+                description: Threshold chi_1 for a single sample, in robust sigma of the residual.
+              rho:
+                type: number
+                gt: 0
+                default: 1.5
+                description: Threshold decay; window M uses chi_1 / rho ** log2(M).
+              window_sizes:
+                type: list
+                default: [1, 2, 4, 8, 16, 32]
+                items: {type: int, min: 1}
+                description: SumThreshold window lengths, in samples, run in this order.
+              window_size:
+                type: [int, auto]
+                min: 3
+                default: auto
+                description: "Moving-median bandpass window in channels ('auto': ceil(10000 / n_time))."
+              max_frac_chan:
+                type: number
+                min: 0
+                default: 0.5
+                description: Flag a channel when more than this fraction of its samples is flagged.
+      normalize:
+        description: Convert the data to S/N units by flattening the bandpass and dividing by the noise.
+        fields:
+          enabled:
+            type: bool
+            default: true
+            description: Normalize the data (also needed by flagging and block_sk).
+          method:
+            type: str
+            allowed: [mad, std]
+            default: mad
+            description: "Estimator for (centre, spread): 'mad' (median, 1.4826 * MAD) or 'std' (mean, standard deviation)."
+          bandpass:
+            description: Bandpass model divided out (moving) or subtracted (poly) before the noise is estimated.
+            fields:
+              enabled:
+                type: bool
+                default: true
+                description: Flatten the bandpass. false uses a constant level per gulp.
+              method:
+                type: str
+                allowed: [moving_median, moving_average, poly]
+                default: moving_median
+                description: "'moving_median' (robust to narrowband signals), 'moving_average' (sigma-clipped), or 'poly' (polynomial fit)."
+            methods:
+              moving_median:
+                description: Mask-aware moving median of the time-averaged spectrum, extrapolated linearly at the edges.
+                fields:
+                  n_points:
+                    type: int
+                    min: 1
+                    default: 10000
+                    description: Target samples (n_time * channels) per window; window_size = ceil(n_points / n_time).
+                  window_size:
+                    type: [int, auto]
+                    min: 3
+                    default: auto
+                    description: "Window in channels ('auto' derives it from n_points)."
+              moving_average:
+                description: Moving average of the time-averaged spectrum, recomputed while clipping outliers.
+                fields:
+                  n_points:
+                    type: int
+                    min: 1
+                    default: 10000
+                    description: Target samples (n_time * channels) per window; window_size = ceil(n_points / n_time).
+                  window_size:
+                    type: [int, auto]
+                    min: 3
+                    default: auto
+                    description: "Window in channels ('auto' derives it from n_points)."
+                  n_iter:
+                    type: int
+                    min: 0
+                    default: 3
+                    description: Number of sigma-clipping passes.
+                  clip_sigma:
+                    type: number
+                    gt: 0
+                    default: 5.0
+                    description: Residual clipping threshold in robust sigma.
+              poly:
+                description: Polynomial fitted to the time-averaged spectrum and subtracted.
+                fields:
+                  order:
+                    type: int
+                    min: 0
+                    default: 0
+                    description: Polynomial degree (0 = constant level).
+      blank_extrema:
+        description: Zero normalized samples brighter than threshold (and optionally below -threshold).
+        fields:
+          enabled:
+            type: bool
+            default: false
+            description: Enable extrema blanking after normalization.
+          threshold:
+            type: [number, 'null']
+            gt: 0
+            default: null
+            description: S/N clipping threshold (required when enabled is true).
+          do_neg:
+            type: bool
+            default: false
+            description: Also zero samples below -threshold.
+      block_sk:
+        description: >-
+          Block spectral kurtosis and broadband RFI detection per subband (seticore2 style), after
+          normalization. Adds the blk_sk and in_bb_segment hit columns used by screening rules.
+        fields:
+          enabled:
+            type: bool
+            default: false
+            description: Compute the blk_sk and in_bb_segment columns (needs normalize enabled).
+          n_chan_subband:
+            type: int
+            min: 1
+            default: 8192
+            description: Subband width in channels.
+          n_dilate:
+            type: int
+            min: 0
+            default: 3
+            description: Number of neighbouring subbands to dilate each broadband flag by.
+          z_det:
+            type: number
+            gt: 0
+            default: 5.0
+            description: Detection threshold in standard deviations above nominal subband spread.
+
+  dedoppler:
+    description: Dedoppler search kernel and drift-rate grid.
+    fields:
+      kernel:
+        type: str
+        allowed: [ddsk, dedoppler]
+        default: ddsk
+        description: "'ddsk' computes drift-path spectral kurtosis (hit_sk, used by screening) alongside the sum; 'dedoppler' is sum only."
+      max_dd:
+        type: number
+        default: 10.0
+        description: "Maximum drift rate in Hz/s (must be >= 0 when min_dd is 'auto')."
+      min_dd:
+        type: [number, auto]
+        default: auto
+        description: "Minimum drift rate in Hz/s ('auto' means -|max_dd|; must be <= max_dd)."
+      plan:
+        type: str
+        allowed: [stepped, optimal]
+        default: stepped
+        description: "'stepped' halves drift resolution per octave (less memory); 'optimal' searches every step."
+      apply_smearing_corr:
+        type: bool
+        default: true
+        description: Recover S/N lost to Doppler smearing within an integration.
+
+  hitsearch:
+    description: Peak finding in dedoppler space, with optional boxcar width trials and iterative blanking.
+    fields:
+      threshold:
+        type: number
+        gt: 0
+        default: 20.0
+        description: Minimum S/N detection threshold.
+      min_fdistance:
+        type: [int, auto]
+        min: 0
+        default: auto
+        description: "Minimum channel spacing between hits ('auto' means channels spanned at max_dd)."
+      merge_duplicates:
+        type: bool
+        default: true
+        description: Merge hits of one signal found by several boxcar trials or blanking passes (and overlapping wide-boxcar tracks).
+      boxcar_search:
+        description: >-
+          Search again after smoothing the dedoppler plane with boxcars of 2, 4, ... channels, for
+          signals wider than a channel. Mostly superseded by dedoppler.apply_smearing_corr, which
+          recovers the S/N lost to drift within an integration; kept for intrinsically wide
+          signals (the wideband preset) and may be removed later.
+        fields:
+          enabled:
+            type: bool
+            default: false
+            description: Run boxcar width trials.
+          n_trials:
+            type: int
+            min: 1
+            default: 10
+            description: Number of trials, widths 2**0 .. 2**(n_trials - 1) channels.
+      iterative_blanking:
+        description: Search, blank the drift paths of the hits found, and search again.
+        fields:
+          enabled:
+            type: bool
+            default: true
+            description: Enable iterative hit blanking.
+          max_iter:
+            type: int
+            min: 1
+            default: 4
+            description: Maximum number of search/blank iterations.
+          padding:
+            type: int
+            min: 0
+            default: 8
+            description: Extra channels padded on each side of a blanked hit's drift path.
+
+  screening:
+    description: Optional RFI screening rules applied to the final hit table.
+    fields:
+      enabled:
+        type: bool
+        default: false
+        description: Apply screening rules to detected hits.
+      rules:
+        type: [str, dict, list, 'null']
+        bundled: [gbt_seticore2, multibeam]
+        default: null
+        description: Bundled rule set name, YAML path, rule dict, or list of these (required when enabled is true).
+      drop:
+        type: bool
+        default: false
+        description: Drop failing hits instead of keeping them with screen_pass/screen_flags columns.
+      reject_nan:
+        type: bool
+        default: true
+        description: Treat NaN feature values (blk_sk, hit_sk, flag_frac) as failing when a limit is set.
+
+  output:
+    description: What is written with the hits, and how.
+    fields:
+      rest_frame:
+        type: str
+        allowed: [barycentric, lsrk, topocentric]
+        default: barycentric
+        description: "Frame of the hit table's f_corrected column and of Corrected_Frequency in .dat output: 'barycentric' (solar system barycentre), 'lsrk' (kinematic local standard of rest) or 'topocentric' (uncorrected). One correction, at the observation midpoint; drift rates are not corrected."
+      stamps:
+        description: Per-hit cutouts (.stamps.h5).
+        fields:
+          enabled:
+            type: bool
+            default: false
+            description: Also write <output stem>.stamps.h5 next to the main output file.
+          padding:
+            type: int
+            min: 0
+            default: 40
+            description: Channels of padding around each hit in saved stamps.
+          normalized:
+            type: bool
+            default: false
+            description: Save normalized S/N stamps instead of raw power.
+      hit_database:
+        description: Options for writing to a hit database.
+        fields:
+          overwrite_obs:
+            type: bool
+            default: true
+            description: Replace an observation (obs_id) already in the database; false raises an error instead.

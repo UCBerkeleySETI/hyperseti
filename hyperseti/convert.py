@@ -10,7 +10,7 @@ from argparse import ArgumentParser
 
 import pandas as pd
 
-from .io.hit_writers import write_dat, write_hits_capnp
+from .io.hit_writers import add_rest_frame_args, write_dat, write_hits_capnp
 from .io.stamps import write_stamps
 from .io.hit_db import HitDatabase
 
@@ -46,7 +46,8 @@ def load_hit_table(filename: str | os.PathLike, obs_id: str | None = None) -> pd
 def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
             obs_id: str | None = None, max_drift_rate: float | None = None,
             extra_columns: bool = False, stamp_margin: int = 40, no_data: bool = False,
-            padding: int = 40, normalized: bool = False, barycentric: bool = True) -> str:
+            padding: int = 40, normalized: bool = False, barycentric: bool = True,
+            rest_frame: str | None = None) -> str:
     """ Convert a hit table file; returns the output filename
 
     Args:
@@ -64,8 +65,10 @@ def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
         no_data (bool): .hits only: omit the filterbank stamps.
         padding (int): stamps only: channels either side of the signal.
         normalized (bool): stamps only: store S/N-normalised cutouts instead of raw data.
-        barycentric (bool): .dat only: write the barycentric Corrected_Frequency (False
-            writes it equal to the uncorrected frequency).
+        barycentric (bool): .dat only, legacy switch used when ``rest_frame`` is None:
+            False means ``rest_frame='topocentric'``.
+        rest_frame (str): .dat only: 'barycentric' (default) or 'topocentric' frame for
+            Corrected_Frequency.
 
     Returns:
         str: Output filename.
@@ -81,7 +84,7 @@ def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
         output = os.path.splitext(os.path.basename(os.fspath(input_file)))[0] + '.' + ext
     if to == 'dat':
         write_dat(hits, output, input_file, max_drift_rate=max_drift_rate, extra_columns=extra_columns,
-                  barycentric=barycentric)
+                  barycentric=barycentric, rest_frame=rest_frame)
     elif to == 'stamps':
         write_stamps(hits, input_file, output, padding=padding, normalized=normalized)
     else:
@@ -108,11 +111,11 @@ def cmd_tool(args: list[str] | None = None) -> None:
     p.add_argument('--no-data', action='store_true', help=".hits: omit filterbank stamps")
     p.add_argument('--padding', type=int, default=40, help="stamps: channels either side of the signal")
     p.add_argument('--normalized', action='store_true', help="stamps: store S/N-normalised cutouts")
-    p.add_argument('--no-barycentric', dest='barycentric', action='store_false',
-                   help=".dat: write Corrected_Frequency equal to the uncorrected frequency")
+    add_rest_frame_args(p)
     a = p.parse_args(args)
     out = convert(a.hits_file, a.input, a.to, a.output, a.obs_id, a.max_drift_rate,
-                  a.extra_columns, a.stamp_margin, a.no_data, a.padding, a.normalized, a.barycentric)
+                  a.extra_columns, a.stamp_margin, a.no_data, a.padding, a.normalized,
+                  rest_frame=a.rest_frame)
     print(f"hsconvert: wrote {out}")
 
 

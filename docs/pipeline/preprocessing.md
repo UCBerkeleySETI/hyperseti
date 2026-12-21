@@ -2,17 +2,47 @@
 
 Preprocessing converts the raw power in each gulp into units of signal-to-noise ratio (S/N), so that one
 detection threshold applies across the whole band. `GulpPipeline.preprocess()` runs the following steps,
-in this order, each switched on by a key in `config['preprocess']` (steps 1, 2, 3 and 4 are on by default):
+in the order of the keys in `config['preprocess']`, each switched on by its own `enabled` key (steps 1 to 4
+are on by default):
 
-1. Replace the DC spike at the centre of each coarse channel (`dc_spike`).
-2. Flag channels that are not noise-like, using spectral kurtosis (`sk_flag`).
-3. Remove the bandpass and normalize the data to S/N (`normalize`).
-4. Zero the channels at each coarse-channel edge (`blank_edges`).
+1. Flag channels known in advance to be bad: the channels at each coarse-channel edge, and any known-bad
+   frequency ranges (`preflag`).
+2. Replace the DC spike at the centre of each coarse channel (`dc_spike`).
+3. Flag channels that are not noise-like (`flagging`), using spectral kurtosis (method `sk`, the default),
+   IQRM (`iqrm`) or SumThreshold (`sumthreshold`).
+4. Remove the bandpass and normalize the data to S/N (`normalize`).
 5. Zero any extremely bright values (`blank_extrema`).
-6. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
+6. Measure block spectral kurtosis and flag broadband interference (`block_sk`).
 
-Steps 2 and 6 run only when `normalize` is `True`, because both depend on the normalization statistics.
-The [preprocessing options](../usage/config.md#preprocessing-options) table lists every setting and its default.
+Preflagged and flagged channels are left out of the normalization statistics. Preflagged channels are also
+zeroed after normalization; flagged channels stay in the data. Steps 3 and 6 run only when
+`normalize.enabled` is true, because both depend on the normalization statistics.
+The [default settings](../usage/config.ipynb#the-default-settings) section lists every setting and its default.
+
+## Preflag ranges and flag files
+
+Some bands are known to hold interference before any data are read: satellite downlinks, radar or a
+site's own equipment. `preflag.ranges` lists such bands inline, and `preflag.file` reads them from a flag
+file. Every channel that overlaps a range is treated like an edge channel: it is left out of the
+normalization statistics and zeroed afterwards, so the search finds nothing there.
+
+```yaml
+preprocess:
+  preflag:
+    file: [gbt_known_rfi, my_site.csv]   # a bundled list, a YAML or CSV file, or a list of them
+    ranges:                              # inline, in MHz
+      - {name: gnss_l1, f_lo: 1559.0, f_hi: 1591.0}
+```
+
+A flag file is YAML, with the ranges under `ranges:` (an optional `telescope:` key is informational), or
+CSV with the header `f_lo,f_hi,name`. The keys are the band keys that [screening](../usage/screening.ipynb) rules use,
+so one list of known interference can drive both. A channel is flagged when its interval, its centre
+frequency plus or minus half a channel, overlaps `[f_lo, f_hi]`; frequencies are in MHz.
+
+Hyperseti bundles one list, `gbt_known_rfi`. It holds the four Green Bank bands that seticore2 rejects
+outright (2245–2255, 7423–7430, 7623–7630 and 8435–8440 MHz), which are also the `reject: true` regions of
+the bundled `gbt_seticore2` screening rules. Preflagging them removes those channels before the search
+rather than marking hits afterwards. The list is deliberately short; add your site's bands in your own file.
 
 ## DC spike removal
 
@@ -30,7 +60,8 @@ To find the DC bins, hyperseti needs the number of fine channels per coarse chan
 `nfpc` from the file header if present; otherwise it matches the channel width and sampling time against
 the known Breakthrough Listen channelizations ([Lebofsky et al. 2019](https://arxiv.org/abs/1906.07391)). For example, a file with 2.79 Hz channels
 and 18.25 s samples matches the high-spectral-resolution product, with 1 048 576 fine channels per coarse channel.
-If neither works, `dc_spike: 'auto'` skips this step quietly (`dc_spike: True` logs a warning).
+If neither works, `dc_spike: 'auto'` skips this step quietly (`dc_spike: True` logs a warning). Set
+`observation.nfpc` to give the value yourself; it then also sets the gulp layout and the edge preflags.
 
 ## Spectral kurtosis flagging
 
@@ -82,20 +113,72 @@ mask |= log_sk < mean_log - std_log * n_sigma_lower     # steady tones
 ```
 
 Note that the `mean_log` value is empirical rather than derived. By default both tails are flagged at
-10 standard deviations, and each flagged channel also flags its two neighbours (`pad_mask`). Because the
-lower tail is flagged, steady narrowband tones are excluded from the noise estimate as well.
+10 standard deviations, and each flagged channel also flags its neighbour on each side
+(`flagging.padding: 1`). Because the lower tail is flagged, steady narrowband tones are excluded from the
+noise estimate as well.
 
-The `sk_flag` options go in a top-level `sk_flag` section of the config, not under `preprocess`:
+The options go in `preprocess.flagging`. The thresholds belong to the `sk` method, so they sit in its
+block; `padding` applies to the combined flags of every method in `method`:
 
 ```python
-config['preprocess']['sk_flag'] = True
-config['sk_flag'] = {'n_sigma': 5}            # flag both tails at 5 sigma
-config['sk_flag'] = {'flag_lower': False}     # flag impulsive signals only
+config['preprocess']['flagging'] = False                            # no flagging
+config['preprocess']['flagging'] = {'sk': {'n_sigma': 5}}           # flag both tails at 5 sigma
+config['preprocess']['flagging'] = {'sk': {'flag_lower': False}}    # flag impulsive signals only
+config['preprocess']['flagging'] = {'padding': 0}                   # flag only the channels themselves
 ```
 
-The full set is `n_sigma` (overrides both tails), `n_sigma_upper`, `n_sigma_lower`, `flag_upper`,
-`flag_lower` and `pad_mask`. If more than 20% of a gulp is flagged, hyperseti logs a warning; if more
+The `sk` block holds `n_sigma_upper`, `n_sigma_lower`, `flag_upper` and `flag_lower`; `n_sigma` is a
+shorthand that sets both thresholds. `method` takes one name or a list, whose flags are combined (a channel
+flagged by any method is flagged). If more than 20% of a gulp is flagged, hyperseti logs a warning; if more
 than 98% is flagged, it ignores the mask for that gulp.
+
+## IQRM and SumThreshold flagging
+
+Two more flagging methods find interference that SK's fixed thresholds miss. Both run on the GPU, and both
+can be combined with `sk` in a list:
+
+```python
+config['preprocess']['flagging'] = {'method': 'iqrm'}
+config['preprocess']['flagging'] = {'method': ['sk', 'sumthreshold']}   # bad channels and broadband RFI
+```
+
+[IQRM](https://ui.adsabs.harvard.edu/abs/2022MNRAS.511.1393M/abstract) (inter-quartile range mitigation,
+Morello et al. 2022) is a locally adaptive outlier test on a per-channel statistic. It compares each
+channel with neighbours at lags of 1, 2, 3, 4, 6, 9, ... channels up to `radius`, marks large differences
+with Tukey's rule (more than `threshold` sigma above the median, sigma = IQR / 1.349), and flags a channel
+when the neighbours that vote against it are themselves rarely outliers. Hyperseti's version follows the
+reference implementation (the `iqrm` package) step for step, with the vote counting done in array
+operations so that it handles a million channels at once; the tests check that both give the same mask.
+The statistic is `iqrm.statistic`:
+
+* `sk`, log2 of the spectral kurtosis. IQRM flags only high values, so it runs twice, on +log2 SK and on
+  −log2 SK, to catch both impulsive interference and steady tones.
+* `cv`, the coefficient of variation (standard deviation over mean, in time).
+
+IQRM's value is on bands where the amount of interference varies, where a single global threshold is in
+the wrong place for part of the band. Note that at the default `threshold: 3` it flags about 0.7% of
+channels of pure Gaussian noise per run, so about 1.5% with `statistic: sk`. On the Voyager file it flags
+2.1% of channels with `sk` and 1.1% with `cv`, mostly from that floor; since flagged channels only leave
+the noise statistics, this changes the hit S/N of Voyager's signals by 1–2%. Combining `sk` with `iqrm` on SK puts two
+thresholds on one statistic, and `hyperseti_check_config` warns that it is mostly redundant.
+
+[SumThreshold](https://ui.adsabs.harvard.edu/abs/2010MNRAS.405..155O/abstract) (Offringa et al. 2010),
+the method used by AOFlagger, looks for runs of samples whose mean is high. Hyperseti applies it to each
+(time, channel) sample's residual from a moving-median bandpass, in robust sigma. For windows of M = 1, 2,
+4, ..., 32 samples (`window_sizes`) the threshold falls as `threshold / rho ** log2(M)`, from 6 sigma for
+one sample; each pass leaves out the samples already flagged and flags all M samples of a window whose
+mean exceeds the threshold. Each pass is one CUDA kernel.
+
+Flagging in hyperseti makes a channel mask, so the (time, channel) flags are reduced to channels: a
+channel is flagged when more than `max_frac_chan` (0.5) of its samples are flagged. A steady tone, flagged
+in every integration, is masked; a broadband burst in a single integration is not, because it covers only
+one time step of each channel (masking single integrations needs time flags, which are planned).
+`axes: frequency`, the default, runs the windows across channels at each time step. `axes: time` or
+`both` also sums along each channel, which flags channels crossed by slowly drifting signals and raises
+their `flag_frac`; `hyperseti_check_config` warns about it. On the Voyager file SumThreshold flags 309 of
+1 048 576 channels.
+
+With one time step, `sk` and `iqrm` are skipped (they need a time series); `sumthreshold` still runs.
 
 ## Normalization and bandpass removal
 
@@ -106,31 +189,34 @@ normalized = (data - level(f)) / scale(f)
 ```
 
 where `level(f)` and `scale(f)` are the bandpass level and noise at frequency `f`. You choose how hyperseti
-estimates them with two settings: `bandpass` selects the bandpass model and `noise` selects the noise
-estimator. Both ignore flagged channels.
+estimates them in `preprocess.normalize`: `bandpass.method` selects the bandpass model and `method` selects
+the noise estimator. Both ignore flagged channels. Each bandpass model keeps its options in a block named
+after it (`bandpass.moving_median`, `bandpass.moving_average`, `bandpass.poly`).
 
-The two bandpass models are:
+The three bandpass models are:
 
-* `None` or `'poly'`: fit a polynomial of degree `poly_fit` to the time-averaged spectrum and subtract it, then subtract the mean and divide by the noise. With `poly_fit = 0` no polynomial is fitted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
-* `'moving_average'` (default): divide by a robust moving average of the time-averaged spectrum, then normalize by the noise of the flattened data. The moving average is recomputed three times, each time masking points more than 5 standard deviations from it, so narrowband signals do not pull it up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
+* `'poly'`: fit a polynomial of degree `poly.order` to the time-averaged spectrum and subtract it, then subtract the centre and divide by the noise. With `order: 0`, or with the bandpass switched off (`bandpass.enabled: false`), no polynomial is fitted and only a constant level is subtracted. This works well when a gulp is much smaller than a coarse channel, because the bandpass over a small part of a coarse channel is close to a low-order polynomial.
+* `'moving_median'` (default): divide by a moving median of the time-averaged spectrum (with masked channels excluded and linearly interpolated, and linear edge extrapolation from the un-clamped interior), then normalize by the noise of the flattened data. Narrowband spikes and RFI do not pull the median up. Because this model divides by the bandpass, the noise is uniform even where the gain varies across the gulp.
+* `'moving_average'`: divide by a robust moving average of the time-averaged spectrum, recomputed three times while masking points more than 5 standard deviations from it, then normalize by the noise of the flattened data.
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
-a gulp adds up along high-drift paths and produces many false hits. For example, the YAML example in the
-[pipeline config](../usage/config.md#yaml-config) page, run on the Voyager file with `gulp_size=2**18`, finds
-378 hits without `poly_fit` and 4 with `poly_fit: 5`, of which 3 are the Voyager carrier and its two sidebands.
+a gulp adds up along high-drift paths and produces many false hits. For example, the `standard` preset with
+`max_dd=4.0` and `threshold=10` finds 10 hits in the Voyager file with the default moving-median bandpass,
+and 419 with the bandpass switched off (`bandpass=None`). With the `wideband` preset (boxcars up to 512 channels) at the default
+threshold of 20, the numbers are 5 and 272.
 
-The moving-average window holds `bandpass_n_points` data points (default 10 000), that is
-`bandpass_n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
-For example, the 16-sample Voyager file gives a window of 625 channels. Set `bandpass_window` to give the
-window in channels directly.
+The moving-median / moving-average window holds `n_points` data points (default 10 000), that is
+`n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
+For example, the 16-sample Voyager file gives a window of 625 channels. Set `window_size` in the method's
+block (for example `bandpass.moving_median.window_size`) to give the window in channels directly.
 
-Because this moving-mean bandpass fits the local continuum over `window` channels, it may follow and remove
+Because these local moving bandpasses fit the continuum over `window_size` channels, they may follow and remove
 broadband signals (or fast-drifting signals whose power is spread across a large fraction of the window).
-That doesn't matter for a narrowband search. For a wideband search, make `bandpass_window` (or
-`bandpass_n_points`) much wider than the widest signal you want to detect, or use the polynomial
+That doesn't matter for a narrowband search. For a wideband search, make `window_size` (or `n_points`)
+much wider than the widest signal you want to detect, or use the polynomial
 (`'poly'`) bandpass model.
 
-Each hit also stores the moving-average window and the per-gulp centre and spread of the flattened data
+Each hit also stores the moving bandpass window and the per-gulp centre and spread of the flattened data
 (`bandpass_window`, `b0_bp_centre`, `b0_bp_spread`), so `HitBrowser.extract_hit()` and `view_hit()` can
 re-normalise a cutout the same way. The cutout's bandpass is re-estimated over the cutout widened by one
 window on each side, so it matches the search's S/N units except for the robust clipping and SK mask,
@@ -138,12 +224,13 @@ which used statistics from the whole gulp.
 
 The two noise estimators are:
 
-* `'std'` (default): the mean and standard deviation.
-* `'mad'`: the median, and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
+* `'mad'` (default): the median, and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
+* `'std'`: the mean and standard deviation.
 
 Normalization stores the per-channel `level` and `scale` arrays in `data_array.attrs['preprocess']`,
-so that `raw = normalized × scale + level`. Later steps use them to recover raw power: `blk_sk`, and the
-per-hit `power` and `hit_sk` features. Each hit also records its gulp's mean, noise and flagged fraction
+together with `time_offset`, the per-integration baseline that the moving bandpasses remove (zero for the
+polynomial model), so that `raw = (normalized + time_offset[t]) × scale + level`. Later steps use them to
+recover raw power: `blk_sk`, and the per-hit `power` and `hit_sk` features. Each hit also records its gulp's mean, noise and flagged fraction
 (`b0_gulp_mean`, `b0_gulp_std` and `b0_gulp_flag_frac` for beam 0) and, for a polynomial fit, the
 coefficients (`b0_gulp_poly_c0`, ...).
 
@@ -152,14 +239,14 @@ coefficients (`b0_gulp_poly_c0`, ...).
 Bandpass removal works best when each gulp is much smaller than a coarse channel. `find_et` never lets a
 gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
-gulp edge (see [gulps and GPUs](../usage/config.md#gulps-and-gpus)). Set the size with the `gulp_size`
+gulp edge (`pipeline.gulp_size` and `pipeline.n_overlap`; see [gulps and overlap](../usage/config.ipynb#gulps-and-overlap)). Set the size with the `gulp_size`
 argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 
 ## Block spectral kurtosis and broadband interference
 
 Broadband interference raises the power over many adjacent channels at once, which a per-channel test can
-miss. With `blk_sk` enabled, hyperseti follows the seticore2 method: it divides the gulp into subbands of
+miss. With `block_sk` enabled, hyperseti follows the seticore2 method: it divides the gulp into subbands of
 `n_chan_subband` channels (default 8192), flattens the time-averaged spectrum by the bandpass level, and
 computes the standard deviation over mean of each subband after clipping bright channels. This ratio gives
 a 'block SK' value, which is close to 1 for noise.
@@ -169,16 +256,16 @@ standard deviations (default 5). Each detection is then widened by `n_dilate` su
 (default 3).
 
 ```python
-config['preprocess']['blk_sk'] = True
-config['preprocess']['blk_sk'] = {'n_chan_subband': 8192, 'n_dilate': 3, 'z_det': 5.0}
+config['preprocess']['block_sk'] = True
+config['preprocess']['block_sk'] = {'n_chan_subband': 8192, 'n_dilate': 3, 'z_det': 5.0}
 ```
 
 Block SK does not change the data. Instead, it adds the `blk_sk` and `in_bb_segment` columns to each hit,
-which [screening](../usage/screening.md) rules use to reject interference.
+which [screening](../usage/screening.ipynb) rules use to reject interference.
 
 ## Blanking
 
 SK flagging does not blank data (i.e. set it to zero), but two other options do:
 
-1. `config['preprocess']['blank_edges'] = N` (or `{'n_chan': N}`) zeroes `N` channels at each edge of every coarse channel, located by absolute channel index, so gulps inside a coarse channel are not touched. This helps where the bandpass falls off steeply at the coarse-channel edges. When the channelisation is unknown, only the two outer edges of the file are blanked. `{'n_chan': N, 'mode': 'gulp'}` blanks the edges of every gulp instead, as older versions did.
+1. `config['preprocess']['preflag'] = {'edges': N}` (or `{'edges': {'n_chan': N}}`) flags `N` channels at each edge of every coarse channel (32 by default), located by absolute channel index, so gulps inside a coarse channel are not touched: they are left out of the normalization statistics and zeroed afterwards. This helps where the bandpass falls off steeply at the coarse-channel edges. When the channelisation is unknown, only the two outer edges of the file are flagged. `{'edges': {'n_chan': N, 'mode': 'gulp'}}` flags the edges of every gulp instead, as older versions did, and `preflag: false` turns edge flagging off.
 2. `config['preprocess']['blank_extrema'] = {'threshold': X}` zeroes every value above `X` after normalization, so it removes signals brighter than S/N `X` before the search. Add `'do_neg': True` to zero values below `-X` as well.
