@@ -2,10 +2,29 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import numpy as np
+
+
+def _ensure_cupy_cache_writable() -> None:
+    """Point CUPY_CACHE_DIR at a temp dir when $HOME is read-only (e.g. sandboxes)."""
+    if os.environ.get('CUPY_CACHE_DIR'):
+        return
+    try:
+        cache_dir = Path.home() / '.cupy' / 'kernel_cache'
+        if not cache_dir.exists():
+            os.makedirs(cache_dir, exist_ok=True)
+    except OSError:
+        uid = getattr(os, 'getuid', lambda: 0)()
+        os.environ['CUPY_CACHE_DIR'] = str(Path(tempfile.gettempdir()) / f'hyperseti-cupy-{uid}')
+
+
+_ensure_cupy_cache_writable()
 
 try:
     import cupy as cp

@@ -6,7 +6,7 @@
 </a>
 </p>
 
-`Hyperseti` is a GPU-accelerated code for searching radio astronomy spectral datasets for
+Hyperseti is a GPU-accelerated code for searching radio astronomy spectral datasets for
 narrowband technosignatures that indicate the presence of intelligent (i.e. technologically capable)
 life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to
 quantify the prevalence of intelligent life within the Universe.
@@ -25,10 +25,10 @@ Hits can be written as CSV, a hyperseti hit database (`.hitdb`, a directory of P
 
 ### Installation
 
-Hyperseti requires **Python 3.11 or above**.
+Hyperseti requires Python 3.11 or above.
 
-* **Running a search** (`find_et`, `findET`, CUDA kernels) requires an NVIDIA GPU and `cupy`.
-* **Inspecting results, plotting, screening, cadence event search, and converting files** (`HitDatabase`, `HitBrowser`, `imshow_*`, `plot_event`, `screen_hits`, `find_events`, `hsconvert`, `DataArray`, `normalize`, `apply_boxcar`) all work on **CPU without CuPy**.
+* Running a search (`find_et`, `findET`, CUDA kernels) requires an NVIDIA GPU and `cupy`.
+* Inspecting results, plotting, screening, cadence event search, and converting files (`HitDatabase`, `HitBrowser`, `imshow_*`, `plot_event`, `screen_hits`, `find_events`, `hsconvert`, `DataArray`, `normalize`, `apply_boxcar`) all work on CPU without CuPy.
 
 #### Without a GPU (CPU-only)
 
@@ -115,7 +115,7 @@ with hyperseti.HitDatabase('survey.hitdb') as db:
 ### Using hyperseti with AI agents
 
 * [`skills/hyperseti/SKILL.md`](skills/hyperseti/SKILL.md) is an [Agent Skill](https://agentskills.io) that tells agents how to run searches and read hits. For Claude Code, copy or link the folder to `~/.claude/skills/hyperseti`.
-* `hyperseti-mcp` is an MCP server (install the `mcp` extra) that offers searches, hit tables, screening and plots as tools. For example, in Claude Code:
+* `hyperseti-mcp` is an MCP server (install the `mcp` extra) that offers searches, hit tables, screening, and plots as tools. For example, in Claude Code:
 
   ```bash
   claude mcp add hyperseti --env HYPERSETI_MCP_ROOTS=/path/to/data -- hyperseti-mcp
@@ -123,14 +123,14 @@ with hyperseti.HitDatabase('survey.hitdb') as db:
 
 * [`AGENTS.md`](AGENTS.md) is for agents working on the hyperseti code itself.
 
-### Documentation & Tutorials
+### Documentation and tutorials
 
 * See [CHANGELOG.md](CHANGELOG.md) for recent changes and bug fixes.
 * See the Voyager 1 Jupyter tutorials in [docs/tutorials/](docs/tutorials/):
-  * `01_voyager_quickstart.ipynb` — single-file search, boxcars, `HitBrowser`, and CPU reload
-  * `02_voyager_cadence.ipynb` — 6-scan ABACAD cadence, Voyager acceleration, `seticore` vs `hdbscan`, `plot_event`
-  * `03_rfi_screening_and_diagnostics.ipynb` — SK features, `gbt_seticore2` screening, HDBSCAN comb/property RFI vetoing
+  * `01_voyager_quickstart.ipynb` covers a single-file search, boxcar trials, `HitBrowser`, and reloading results on a CPU.
+  * `02_voyager_cadence.ipynb` runs a 6-scan ABACAD cadence, shows Voyager's acceleration, compares `seticore` and `hdbscan`, and plots events with `plot_event`.
+  * `03_rfi_screening_and_diagnostics.ipynb` covers SK features, `gbt_seticore2` screening, and HDBSCAN comb and property RFI vetoing.
 * Full documentation is at [hyperseti.readthedocs.io](https://hyperseti.readthedocs.io). Good places to start are:
-  * the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, CPU vs GPU usage, loading data and a first search;
+  * the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, CPU vs GPU usage, loading data, and a first search;
   * the [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) page, for every search option and preset;
   * the [command-line tools](https://hyperseti.readthedocs.io/en/latest/usage/cli.html), for running a search or converting outputs without writing Python.

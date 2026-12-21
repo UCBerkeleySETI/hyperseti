@@ -14,10 +14,10 @@ format conversion) also works on a CPU.
 
 1. Is CuPy available? `python -c "import hyperseti; print(hyperseti.HAS_CUPY)"`.
    If it prints `False`, do not call `find_et`, `findET`, `find_et_batch`,
-   `find_et_cadence` or `injection_recovery`: they raise `ImportError`. Offer the CPU
+   `find_et_cadence`, or `injection_recovery`: they raise `ImportError`. Offer the CPU
    workflows below, or install a CuPy extra (`pip install "hyperseti[cuda12]"`).
 2. What is the data? `load_data(path)` reads the header without loading the spectra.
-   Note the number of channels, `foff` (channel width), `tsamp`, number of time steps and
+   Note the number of channels, `foff` (channel width), `tsamp`, number of time steps, and
    `nfpc` (fine channels per coarse channel).
 3. Which preset fits? See the table below. When unsure, use `standard` for one file and
    `cadence` (or `gbt` for Green Bank) for ON/OFF cadences.
@@ -45,8 +45,8 @@ with hyperseti.find_et('obs.h5', 'standard', max_dd=4.0, threshold=20.0,
   command line).
 - The output type follows the extension of `filename_out`: `.csv`, `.dat` (turboSETI),
   `.hits` (seticore, needs pycapnp), `.stamps.h5`, and anything else (for example `.hitdb`)
-  is a hit database that can hold several observations. It is a **directory** of Parquet
-  files, one per observation, which pandas, DuckDB or Polars can also read directly. A name
+  is a hit database that can hold several observations. It is a directory of Parquet
+  files, one per observation, which pandas, DuckDB, or Polars can also read directly. A name
   ending in `.h5`, or an existing HDF5 database from hyperseti 1.x, uses the one-file HDF5
   layout; `hyperseti_convert_hitdb old.hitdb new.hitdb` converts one to Parquet.
 - For several files use `hyperseti.find_et_batch(files, preset, filename_out='survey.hitdb')`.
@@ -71,12 +71,12 @@ hyperseti_check_config --preset cadence --template > my.yaml     # commented sta
 | `gbt` | Green Bank cadences | `cadence` plus `gbt_seticore2` screening rules (flags, does not drop) |
 | `wideband` | broadened signals | boxcar search on, 10 trials (boxcars up to 512 channels) |
 
-For every option, its default and what it does, read `references/config.md`.
+For every option, its default, and what it does, read `references/config.md`.
 
 ## Choosing search parameters
 
 - `max_dd` (Hz/s): the largest drift rate searched, in both directions. Earth-bound
-  transmitters reach a few Hz/s at L-band; 4-10 Hz/s is usual. GPU memory and run time
+  transmitters reach a few Hz/s at L-band; 4–10 Hz/s is usual. GPU memory and run time
   grow with it.
 - `threshold`: S/N cut. 20 is the default; 10 finds more signals and more RFI.
 - `n_boxcar` > 1 (`hitsearch.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
@@ -145,7 +145,7 @@ hsconvert obs.hitdb -i obs.h5 --to dat      # turboSETI .dat; also --to hits | s
 ## Test data
 
 `from hyperseti.test_data import voyager_h5` gives a Voyager 1 Green Bank file
-(16 x 1,048,576, about 50 MB). It downloads the file on first import unless
+(16 × 1 048 576, about 50 MB). It downloads the file on first import unless
 `HYPERSETI_VOYAGER_DIR` points to a local copy. For a CPU-only demonstration without a
 download, make synthetic data with `hyperseti.injection.make_background()` and
 `inject_signals()`.
@@ -153,5 +153,7 @@ download, make synthetic data with `hyperseti.injection.make_background()` and
 ## Doing this through MCP
 
 If the `hyperseti` MCP server is connected, prefer its tools (`hyperseti_status`,
-`inspect_file`, `get_config`, `run_search`, `read_hits`, `list_observations`,
-`screen_hits`, `plot_hit`, `convert_hits`, `search_cadence`) over writing Python.
+`list_files`, `inspect_file`, `get_config`, `explain_config`, `run_search`,
+`run_batch_search`, `read_hits`, `query_database`, `list_observations`,
+`inspect_observation`, `manage_database`, `screen_hits`, `plot_hit`, `plot_event`,
+`plot_summary`, `convert_hits`, `search_cadence`, `find_cadence_events`) over writing Python.
