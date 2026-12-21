@@ -64,7 +64,7 @@ boxcar widths. Each hit records the width that found it as `boxcar_size`.
 
 Boxcar trials combine with the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction)
 (on by default): each trial applies the convolution of the width boxcar and the drift row's smearing boxcar,
-normalised so that S/N stays calibrated.
+normalized so that S/N stays calibrated.
 
 ## Signal extent
 
@@ -73,9 +73,9 @@ starts at the peak and steps along the channels at the hit's drift rate, in both
 falls below half the detection threshold (with a floor of S/N 5), searching at most 512 channels each way.
 The hit records the result in three columns:
 
-* `extent_lower`: the offset in channels to the lower edge (zero or negative).
-* `extent_upper`: the offset in channels to the upper edge.
-* `signal_extent`: the total width in Hz, `(|extent_lower| + |extent_upper|) × Δf`.
+* `extent_lower` is the offset in channels to the lower edge (zero or negative).
+* `extent_upper` is the offset in channels to the upper edge.
+* `signal_extent` is the total width in Hz, `(|extent_lower| + |extent_upper|) × Δf`.
 
 ## Iterative blanking
 
@@ -86,7 +86,7 @@ again. In the example below, blanking the brightest hit reveals the weaker hits 
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-Iterative blanking is **on by default** in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
+Iterative blanking is on by default in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
 maximum number of search iterations and `padding` is the number of extra channels blanked either side of each hit's drift path,
 beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
 Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.
@@ -108,16 +108,17 @@ groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) g
 | File | numeric header values, such as `n_integration`, `telescope_id`, `machine_id` and `nfpc` |
 
 The coarse-channel columns are -1 when hyperseti cannot determine the number of fine channels per coarse
-channel (see [DC spike removal](preprocessing.md#dc-spike-removal)).
+channel; the section on [DC spike removal](preprocessing.md#dc-spike-removal) explains how it finds that number.
 
 `f_corrected` is `f_start` referred to the rest frame in `output.rest_frame`: `barycentric` (the default,
 the solar system barycentre), `lsrk` (the kinematic local standard of rest, in which the barycentre moves at
 20 km/s towards RA 18h, Dec +30° (B1900), as defined by astropy's `LSRK` frame) or `topocentric` (the
 telescope, so `f_corrected` equals `f_start`). The LSRK frequency applies the barycentric Doppler factor and
 then the LSRK one, `f_lsrk = f_topo / ((1 + v_bary/c)(1 + v_off/c))`, where `v_off` is the LSRK radial
-velocity of an object at rest at the barycentre (±20 km/s at most). One
-correction is computed for the observation midpoint, `f_corrected = f_start / (1 + v_corr / c)`, and drift
-rates are not corrected. The frame actually applied and `v_corr` (m/s) are in the table's
+velocity of an object at rest at the barycentre (±20 km/s at most).
+
+Hyperseti computes one correction for the observation midpoint, `f_corrected = f_start / (1 + v_corr / c)`, and does not correct
+drift rates. The frame actually applied and `v_corr` (m/s) are in the table's
 `attrs['rest_frame']` and `attrs['v_corr']`, and are stored with the observation in a hit database. The
 barycentric correction needs the source position and a known telescope; without them, as for most
 simulated data, `f_corrected` equals `f_start` and `attrs['rest_frame']` is `topocentric`. The
@@ -126,9 +127,9 @@ simulated data, `f_corrected` equals `f_start` and `attrs['rest_frame']` is `top
 
 The interference features describe each hit's drift path in the raw data:
 
-* `power`: the mean excess power per time sample, in the input data units.
-* `hit_sk`: the spectral kurtosis along the drift path, which is about 1 for noise, about 0 for a steady tone, and much larger than 1 for bursty interference.
-* `flag_frac`: the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
-* `blk_sk` and `in_bb_segment`: the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
+* `power` is the mean excess power per time sample, in the input data units.
+* `hit_sk` is the spectral kurtosis along the drift path, which is about 1 for noise, about 0 for a steady tone, and much larger than 1 for bursty interference.
+* `flag_frac` is the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
+* `blk_sk` and `in_bb_segment` give the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
 
 To plot and inspect individual hits, use the [`HitBrowser`](../usage/hit_browser.ipynb) that `find_et` returns.

@@ -1,21 +1,26 @@
 # Dedoppler
 
-Hyperseti uses a brute-force dedoppler GPU kernel, which can also compute the 'DDSK' dedoppler spectral kurtosis (see below).
+Hyperseti searches for drifting signals with a brute-force dedoppler kernel that runs on the GPU. The same kernel
+can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes.
 
-## DDSK Kernel
+## DDSK kernel
 
-Following on from [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md),
-drifting tones cross frequency bins, so each bin will register a high kurtosis value. If a
-tone had zero drift, in contrast, its constituent frequency bin would have a near-zero kurtosis value.
+As [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md) explains,
+a drifting tone crosses frequency bins, so each bin it passes through registers a high kurtosis value. A tone
+with zero drift, in contrast, stays in its own frequency bin, and that bin has a near-zero kurtosis value.
 
-We can compute the SK estimator along different drift rates. Here's example with a time-varying signal and constant tone, with spectral kurtosis computed along different drift rate trials.
+You can therefore compute the spectral kurtosis (SK) estimator along each drift-rate trial, just as the dedoppler
+sums power along it. The figure below shows SK computed along a range of drift-rate trials for a time-varying
+signal and a constant tone.
 
-![image](https://user-images.githubusercontent.com/713251/115005455-751fa780-9eda-11eb-9456-c536ec47e54c.png)
+![Spectral kurtosis along drift-rate trials for a time-varying signal and a constant tone](https://user-images.githubusercontent.com/713251/115005455-751fa780-9eda-11eb-9456-c536ec47e54c.png)
 
-Unlike regular dedoppler summation, the 'peak' is zero for the constant tone (low SK), and large for the varying SK. 
-This gives us extra information 
+Unlike the regular dedoppler sum, the SK 'peak' is zero for the constant tone (low SK) and large for the
+time-varying signal, so DDSK carries information that the power sum alone does not.
 
-The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hyperseti/kernels/dedoppler.py), short for 'de-dopplered spectral kurtosis', computes SK and regular dedoppler sum at the same time. A 'ddsk' column is added. For example, from a Voyager 1 run:
+The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hyperseti/kernels/dedoppler.py)
+computes SK and the regular dedoppler sum at the same time, and adds a `ddsk` column to the hits. For example,
+a Voyager 1 run gives these hits:
 
 ```
      drift_rate      f_start           snr  driftrate_idx  channel_idx  beam_idx  boxcar_size      ddsk  n_integration
@@ -25,16 +30,18 @@ The ['ddsk' kernel](https://github.com/UCBerkeleySETI/hyperseti/blob/master/hype
 7    -0.373093  8419.319360     59.822662           39.0     739936.0       0.0          4.0  4.278475           16.0
 ```
 
-Here we have found:
-* the DC bin (6) with a very low `ddsk` at zero drift.
-* The carrier (8), with a ddsk < 1 (less than chi-squared expectation), meaning it's somewhat stable
-* The two sidebands (9 and 7), which have high ddsk values, due to the modulation.
+The table contains three kinds of hit:
+* Row 6 is the DC bin, which has a very low `ddsk` at zero drift.
+* Row 8 is the carrier, which has `ddsk` < 1 (less than the chi-squared expectation), meaning it is somewhat
+  stable.
+* Rows 9 and 7 are the two sidebands, which have high `ddsk` values because of the modulation.
 
-A bit of real-world testing will be important here to verify when it's useful. But the following should hold:
-* 'drifting squiggles' due to unstable LOs will have high ddsk.
-* local bright impulsive RFI will have high ddsk.
-* stable drifting tones will have ddsk < 1
-* really low values of ddsk probably mean it's local RFI (we would expect some scintillation?).
+DDSK still needs real-world testing to show when it is useful, but the following should hold:
+* 'Drifting squiggles' caused by unstable local oscillators (LOs) will have high `ddsk`.
+* Bright, local, impulsive radio-frequency interference (RFI) will have high `ddsk`.
+* Stable drifting tones will have `ddsk` < 1.
+* Very low values of `ddsk` probably mean that the signal is local RFI, because we would expect a distant signal
+  to show some scintillation; this expectation needs verifying.
 
 
 ## Doppler smearing
@@ -49,8 +56,8 @@ N = t * drift_rate / Δf
 where `t` is the length of a time step and `Δf` is the channel width. For example, a signal drifting at
 10 Hz/s crosses 10 channels of 1 Hz width in a 1 s time step.
 
-Smearing reduces the S/N of a single channel by a factor of about N. In incoherent searches (i.e. on power spectra),
-summing N neighbouring channels recovers a factor of √N of that loss.
+Smearing reduces the signal-to-noise ratio (S/N) of a single channel by a factor of about N. In incoherent
+searches (i.e. on power spectra), summing N neighbouring channels recovers a factor of √N of that loss.
 
 The `apply_smearing_corr=True` argument of `dedoppler()` applies this correction: for every drift-rate trial,
 it sums the N channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
@@ -66,9 +73,9 @@ rerunning the dedoppler for every width. The width boxcar (B channels) and the s
 for that drift row) are applied as one filter, their convolution: a trapezoid with weights
 min(k + 1, B, S, L - k) over L = B + S - 1 channels. The filtered sum is divided by the square root of the
 sum of squared weights, so white noise keeps unit variance and S/N stays calibrated for any combination of
-boxcar width and smearing (near band edges, only the in-band weights count). A single CUDA kernel
+boxcar width and smearing. Near band edges, only the in-band weights count. A single CUDA kernel
 (`kernels.smear_corr`) does this; `dedoppler.apply_matched_filter()` is the entry point and
-`filter.boxcar_smear_sumsq()` gives the normalisation.
+`filter.boxcar_smear_sumsq()` gives the normalization.
 
 The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
 `dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
@@ -77,7 +84,7 @@ comparison.
 ## Drift-rate grid
 
 A drift path is defined by its total channel shift `s` between the centres of the first and last time
-samples, which are `(N_time - 1) * t` apart. At timestep `i` the path is offset by
+samples, which are `(N_time - 1) * t` apart. At time step `i` the path is offset by
 `round(s * i / (N_time - 1))` channels, rounded half away from zero, so every integer `s` ends on a distinct
 channel and the reported drift rate is the slope of the path that was summed. The drift-rate step is
 therefore
@@ -86,53 +93,75 @@ therefore
 dd = df / ((N_time - 1) * t)
 ```
 
-as in bliss (the Taylor-tree codes use their padded time length instead). One helper,
+as in bliss; the Taylor-tree codes use their padded time length instead. One helper,
 `dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and plotting code.
 Time is not padded to a power of two: that is a Taylor-tree requirement, and a brute-force search doesn't
-need it. Drift rates are still quantised to the grid: on Voyager 1 the carrier is reported at
--0.3674 Hz/s (bliss: -0.3674; a fit to the data gives -0.372).
+need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier is reported at
+-0.3674 Hz/s, the same as bliss reports, whereas a fit to the data gives -0.372 Hz/s.
 
-## Drift rate plans
+## Drift-rate plans
 
-The brute-force dedoppler kernel used in hyperseti allows for any set of drift rates to be searched -- they do not have to be uniformly spaced. There are currently two drift rate plans that can be used: `'optimal'` or `'stepped'`. We recommend `'stepped'` for searches and `'optimal'` for follow-up.
+The brute-force dedoppler kernel in hyperseti can search any set of drift rates; they do not have to be
+uniformly spaced. Two drift-rate plans are currently available, `'optimal'` and `'stepped'`. We recommend
+`'stepped'` for searches and `'optimal'` for follow-up.
 
 ### Optimal plan
 
-In the optimal plan, the drift rate step is set to the dedoppler resolution. The smallest step possible in the dedoppler search is for a signal that drifts across one channel between the first and last time samples; that is:
+The optimal plan sets the drift-rate step to the dedoppler resolution, which is the smallest step the
+dedoppler search can make. That step belongs to a signal that drifts across one channel between the first and
+last time samples:
 
 ```
 dd = df / ((N_time - 1) * t)
 ```
 
-where `dd` is the dedoppler resolution in Hz/s, `df` is the frequency resolution in Hz, and `(N_time - 1) * t` is the time between the first and last samples (see [drift-rate grid](#drift-rate-grid)). For example, for a 5-minute (300 s) observation with 3 Hz channel resolution, the dedoppler resolution is about 0.01 Hz/s. 
+where `dd` is the dedoppler resolution in Hz/s, `df` is the frequency resolution in Hz, and `(N_time - 1) * t`
+is the time between the first and last samples. The section on the [drift-rate grid](#drift-rate-grid) explains
+how drift paths are measured between those samples. For example, for a 5-minute (300 s) observation with 3 Hz
+channel resolution, the dedoppler resolution is about 0.01 Hz/s.
 
-The optimal plan searches every possible dedoppler trial up to `max_dd` (in Hz/s), so the number of trials required (`N_dd`) is:
-
+The optimal plan searches every possible dedoppler trial up to `max_dd` (in Hz/s), so the number of trials
+required (`N_dd`) is
 
 ```
 N_dd = max_dedopp / dd
 ```
 
-For example, a search up to 10 Hz/s with 0.01 Hz/s resolution requires 1000 trials. The memory required to store an array with `N_dd` trials and `N_chan` channels in float32 data is `N_dd x N_chan x 4` bytes. If reading 2^20 (~1 million) channels per gulp, 4 GB of memory is required to search up to 10 Hz/s with 0.01 Hz/s resolution. 
+For example, a search up to 10 Hz/s with 0.01 Hz/s resolution requires 1000 trials. Storing an array with
+`N_dd` trials and `N_chan` channels of float32 data takes `N_dd x N_chan x 4` bytes. If you read 2^20 (about
+1 million) channels per gulp, a search up to 10 Hz/s with 0.01 Hz/s resolution needs 4 GB of memory.
 
 ### Stepped plan
 
-The stepped plan is motivated primarily to reduce memory usage. In the stepped plan, the step between drift rates doubles every `T` trials, where `T` is the number of timesteps. This doubling matches up with dedoppler smearing across channels, so works well in tandem with `apply_smearing_corr`. 
- 
-The stepped plan is conceptually similar to searching your data up to `T` drift trials, then iteratively decimating the input data by a factor of 2 (aka 'frequency scrunching') and running the search again at higher drift rates. The number of trials needed is decreased to `O(T log2(max_shift / T))`.
+The stepped plan exists mainly to reduce memory use. Its step between drift rates doubles every `T` trials,
+where `T` is the number of time steps. This doubling matches the dedoppler smearing across channels, so the
+stepped plan works well together with `apply_smearing_corr`.
+
+Conceptually, the stepped plan resembles searching your data up to `T` drift trials, then repeatedly
+decimating the input data by a factor of 2 ('frequency scrunching') and running the search again at higher
+drift rates. This reduces the number of trials needed to `O(T log2(max_shift / T))`. The figure below compares
+the optimal and stepped plans.
 
 ![optimal-vs-stepped](https://user-images.githubusercontent.com/713251/227719265-2553f687-aebc-4c83-a923-5e304fec601b.png)
 
-The stepped plan is cut at `max_dd` (and `min_dd`), like the optimal plan, so no hit lies outside the
+Like the optimal plan, the stepped plan is cut at `max_dd` (and `min_dd`), so no hit lies outside the
 requested drift-rate range.
 
 ## Comparison to turboSETI
 
-Hyperseti uses a brute force dedoppler algorithm, whereas [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/) uses a computationally efficient [Taylor tree](https://ui.adsabs.harvard.edu/abs/1974A&AS...15..367T). While 'computationally efficient' sounds enticing, the Taylor tree has two drawbacks:
+Hyperseti uses a brute-force dedoppler algorithm, whereas [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/)
+uses a computationally efficient [Taylor tree](https://ui.adsabs.harvard.edu/abs/1974A&AS...15..367T). That
+efficiency sounds enticing, but the Taylor tree has two drawbacks:
 
-1) The Taylor tree only searches up drifts corresponding to `T` channels, where T is the number of timesteps in the spectrogram. To get to higher driftrates, you need to copy the data, apply a manual
-dedoppler correction, and then run the Taylor tree algorithm again. This means many memory operations and can easily wipe out any computational savings (particularly for high drift rates). 
-2) The Taylor tree reuses precomputed sums to lower its computational cost, and these sums are not
-optimal for all drift rates. As a result, not all power is recovered for many drift rates; as the number of timesteps increases the 'lost' power fraction increases [JLM+21](https://ui.adsabs.harvard.edu/abs/2021AJ....161...55M/abstract).
+1. The Taylor tree only searches drifts of up to `T` channels, where `T` is the number of time steps in the
+spectrogram. To reach higher drift rates, you need to copy the data, apply a manual dedoppler correction, and
+then run the Taylor tree algorithm again. These extra memory operations can easily wipe out the computational
+savings, particularly at high drift rates.
+2. The Taylor tree reuses precomputed sums to lower its computational cost, and these sums are not
+optimal for all drift rates. As a result, it does not recover all the power at many drift rates, and the
+fraction of power lost grows as the number of time steps increases
+([JLM+21](https://ui.adsabs.harvard.edu/abs/2021AJ....161...55M/abstract)).
 
-GPUs are particularly good at brute-force algorithms, as they can parallelize across drift-rate trials. The hyperseti dedoppler kernel is very fast, and we argue that other bottlenecks such as disk I/O and peak finding algorithms are more deserving of optimization efforts. 
+GPUs are particularly good at brute-force algorithms, because they can parallelize across drift-rate trials.
+The hyperseti dedoppler kernel is very fast, and we argue that other bottlenecks, such as disk I/O and peak
+finding algorithms, are more deserving of optimization effort.
