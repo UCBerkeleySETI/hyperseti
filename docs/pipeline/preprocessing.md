@@ -5,9 +5,11 @@ detection threshold applies across the whole band. `GulpPipeline.preprocess()` r
 in the order of the keys in `config['preprocess']`, each switched on by its own `enabled` key (steps 1 to 4
 are on by default):
 
-1. Flag channels known in advance to be bad: the channels at each coarse-channel edge (`preflag`).
+1. Flag channels known in advance to be bad: the channels at each coarse-channel edge, and any known-bad
+   frequency ranges (`preflag`).
 2. Replace the DC spike at the centre of each coarse channel (`dc_spike`).
-3. Flag channels that are not noise-like, using spectral kurtosis (`flagging`, method `sk`).
+3. Flag channels that are not noise-like (`flagging`), using spectral kurtosis (method `sk`, the default),
+   IQRM (`iqrm`) or SumThreshold (`sumthreshold`).
 4. Remove the bandpass and normalize the data to S/N (`normalize`).
 5. Zero any extremely bright values (`blank_extrema`).
 6. Measure block spectral kurtosis and flag broadband interference (`block_sk`).
@@ -16,6 +18,31 @@ Preflagged and flagged channels are left out of the normalization statistics. Pr
 zeroed after normalization; flagged channels stay in the data. Steps 3 and 6 run only when
 `normalize.enabled` is true, because both depend on the normalization statistics.
 The [default settings](../usage/config.ipynb#the-default-settings) section lists every setting and its default.
+
+## Preflag ranges and flag files
+
+Some bands are known to hold interference before any data are read: satellite downlinks, radar or a
+site's own equipment. `preflag.ranges` lists such bands inline, and `preflag.file` reads them from a flag
+file. Every channel that overlaps a range is treated like an edge channel: it is left out of the
+normalization statistics and zeroed afterwards, so the search finds nothing there.
+
+```yaml
+preprocess:
+  preflag:
+    file: [gbt_known_rfi, my_site.csv]   # a bundled list, a YAML or CSV file, or a list of them
+    ranges:                              # inline, in MHz
+      - {name: gnss_l1, f_lo: 1559.0, f_hi: 1591.0}
+```
+
+A flag file is YAML, with the ranges under `ranges:` (an optional `telescope:` key is informational), or
+CSV with the header `f_lo,f_hi,name`. The keys are the band keys that [screening](../usage/screening.ipynb) rules use,
+so one list of known interference can drive both. A channel is flagged when its interval, its centre
+frequency plus or minus half a channel, overlaps `[f_lo, f_hi]`; frequencies are in MHz.
+
+Hyperseti bundles one list, `gbt_known_rfi`. It holds the four Green Bank bands that seticore2 rejects
+outright (2245–2255, 7423–7430, 7623–7630 and 8435–8440 MHz), which are also the `reject: true` regions of
+the bundled `gbt_seticore2` screening rules. Preflagging them removes those channels before the search
+rather than marking hits afterwards. The list is deliberately short; add your site's bands in your own file.
 
 ## DC spike removal
 
@@ -101,9 +128,57 @@ config['preprocess']['flagging'] = {'padding': 0}                   # flag only 
 ```
 
 The `sk` block holds `n_sigma_upper`, `n_sigma_lower`, `flag_upper` and `flag_lower`; `n_sigma` is a
-shorthand that sets both thresholds. `method` takes one name or a list, whose flags are combined; `sk` is
-the only method so far. If more than 20% of a gulp is flagged, hyperseti logs a warning; if more than 98%
-is flagged, it ignores the mask for that gulp.
+shorthand that sets both thresholds. `method` takes one name or a list, whose flags are combined (a channel
+flagged by any method is flagged). If more than 20% of a gulp is flagged, hyperseti logs a warning; if more
+than 98% is flagged, it ignores the mask for that gulp.
+
+## IQRM and SumThreshold flagging
+
+Two more flagging methods find interference that SK's fixed thresholds miss. Both run on the GPU, and both
+can be combined with `sk` in a list:
+
+```python
+config['preprocess']['flagging'] = {'method': 'iqrm'}
+config['preprocess']['flagging'] = {'method': ['sk', 'sumthreshold']}   # bad channels and broadband RFI
+```
+
+[IQRM](https://ui.adsabs.harvard.edu/abs/2022MNRAS.511.1393M/abstract) (inter-quartile range mitigation,
+Morello et al. 2022) is a locally adaptive outlier test on a per-channel statistic. It compares each
+channel with neighbours at lags of 1, 2, 3, 4, 6, 9, ... channels up to `radius`, marks large differences
+with Tukey's rule (more than `threshold` sigma above the median, sigma = IQR / 1.349), and flags a channel
+when the neighbours that vote against it are themselves rarely outliers. Hyperseti's version follows the
+reference implementation (the `iqrm` package) step for step, with the vote counting done in array
+operations so that it handles a million channels at once; the tests check that both give the same mask.
+The statistic is `iqrm.statistic`:
+
+* `sk`, log2 of the spectral kurtosis. IQRM flags only high values, so it runs twice, on +log2 SK and on
+  −log2 SK, to catch both impulsive interference and steady tones.
+* `cv`, the coefficient of variation (standard deviation over mean, in time).
+
+IQRM's value is on bands where the amount of interference varies, where a single global threshold is in
+the wrong place for part of the band. Note that at the default `threshold: 3` it flags about 0.7% of
+channels of pure Gaussian noise per run, so about 1.5% with `statistic: sk`. On the Voyager file it flags
+2.1% of channels with `sk` and 1.1% with `cv`, mostly from that floor; since flagged channels only leave
+the noise statistics, this changes the hit S/N by about 1%. Combining `sk` with `iqrm` on SK puts two
+thresholds on one statistic, and `hyperseti_check_config` warns that it is mostly redundant.
+
+[SumThreshold](https://ui.adsabs.harvard.edu/abs/2010MNRAS.405..155O/abstract) (Offringa et al. 2010),
+the method used by AOFlagger, looks for runs of samples whose mean is high. Hyperseti applies it to each
+(time, channel) sample's residual from a moving-median bandpass, in robust sigma. For windows of M = 1, 2,
+4, ..., 32 samples (`window_sizes`) the threshold falls as `threshold / rho ** log2(M)`, from 6 sigma for
+one sample; each pass leaves out the samples already flagged and flags all M samples of a window whose
+mean exceeds the threshold. Each pass is one CUDA kernel.
+
+Flagging in hyperseti makes a channel mask, so the (time, channel) flags are reduced to channels: a
+channel is flagged when more than `max_frac_chan` (0.5) of its samples are flagged. A steady tone, flagged
+in every integration, is masked; a broadband burst in a single integration is not, because it covers only
+one time step of each channel (masking single integrations needs time flags, which are planned).
+`axes: frequency`, the default, runs the windows across channels at each time step. `axes: time` or
+`both` also sums along each channel, which flags channels crossed by slowly drifting signals and raises
+their `flag_frac`; `hyperseti_check_config` warns about it. On the Voyager file SumThreshold flags 309 of
+1 048 576 channels.
+
+With one time step, `sk` and `iqrm` are skipped (they need a time series); `sumthreshold` still runs.
 
 ## Normalization and bandpass removal
 

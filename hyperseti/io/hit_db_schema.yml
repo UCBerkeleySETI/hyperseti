@@ -8,6 +8,11 @@ f_start:
   dtype: float64
   mandatory: true
   units: MHz
+f_corrected:
+  description: f_start in the rest frame of output.rest_frame (barycentric or topocentric), corrected at the observation midpoint (MHz)
+  dtype: float64
+  mandatory: false
+  units: MHz
 drift_rate:
   description: Drift rate trial for detected hit (Hz/s)
   dtype: float64

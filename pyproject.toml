@@ -82,7 +82,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["hyperseti"]   # includes the package data: rules/*.yaml, io/hit.capnp, io/hit_db_schema.yml
+packages = ["hyperseti"]   # includes the package data: rules/*.yaml, flags/*.yaml, io/hit.capnp, io/hit_db_schema.yml
 
 [tool.hatch.build.targets.sdist]
 include = ["hyperseti", "test", "docs", "examples", "skills", "README.md", "CHANGELOG.md", "AGENTS.md"]

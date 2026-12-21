@@ -5,9 +5,11 @@ write through hyperseti.io.hit_writers.write_dat, so the .dat columns are filled
 same way:
 
     Uncorrected_Frequency   f_start (MHz, first time step)
-    Corrected_Frequency     barycentric frequency (hyperseti.barycentric), if the file
-                            has the source position and a known telescope_id; otherwise
-                            equal to Uncorrected_Frequency, with a warning
+    Corrected_Frequency     frequency in --rest-frame: barycentric (the default;
+                            hyperseti.barycentric), if the file has the source position
+                            and a known telescope_id, otherwise equal to
+                            Uncorrected_Frequency with a warning; or topocentric
+                            (equal to Uncorrected_Frequency)
     freq_start / freq_end   lowest / highest frequency the signal occupies: its drift
                             path plus extent_lower / extent_upper if the CSV has them
     Index                   channel index within the coarse channel
@@ -23,7 +25,7 @@ from argparse import ArgumentParser
 from typing import IO
 import pandas as pd
 
-from .io.hit_writers import format_dat_row, write_dat, write_dat_header
+from .io.hit_writers import add_rest_frame_args, format_dat_row, write_dat, write_dat_header
 
 DFCOLS = ["drift_rate", "f_start", "snr", "channel_idx"]
 
@@ -97,8 +99,7 @@ def cmd_tool(args: list[str] | None = None) -> None:
     parser.add_argument("--obs_len", "-l", type=float, default=None,
                         help="Observation length (s), for the header.  Default: from the data file.")
     parser.add_argument("--outdir", "-o", type=str, default="./", help="Output DAT directory.  Default: ./")
-    parser.add_argument("--no-barycentric", action="store_true",
-                        help="Write Corrected_Frequency equal to Uncorrected_Frequency.")
+    add_rest_frame_args(parser)
 
     args = parser.parse_args(args)
 
@@ -126,7 +127,7 @@ def cmd_tool(args: list[str] | None = None) -> None:
         print(f"*** CSV file {args.csv_file} is missing columns {missing} !", file=sys.stderr)
         sys.exit(1)
     write_dat(df, path_dat_file, path_h5_file, max_drift_rate=args.max_drift_rate,
-              obs_length=args.obs_len, barycentric=not args.no_barycentric)
+              obs_length=args.obs_len, rest_frame=args.rest_frame)
     if len(df) < 1:
         print("*** Empty .dat file written !")
 

@@ -4,6 +4,36 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [2.0.0] (unreleased)
 
+### Flagging methods, preflag lists and rest frames
+None of these changes the default search: with the default config, hit tables are identical to before
+apart from the new `f_corrected` column (checked on Voyager and setigen data for every preset and moved key).
+
+- **IQRM and SumThreshold flagging** (`preprocess.flagging.method: iqrm | sumthreshold`, or in a list with
+  `sk`). `iqrm` (Morello et al. 2022) is a locally adaptive outlier test on a per-channel statistic
+  (`statistic: sk`, log2 SK tested in both tails, or `cv`), ported step for step from the reference `iqrm`
+  package with the vote counting vectorised for CuPy; tests check it gives the same mask. `sumthreshold`
+  (Offringa et al. 2010) runs on the residual from a moving-median bandpass, one CUDA kernel per window
+  size (`hyperseti/kernels/sumthreshold.py`; NumPy on CPU), and flags channels with more than
+  `max_frac_chan` of their samples flagged; `axes: frequency` (default), `time` or `both`. On the Voyager
+  file (1 048 576 channels) IQRM flags 2.1% of channels (`sk`) or 1.1% (`cv`), close to its 0.7%-per-run
+  rate on pure noise, and SumThreshold 309 channels; each takes about 0.1–0.2 s on the GPU.
+  `hyperseti_check_config` warns about `[sk, iqrm]` on SK and about SumThreshold along time. `sk` and
+  `iqrm` are skipped for single spectra (`flagging.NEEDS_TIME_STEPS`).
+- **Preflag ranges and flag files** (`preprocess.preflag.ranges`, `preprocess.preflag.file`; new
+  `hyperseti.preflag` module): known-bad bands, inline (`[{f_lo, f_hi, name}]`, MHz) or from YAML / CSV
+  flag files, are flagged like the coarse-channel edges: left out of the statistics and zeroed. The bundled
+  `gbt_known_rfi` list holds the four bands seticore2 rejects outright (the `reject: true` regions of
+  `gbt_seticore2`). Ranges are validated in the config (`f_lo <= f_hi`, known keys); list options in the
+  schema can now declare `items`.
+- **`f_corrected` hit column and `--rest-frame`**: `find_et` adds `f_corrected`, `f_start` in
+  `output.rest_frame` (barycentric by default, at the observation midpoint), and records the frame and
+  v_corr in `hits.attrs` and in the hit database. When the correction cannot be computed (no source
+  position, as for setigen data) `f_corrected` equals `f_start` and the frame is recorded as topocentric.
+  `.dat` `Corrected_Frequency` reuses the column. `tsdat`, `hsconvert` and `findET` take `--rest-frame
+  barycentric|topocentric` (alias `--restframe`; `--no-barycentric` still works), and `write_dat`,
+  `convert`, `HitBrowser.to_dat` take `rest_frame=`. New `barycentric.REST_FRAMES`,
+  `rest_frame_velocity`, `rest_frame_frequency` and `add_rest_frame`. A geocentric frame is not planned.
+
 ### Configuration (schema v2)
 The config layout now follows the pipeline: sections and the steps inside them are listed in the order
 they run, every optional step has `enabled`, and a step with alternative algorithms has a `method` key and

@@ -70,6 +70,21 @@ sections:
                 allowed: [coarse, gulp]
                 default: coarse
                 description: "'coarse' flags coarse-channel edges (needs nfpc); 'gulp' flags every gulp edge."
+          file:
+            type: [str, list, 'null']
+            default: null
+            items: {type: str}
+            description: "Flag file of known-bad frequency ranges, or a list of them: a bundled list (gbt_known_rfi) or a path to YAML ({ranges: [{f_lo, f_hi, name}]}) or CSV (header f_lo,f_hi,name), in MHz."
+          ranges:
+            type: list
+            default: []
+            items:
+              type: dict
+              keys:
+                f_lo: {type: number, required: true, description: Lower frequency (MHz).}
+                f_hi: {type: number, required: true, description: Upper frequency (MHz).}
+                name: {type: str, description: Label for logs.}
+            description: "Known-bad frequency ranges, [{f_lo: MHz, f_hi: MHz, name: str}]; every channel overlapping a range is flagged."
       dc_spike:
         description: Replace the DC spike at the centre of each coarse channel by the mean of its neighbours.
         fields:
@@ -101,9 +116,9 @@ sections:
             description: Flag channels before normalization.
           method:
             type: [str, list]
-            allowed: [sk]
+            allowed: [sk, iqrm, sumthreshold]
             default: sk
-            description: "Flagging algorithm, or a list of them (their flags are combined)."
+            description: "Flagging algorithm, or a list of them (their flags are combined): 'sk', 'iqrm' or 'sumthreshold'."
           padding:
             type: int
             min: 0
@@ -136,6 +151,57 @@ sections:
                 type: bool
                 default: true
                 description: Flag channels with low SK (steady narrowband tones) and non-finite or non-positive SK.
+          iqrm:
+            description: Inter-quartile range mitigation (Morello et al. 2022) on a per-channel statistic; a locally adaptive outlier threshold. Needs at least 2 time steps.
+            fields:
+              statistic:
+                type: str
+                allowed: [sk, cv]
+                default: sk
+                description: "Per-channel statistic: 'sk' (log2 SK, tested for high and low values) or 'cv' (std / mean over time)."
+              radius:
+                type: [int, auto]
+                min: 1
+                default: auto
+                description: "Largest lag in channels ('auto': n_chan // 10 of the gulp)."
+              threshold:
+                type: number
+                gt: 0
+                default: 3.0
+                description: Outlier threshold in Gaussian sigma (IQR / 1.349) of the lagged differences.
+          sumthreshold:
+            description: SumThreshold (Offringa et al. 2010) on the residual from a moving-median bandpass, reduced to a channel mask by occupancy.
+            fields:
+              axes:
+                type: str
+                allowed: [frequency, time, both]
+                default: frequency
+                description: "Window direction: 'frequency' (across channels at each time), 'time' (along each channel; also flags slowly drifting signals) or 'both'."
+              threshold:
+                type: number
+                gt: 0
+                default: 6.0
+                description: Threshold chi_1 for a single sample, in robust sigma of the residual.
+              rho:
+                type: number
+                gt: 0
+                default: 1.5
+                description: Threshold decay; window M uses chi_1 / rho ** log2(M).
+              window_sizes:
+                type: list
+                default: [1, 2, 4, 8, 16, 32]
+                items: {type: int, min: 1}
+                description: SumThreshold window lengths, in samples, run in this order.
+              window_size:
+                type: [int, auto]
+                min: 3
+                default: auto
+                description: "Moving-median bandpass window in channels ('auto': ceil(10000 / n_time))."
+              max_frac_chan:
+                type: number
+                min: 0
+                default: 0.5
+                description: Flag a channel when more than this fraction of its samples is flagged.
       normalize:
         description: Convert the data to S/N units by flattening the bandpass and dividing by the noise.
         fields:
@@ -351,7 +417,7 @@ sections:
         type: str
         allowed: [barycentric, topocentric]
         default: barycentric
-        description: "Frame of Corrected_Frequency in turboSETI .dat output: 'barycentric' or 'topocentric' (uncorrected)."
+        description: "Frame of the hit table's f_corrected column and of Corrected_Frequency in .dat output: 'barycentric' or 'topocentric' (uncorrected). One correction, at the observation midpoint; drift rates are not corrected."
       stamps:
         description: Per-hit cutouts (.stamps.h5).
         fields:

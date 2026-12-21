@@ -68,7 +68,8 @@ def test_derived_defaults_are_auto():
     expected = {'observation.nfpc', 'observation.telescope', 'preprocess.dc_spike.dc_bin',
                 'preprocess.dc_spike.enabled', 'preprocess.normalize.bandpass.moving_median.window_size',
                 'preprocess.normalize.bandpass.moving_average.window_size', 'dedoppler.min_dd',
-                'hitsearch.min_fdistance', 'pipeline.gulp_size', 'pipeline.n_overlap'}
+                'hitsearch.min_fdistance', 'pipeline.gulp_size', 'pipeline.n_overlap',
+                'preprocess.flagging.iqrm.radius', 'preprocess.flagging.sumthreshold.window_size'}
     assert set(_auto_fields()) == expected
     for path in expected:
         assert schema_node(path)['default'] == 'auto', path

@@ -321,7 +321,7 @@ class HitBrowser(object):
         self.hit_table.to_csv(os.fspath(filename), index=index, **kwargs)
 
     def to_dat(self, filename: str | os.PathLike, max_drift_rate: float | None = None,
-               extra_columns: bool = False) -> None:
+               extra_columns: bool = False, rest_frame: str | None = None) -> None:
         """Write hit_table as a turboSETI-format .dat file.
 
         Args:
@@ -330,13 +330,18 @@ class HitBrowser(object):
                 means ``config['dedoppler']['max_dd']``, if a config is attached.
             extra_columns (bool): Append hyperseti-specific columns (see
                 ``hyperseti.io.hit_writers.write_dat``).
+            rest_frame (str): 'barycentric' or 'topocentric' frame for
+                Corrected_Frequency. ``None`` means ``config['output']['rest_frame']``
+                if a config is attached, else 'barycentric'.
         """
         from .io.hit_writers import write_dat
         if max_drift_rate is None and self.config is not None:
             max_drift_rate = self.config.get('dedoppler', {}).get('max_dd', None)
+        if rest_frame is None:
+            rest_frame = ((self.config or {}).get('output') or {}).get('rest_frame', 'barycentric')
         write_dat(
             self.hit_table, os.fspath(filename), self.data_array,
-            max_drift_rate=max_drift_rate, extra_columns=extra_columns,
+            max_drift_rate=max_drift_rate, extra_columns=extra_columns, rest_frame=rest_frame,
         )
 
     def to_stamps(self, filename: str | os.PathLike, padding: int = 40, normalized: bool = False,

@@ -15,6 +15,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..kurtosis import sk_flag as _sk_flag
+from .iqrm import iqrm
+from .sumthreshold import sumthreshold
 
 if TYPE_CHECKING:
     from ..data_array import DataArray
@@ -36,7 +38,12 @@ def sk(data_array: DataArray, **opts: Any):
 
 FLAGGING_METHODS: dict[str, Callable[..., Any]] = {
     'sk': sk,
+    'iqrm': iqrm,
+    'sumthreshold': sumthreshold,
 }
+
+# Methods that need at least 2 time steps (the pipeline skips them for single spectra)
+NEEDS_TIME_STEPS = frozenset({'sk', 'iqrm'})
 
 
 def pad_flags(mask, padding: int):
@@ -60,4 +67,4 @@ def pad_flags(mask, padding: int):
     return padded
 
 
-__all__ = ['FLAGGING_METHODS', 'pad_flags', 'sk']
+__all__ = ['FLAGGING_METHODS', 'NEEDS_TIME_STEPS', 'iqrm', 'pad_flags', 'sk', 'sumthreshold']

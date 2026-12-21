@@ -11,8 +11,8 @@ import logbook
 import numpy as np
 import pandas as pd
 
-from .flagging import FLAGGING_METHODS, pad_flags
-from .blanking import blank_edges, blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
+from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags
+from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .coarse_channel import check_gulp_size, get_nfpc
 from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, config_warnings, is_auto, max_boxcar, merge_config,
@@ -25,6 +25,7 @@ from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
 from .log import get_logger
 from .normalize import normalize
+from .preflag import preflag_ranges, range_channel_mask
 from .rfi import block_sk, hit_features
 from .screening import screen_hits
 from .utils import attach_gpu_device, timeme
@@ -117,28 +118,26 @@ class GulpPipeline(object):
     def preprocess(self) -> None:
         """Apply the ``preprocess`` steps of the config, in the order they appear there.
 
-        Preflag (edge channels), DC spike removal, flagging, normalization, extrema
-        blanking and block SK. Flagging, normalization and block SK run only when
-        ``normalize.enabled`` is set; the preflag mask is used by normalization and the
-        preflagged channels are zeroed afterwards. Updates ``self.data_array``,
-        ``self.mask`` and ``self.blk``.
+        Preflag (edge channels and frequency ranges), DC spike removal, flagging,
+        normalization, extrema blanking and block SK. Flagging, normalization and block SK
+        run only when ``normalize.enabled`` is set; the preflag mask is used by
+        normalization and the preflagged channels are zeroed afterwards. Updates
+        ``self.data_array``, ``self.mask`` and ``self.blk``.
         """
         pp_conf = self.config.get('preprocess', {})
         normalize_on = bool(pp_conf.get('normalize', {}).get('enabled', False))
-        preflag = self._preflag(pp_conf.get('preflag', {}))
+        preflag_mask = self._preflag(pp_conf.get('preflag', {}))
         self._dc_spike(pp_conf.get('dc_spike', {}))
         mask = self._flag(pp_conf.get('flagging', {})) if normalize_on else None
         if normalize_on:
-            if preflag is not None:
-                edge_mask = edge_channel_mask(self.data_array, **preflag)
-                if bool(edge_mask.any()):
-                    mask = edge_mask if mask is None else (mask | edge_mask)
+            if preflag_mask is not None:
+                mask = preflag_mask if mask is None else (mask | preflag_mask)
             self._normalize(pp_conf['normalize'], mask)
         elif pp_conf.get('block_sk', {}).get('enabled', False):
             logger.warning("GulpPipeline.preprocess: block_sk requires normalize to be enabled; skipping")
-        if preflag is not None:
-            logger.info("GulpPipeline.preprocess: Zeroing preflagged edge channels")
-            self.data_array = blank_edges(self.data_array, **preflag)
+        if preflag_mask is not None:
+            logger.info("GulpPipeline.preprocess: Zeroing preflagged channels")
+            self.data_array.data[..., preflag_mask] = 0
         self._blank_extrema(pp_conf.get('blank_extrema', {}))
         if normalize_on:
             self._block_sk(pp_conf.get('block_sk', {}))
@@ -147,16 +146,31 @@ class GulpPipeline(object):
             proglog.info(f"\tPreprocess STD:        {pp_dict['std']}")
             proglog.info(f"\tPreprocess flagged:    {pp_dict.get('flagged_fraction', 0) * 100:.2f}%")
 
-    def _preflag(self, conf: dict) -> dict | None:
-        """Edge-channel options for ``edge_channel_mask`` / ``blank_edges``, or None for no preflags."""
-        edges = conf.get('edges', {}) if conf.get('enabled', False) else {}
-        if int(edges.get('n_chan', 0)) <= 0:
+    def _preflag(self, conf: dict):
+        """Channel mask of the preflags (edges and frequency ranges), or None if none is flagged.
+
+        Returns:
+            np.ndarray or cp.ndarray or None: 1D boolean mask (True = flagged).
+        """
+        if not conf.get('enabled', False):
             return None
-        opts = {'n_chan': int(edges['n_chan']), 'coarse_only': edges.get('mode', 'coarse') != 'gulp'}
-        nfpc = self.config.get('observation', {}).get('nfpc')
-        if not is_auto(nfpc):
-            opts['nfpc'] = int(nfpc)
-        return opts
+        mask = None
+        edges = conf.get('edges', {})
+        if int(edges.get('n_chan', 0)) > 0:
+            opts = {'n_chan': int(edges['n_chan']), 'coarse_only': edges.get('mode', 'coarse') != 'gulp'}
+            nfpc = self.config.get('observation', {}).get('nfpc')
+            if not is_auto(nfpc):
+                opts['nfpc'] = int(nfpc)
+            mask = edge_channel_mask(self.data_array, **opts)
+        ranges = preflag_ranges(conf)
+        if ranges:
+            rmask = range_channel_mask(self.data_array, ranges)
+            if bool(rmask.any()):
+                logger.info(f"GulpPipeline.preprocess: {int(rmask.sum())} channels in preflag ranges")
+            mask = rmask if mask is None else (mask | rmask)
+        if mask is None or not bool(mask.any()):
+            return None
+        return mask
 
     def _dc_spike(self, conf: dict) -> None:
         """Replace the DC spike of each coarse channel ('auto': when nfpc is known)."""
@@ -183,8 +197,8 @@ class GulpPipeline(object):
         mask = None
         for method in active_methods(conf):
             flag_fn = FLAGGING_METHODS[method]
-            if method == 'sk' and self.data_array.data.shape[0] < 2:
-                logger.warning("GulpPipeline.preprocess: Not enough timesteps in file to SK flag!")
+            if method in NEEDS_TIME_STEPS and self.data_array.data.shape[0] < 2:
+                logger.warning(f"GulpPipeline.preprocess: Not enough timesteps in file to flag with {method}!")
                 continue
             logger.info(f"GulpPipeline.preprocess: Flagging channels ({method})")
             m = flag_fn(self.data_array, **conf.get(method, {}))
@@ -716,11 +730,9 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
                 logger.warning(f"write_hit_output: replacing observation '{obs_id}' in {filename_out}")
             db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
     elif ftype == 'dat':
-        rest_frame = out_conf.get('rest_frame', 'barycentric')
-        if rest_frame not in ('barycentric', 'topocentric'):
-            raise ValueError(f"output.rest_frame must be 'barycentric' or 'topocentric', got {rest_frame!r}")
+        from .barycentric import check_rest_frame
         write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
-                  barycentric=(rest_frame == 'barycentric'),
+                  rest_frame=check_rest_frame(out_conf.get('rest_frame', 'barycentric')),
                   telescope=none_if_auto((config.get('observation') or {}).get('telescope')))
     elif ftype == 'stamps':
         from .io.stamps import write_stamps
@@ -775,8 +787,8 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
     if pp.get('normalize', {}).get('enabled', False):
         fl = pp.setdefault('flagging', {})
         methods = active_methods(fl)
-        if fl.get('enabled', False) and n_time < 2 and 'sk' in methods:
-            remaining = [m for m in methods if m != 'sk']
+        if fl.get('enabled', False) and n_time < 2 and NEEDS_TIME_STEPS.intersection(methods):
+            remaining = [m for m in methods if m not in NEEDS_TIME_STEPS]
             if remaining:
                 fl['method'] = remaining if isinstance(fl.get('method'), list) else remaining[0]
             else:
@@ -1013,6 +1025,11 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
                 drop=bool(screen_conf.get('drop', False)),
                 reject_nan=bool(screen_conf.get('reject_nan', True)),
             ).reset_index(drop=True)
+
+        # f_corrected: f_start in output.rest_frame (one correction for the observation)
+        from .barycentric import add_rest_frame, check_rest_frame
+        add_rest_frame(dframe, ds, check_rest_frame(config['output'].get('rest_frame', 'barycentric')),
+                       telescope=none_if_auto(config['observation'].get('telescope')))
 
         if filename_out is not None:
             if overwrite_obs is _KEEP or overwrite_obs is None:

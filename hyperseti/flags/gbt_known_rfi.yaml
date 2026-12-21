@@ -1,0 +1,17 @@
+# Known-RFI frequency ranges for the Green Bank Telescope (Breakthrough Listen backend),
+# for preprocess.preflag.file. Channels in these ranges are left out of the normalization
+# statistics and zeroed, so no hits are found there.
+#
+# These are the four bands that seticore2 rejects outright (screen_hit1() in dedoppler.cpp,
+# K. Houston, sc8 branch), the same as the `reject: true` regions of the bundled
+# gbt_seticore2 screening rules. Comments give the BL compute node. The list is short on
+# purpose: add site-specific bands in your own file (YAML like this one, or CSV with
+# header f_lo,f_hi,name) and pass both, e.g. file: [gbt_known_rfi, my_bands.yaml].
+#
+# Frequencies in MHz; a range flags every channel that overlaps [f_lo, f_hi].
+telescope: GBT
+ranges:
+  - {name: blc40_reject, f_lo: 2245.0, f_hi: 2255.0}
+  - {name: blc05_reject, f_lo: 7423.0, f_hi: 7430.0}
+  - {name: blc04_reject, f_lo: 7623.0, f_hi: 7630.0}
+  - {name: blc00_reject, f_lo: 8435.0, f_hi: 8440.0}

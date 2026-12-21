@@ -9,6 +9,7 @@ on the config (kernel, bandpass method, block SK, screening).
 | Column | Units | Meaning |
 |---|---|---|
 | `f_start` | MHz | Frequency at the first time step |
+| `f_corrected` | MHz | `f_start` in `output.rest_frame` (barycentric by default; equals `f_start` for topocentric or when the source position / telescope is unknown). Frame and v_corr in `hits.attrs['rest_frame']`, `['v_corr']` |
 | `f_end` | MHz | Frequency at the centre of the last time step |
 | `drift_rate` | Hz/s | Doppler drift rate |
 | `snr` | - | Dedoppler path sum of normalised data / sqrt(N_time). Not comparable with turboSETI/seticore S/N |

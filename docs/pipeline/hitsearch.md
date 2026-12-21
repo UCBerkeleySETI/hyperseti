@@ -98,7 +98,7 @@ groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) g
 
 | Group | Columns |
 |---|---|
-| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `snr`, and `ddsk` when `kernel: 'ddsk'` |
+| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `f_corrected` (MHz, `f_start` in `output.rest_frame`), `snr`, and `ddsk` when `kernel: 'ddsk'` |
 | Position | `channel_idx` (in the file), `gulp_channel_idx` (in the gulp), `beam_idx`, `driftrate_idx` |
 | Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
 | Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
@@ -109,6 +109,16 @@ groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) g
 
 The coarse-channel columns are -1 when hyperseti cannot determine the number of fine channels per coarse
 channel (see [DC spike removal](preprocessing.md#dc-spike-removal)).
+
+`f_corrected` is `f_start` referred to the rest frame in `output.rest_frame`: `barycentric` (the default,
+the solar system barycentre) or `topocentric` (the telescope, so `f_corrected` equals `f_start`). One
+correction is computed for the observation midpoint, `f_corrected = f_start / (1 + v_corr / c)`, and drift
+rates are not corrected. The frame actually applied and `v_corr` (m/s) are in the table's
+`attrs['rest_frame']` and `attrs['v_corr']`, and are stored with the observation in a hit database. The
+barycentric correction needs the source position and a known telescope; without them, as for most
+simulated data, `f_corrected` equals `f_start` and `attrs['rest_frame']` is `topocentric`. The
+`Corrected_Frequency` column of `.dat` files is the same value, and `tsdat`, `hsconvert` and `findET` take
+`--rest-frame barycentric|topocentric` (`--no-barycentric` still works and means `topocentric`).
 
 The interference features describe each hit's drift path in the raw data:
 

@@ -246,8 +246,19 @@ def flow_summary(cfg: dict) -> list[str]:
     steps = [f"gulps({pl.get('gulp_size', 'auto')})"]
     pf = pp.get('preflag', {})
     edges = pf.get('edges', {})
-    if pf.get('enabled') and edges.get('n_chan', 0) > 0:
-        steps.append(f"preflag(edges {edges['n_chan']}, {edges.get('mode', 'coarse')})")
+    if pf.get('enabled'):
+        parts = []
+        if edges.get('n_chan', 0) > 0:
+            parts.append(f"edges {edges['n_chan']}, {edges.get('mode', 'coarse')}")
+        files = pf.get('file')
+        if files:
+            files = files if isinstance(files, list) else [files]
+            parts.append('file ' + '+'.join(os.path.basename(str(f)) for f in files))
+        if pf.get('ranges'):
+            n = len(pf['ranges'])
+            parts.append(f"{n} range{'' if n == 1 else 's'}")
+        if parts:
+            steps.append(f"preflag({'; '.join(parts)})")
     dc = pp.get('dc_spike', {}).get('enabled')
     if dc:
         steps.append(f"dc_spike({'auto' if dc == 'auto' else 'on'})")

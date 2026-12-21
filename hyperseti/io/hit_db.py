@@ -136,6 +136,10 @@ def _cast_column(col: pd.Series, target_dtype: str, name: str) -> pd.Series:
             return col
 
 
+# Hit-table attrs stored with each observation (frame of the f_corrected column)
+REST_FRAME_ATTRS = ('rest_frame', 'v_corr')
+
+
 def _attr_str(val: object) -> str:
     """Metadata values are stored as strings (numpy scalars and bytes are converted)."""
     if isinstance(val, (bytes, np.bytes_)):
@@ -592,6 +596,10 @@ class HitDatabase(object):
         attrs = generate_metadata(include_user=include_user)
         if config is not None:
             attrs['pipeline_config'] = yaml.safe_dump(config, sort_keys=False)
+        # Frame of the f_corrected column (set by find_et / barycentric.add_rest_frame)
+        for key in REST_FRAME_ATTRS:
+            if key in hit_table.attrs:
+                attrs[key] = hit_table.attrs[key]
         if input_filename is not None:
             abs_path = os.path.abspath(os.fspath(input_filename))
             if store_path:
@@ -625,6 +633,8 @@ class HitDatabase(object):
         """Retrieve the hit DataFrame for obs_id.
 
         Schema columns come first, in schema order, then any other stored columns.
+        The frame of ``f_corrected`` is restored to ``attrs['rest_frame']`` and
+        ``attrs['v_corr']`` (m/s), where stored.
 
         Args:
             obs_id (str): observation to read.
@@ -638,7 +648,13 @@ class HitDatabase(object):
             KeyError: if obs_id is not in the database.
         """
         self._require(obs_id)
-        return _order_columns(self._store.read(obs_id, columns)).reset_index(drop=True)
+        df = _order_columns(self._store.read(obs_id, columns)).reset_index(drop=True)
+        md = self._store.attrs(obs_id)
+        if 'rest_frame' in md:
+            df.attrs['rest_frame'] = _attr_str(md['rest_frame'])
+        if 'v_corr' in md:
+            df.attrs['v_corr'] = float(md['v_corr'])
+        return df
 
     def get_obs_metadata(self, obs_id: str) -> dict:
         """Retrieve the metadata stored with obs_id.

@@ -60,7 +60,16 @@ Pipeline stages
    :members:
 
 .. automodule:: hyperseti.flagging
-   :members: FLAGGING_METHODS, pad_flags, sk
+   :members: FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags, sk
+
+.. automodule:: hyperseti.flagging.iqrm
+   :members:
+
+.. automodule:: hyperseti.flagging.sumthreshold
+   :members:
+
+.. automodule:: hyperseti.preflag
+   :members:
 
 .. automodule:: hyperseti.blanking
    :members:

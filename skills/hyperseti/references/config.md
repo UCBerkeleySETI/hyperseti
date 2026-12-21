@@ -67,14 +67,21 @@ for other names it keeps the configured value. To set any other option, pass
 |---|---|---|
 | `preflag.enabled` | true | Flag channels known to be bad: left out of the statistics, then zeroed |
 | `preflag.edges.n_chan`, `mode` | 32, `coarse` | Channels at each coarse-channel edge (`gulp`: every gulp edge); 0 for none |
+| `preflag.file` | null | Flag file(s) of known-bad ranges: bundled `gbt_known_rfi` (seticore2's four GBT reject bands), or YAML `{ranges: [...]}` / CSV `f_lo,f_hi,name` paths; a list for several |
+| `preflag.ranges` | `[]` | Inline known-bad ranges `[{f_lo: MHz, f_hi: MHz, name: str}]`; channels overlapping them are flagged and zeroed |
 | `dc_spike.enabled` | `auto` | Replace the DC bin of each coarse channel; `auto` does so when `nfpc` is known |
 | `dc_spike.n_chan`, `n_avg`, `dc_bin` | 1, 4, `auto` | Channels replaced; neighbours averaged on each side; DC bin (nfpc // 2) |
 | `flagging.enabled` | true | Flag channels out of the normalization statistics (needs `normalize`) |
-| `flagging.method` | `sk` | Flagging method, or a list (flags combined); `sk` is the only one so far |
+| `flagging.method` | `sk` | `sk`, `iqrm`, `sumthreshold`, or a list (flags combined). `sk` and `iqrm` need >= 2 time steps |
 | `flagging.padding` | 1 | Channels added to each side of every flag |
 | `flagging.action` | `mask` | Flags only change the statistics, not the data |
 | `flagging.sk.n_sigma_upper`, `n_sigma_lower` | 10, 10 | Thresholds in sigma of log2(SK) |
 | `flagging.sk.flag_upper`, `flag_lower` | true, true | Flag high SK (impulsive) / low SK (steady tones) |
+| `flagging.iqrm.statistic` | `sk` | IQRM (Morello et al. 2022) on `sk` (log2 SK, both tails) or `cv` (std / mean). Flags ~0.7% of pure noise per tail |
+| `flagging.iqrm.radius`, `threshold` | `auto`, 3.0 | Largest lag (`auto`: n_chan // 10); Tukey threshold in sigma |
+| `flagging.sumthreshold.axes` | `frequency` | SumThreshold (Offringa et al. 2010) windows across channels; `time` / `both` also flag slowly drifting signals |
+| `flagging.sumthreshold.threshold`, `rho`, `window_sizes` | 6.0, 1.5, [1..32] | chi_M = threshold / rho ** log2(M), robust sigma |
+| `flagging.sumthreshold.window_size`, `max_frac_chan` | `auto`, 0.5 | Moving-median bandpass window; flag a channel above this fraction of flagged samples |
 | `normalize.enabled` | true | Convert to S/N units |
 | `normalize.method` | `mad` | Noise estimator: `mad` (median, 1.4826 x MAD) or `std` |
 | `normalize.bandpass.enabled` | true | Flatten the bandpass (false: a constant level per gulp) |
@@ -118,7 +125,7 @@ for other names it keeps the configured value. To set any other option, pass
 
 | Key | Default | Meaning |
 |---|---|---|
-| `rest_frame` | `barycentric` | Frame of `Corrected_Frequency` in `.dat` output: `barycentric` or `topocentric` |
+| `rest_frame` | `barycentric` | Frame of the `f_corrected` hit column and `.dat` `Corrected_Frequency`: `barycentric` or `topocentric` (CLI `--rest-frame`) |
 | `stamps.enabled` | false | Also write `<output stem>.stamps.h5` next to the main output |
 | `stamps.padding`, `normalized` | 40, false | Stamp cutout settings |
 | `hit_database.overwrite_obs` | true | Replace an observation already in a hit database (false raises) |

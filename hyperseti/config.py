@@ -56,6 +56,8 @@ DEFAULT_CONFIG: dict = {
                 'n_chan': 32,            # Channels flagged at each edge (0: none)
                 'mode': 'coarse',        # 'coarse' or 'gulp'
             },
+            'file': None,                # Flag file(s): bundled name or path (YAML / CSV)
+            'ranges': [],                # Inline [{f_lo: MHz, f_hi: MHz, name: str}]
         },
         'dc_spike': {
             'enabled': 'auto',           # 'auto' / True / False
@@ -73,6 +75,19 @@ DEFAULT_CONFIG: dict = {
                 'n_sigma_lower': 10.0,
                 'flag_upper': True,
                 'flag_lower': True,
+            },
+            'iqrm': {
+                'statistic': 'sk',       # Per-channel statistic: 'sk' or 'cv'
+                'radius': 'auto',        # Largest lag in channels ('auto': n_chan // 10)
+                'threshold': 3.0,        # Outlier threshold, Gaussian sigma (IQR / 1.349)
+            },
+            'sumthreshold': {
+                'axes': 'frequency',     # 'frequency', 'time' or 'both'
+                'threshold': 6.0,        # chi_1, robust sigma
+                'rho': 1.5,              # chi_M = threshold / rho ** log2(M)
+                'window_sizes': [1, 2, 4, 8, 16, 32],
+                'window_size': 'auto',   # Bandpass window, channels ('auto': ceil(10000 / n_time))
+                'max_frac_chan': 0.5,    # Flag a channel above this fraction of flagged samples
             },
         },
         'normalize': {
@@ -281,8 +296,33 @@ def _check_field(val: object, fspec: dict, fpath: str, errors: list[str]) -> Non
     elif isinstance(val, list):
         if 'list' not in types:
             errors.append(f"'{fpath}' must be {types}, got list")
+        elif 'items' in fspec:
+            for i, item in enumerate(val):
+                _check_item(item, fspec['items'], f"{fpath}[{i}]", errors)
     else:
         errors.append(f"'{fpath}' has unsupported type {type(val).__name__}")
+
+
+def _check_item(item: object, ispec: dict, ipath: str, errors: list[str]) -> None:
+    """Validate one element of a list field against its ``items`` spec.
+
+    ``ispec`` is a field spec (``type``, ``min``, ``gt``, ``allowed``); for mapping items
+    it may also give ``keys`` (a field spec per key, with ``required: true`` for keys that
+    must be present). Unknown keys are errors.
+    """
+    n_errors = len(errors)
+    _check_field(item, ispec, ipath, errors)
+    if len(errors) > n_errors or not isinstance(item, dict) or 'keys' not in ispec:
+        return
+    keys = ispec['keys']
+    for key in item:
+        if key not in keys:
+            errors.append(f"Unknown key '{ipath}.{key}' (valid: {sorted(keys)})")
+    for key, kspec in keys.items():
+        if key in item:
+            _check_field(item[key], kspec, f"{ipath}.{key}", errors)
+        elif kspec.get('required', False):
+            errors.append(f"'{ipath}' needs '{key}'")
 
 
 def _validate_node(node: dict, spec: dict, path: str, errors: list[str]) -> None:
@@ -346,6 +386,12 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
     be = pp.get('blank_extrema', {}) if isinstance(pp.get('blank_extrema'), dict) else {}
     if be.get('enabled') is True and be.get('threshold') is None:
         errors.append("'preprocess.blank_extrema.threshold' is required when enabled is True")
+    pf = pp.get('preflag', {}) if isinstance(pp.get('preflag'), dict) else {}
+    for i, rng in enumerate(pf.get('ranges') or []):
+        if (isinstance(rng, dict) and _is_number(rng.get('f_lo')) and _is_number(rng.get('f_hi'))
+                and rng['f_lo'] > rng['f_hi']):
+            errors.append(f"'preprocess.preflag.ranges[{i}]' needs f_lo <= f_hi, "
+                          f"got f_lo={rng['f_lo']}, f_hi={rng['f_hi']}")
 
     dd = config.get('dedoppler', {}) if isinstance(config.get('dedoppler'), dict) else {}
     max_dd = dd.get('max_dd')
@@ -957,6 +1003,16 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
                        "it will be skipped")
     for sec, spec in schema['sections'].items():
         _disabled_step_warnings(config.get(sec, {}), defaults.get(sec, {}), spec, f"{sec}.", out)
+
+    fl = pp.get('flagging', {})
+    if isinstance(fl, dict) and fl.get('enabled') and (not isinstance(norm, dict) or norm.get('enabled')):
+        methods = active_methods(fl)
+        if {'sk', 'iqrm'} <= set(methods) and (fl.get('iqrm') or {}).get('statistic', 'sk') == 'sk':
+            out.append("'preprocess.flagging' runs both 'sk' and 'iqrm' on SK: two thresholds on the same "
+                       "statistic, mostly redundant (try iqrm.statistic: cv, or one of them)")
+        if 'sumthreshold' in methods and (fl.get('sumthreshold') or {}).get('axes', 'frequency') != 'frequency':
+            out.append("'preprocess.flagging.sumthreshold.axes' sums along time, which also flags channels "
+                       "crossed by slowly drifting signals (their flag_frac rises); 'frequency' does not")
 
     scr = config.get('screening', {})
     if isinstance(scr, dict) and scr.get('enabled') and scr.get('rules'):

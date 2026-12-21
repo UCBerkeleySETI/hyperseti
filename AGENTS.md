@@ -54,7 +54,9 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
 | `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
 | `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
-| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method`, `pad_flags` |
+| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`), `pad_flags` |
+| `hyperseti/preflag.py`, `flags/*.yaml` | Preflag frequency ranges and flag files (bundled `gbt_known_rfi`) |
+| `hyperseti/barycentric.py` | Rest frames (`REST_FRAMES`, `rest_frame_velocity`, `add_rest_frame` for the `f_corrected` column) |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
 | `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |

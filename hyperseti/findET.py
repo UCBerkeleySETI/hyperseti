@@ -84,6 +84,10 @@ def build_parser() -> ArgumentParser:
                    help="Screening rule set: a bundled name (e.g. gbt_seticore2) or a YAML path.")
     g.add_argument("--screening-drop", action="store_true",
                    help="Drop screened hits instead of flagging them.")
+    g.add_argument("--rest-frame", "--restframe", dest="rest_frame", default=None,
+                   choices=["barycentric", "topocentric"],
+                   help="Frame of the f_corrected column and of .dat Corrected_Frequency "
+                        "(output.rest_frame; default barycentric).")
 
     g = p.add_argument_group("gulps and hardware")
     g.add_argument("--gulp_exponent", "-z", type=int, default=None,
@@ -140,7 +144,7 @@ def build_config(args: Namespace) -> dict:
 
     With neither --config nor --preset, the preset is ``'cadence'`` if --cadence is given
     and ``'standard'`` otherwise. Search overrides (--max-dd, --min-dd, --kernel, --plan,
-    --smearing-corr, --threshold, --n-boxcar, --screening, --screening-drop) replace the
+    --smearing-corr, --threshold, --n-boxcar, --rest-frame, --screening, --screening-drop) replace the
     config's values when given, and --set KEY=VALUE options are applied after them.
 
     Args:
@@ -159,6 +163,7 @@ def build_config(args: Namespace) -> dict:
         ('smearing_corr', 'apply_smearing_corr'),
         ('threshold', 'threshold'),
         ('n_boxcar', 'n_boxcar'),
+        ('rest_frame', 'rest_frame'),
     ):
         val = getattr(args, attr, None)
         if val is not None:
