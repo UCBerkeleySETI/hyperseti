@@ -32,8 +32,8 @@ databases are converted when read.
   - **`hitsearch`**: `merge_duplicates` (was `pipeline.merge_boxcar_trials`), `boxcar_search: {enabled,
     n_trials}` (was `pipeline.n_boxcar`; off by default, and mostly superseded by
     `dedoppler.apply_smearing_corr`), and `iterative_blanking` (was under `pipeline`).
-  - **`output`**: `rest_frame: barycentric | topocentric` (was `barycentric: true | false`; geocentric
-    follows), `stamps.enabled` (new: also write `<output stem>.stamps.h5` with any output type), and
+  - **`output`**: `rest_frame: barycentric | topocentric` (was `barycentric: true | false`),
+    `stamps.enabled` (new: also write `<output stem>.stamps.h5` with any output type), and
     `hit_database.overwrite_obs` (new; `find_et`, `find_et_batch`, `run_cadence` and `findET
     --no-overwrite-obs` use it when not given explicitly).
   - Presets: `wideband` is `hitsearch.boxcar_search: {enabled: true, n_trials: 10}`.
