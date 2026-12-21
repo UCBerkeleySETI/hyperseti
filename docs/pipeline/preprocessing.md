@@ -12,7 +12,7 @@ in this order, each switched on by a key in `config['preprocess']` (steps 1, 2, 
 6. Measure block spectral kurtosis and flag broadband interference (`blk_sk`).
 
 Steps 2 and 6 run only when `normalize` is `True`, because both depend on the normalization statistics.
-The [preprocessing options](../usage/config.md#preprocessing-options) table lists every setting and its default.
+The [defaults](../usage/config.md#defaults-full-canonical-schema) section lists every setting and its default.
 
 ## DC spike removal
 
@@ -116,9 +116,10 @@ The three bandpass models are:
 * `'moving_average'`: divide by a robust moving average of the time-averaged spectrum, recomputed three times while masking points more than 5 standard deviations from it, then normalize by the noise of the flattened data.
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
-a gulp adds up along high-drift paths and produces many false hits. For example, the YAML example in the
-[pipeline config](../usage/config.md#yaml-config) page, run on the Voyager file with `gulp_size=2**18`, finds
-378 hits without `poly_fit` and 4 with `poly_fit: 5`, of which 3 are the Voyager carrier and its two sidebands.
+a gulp adds up along high-drift paths and produces many false hits. For example, the `standard` preset with
+`max_dd=4.0` and `threshold=10` finds 10 hits in the Voyager file with the default moving-median bandpass,
+and 419 with `bandpass=None`. With the `wideband` preset (boxcars up to 512 channels) at the default
+threshold of 20, the numbers are 5 and 272.
 
 The moving-median / moving-average window holds `bandpass.n_points` data points (default 10 000), that is
 `bandpass.n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
@@ -131,7 +132,7 @@ That doesn't matter for a narrowband search. For a wideband search, make `bandpa
 `bandpass.n_points`) much wider than the widest signal you want to detect, or use the polynomial
 (`'poly'`) bandpass model.
 
-Each hit also stores the moving-average window and the per-gulp centre and spread of the flattened data
+Each hit also stores the moving bandpass window and the per-gulp centre and spread of the flattened data
 (`bandpass_window`, `b0_bp_centre`, `b0_bp_spread`), so `HitBrowser.extract_hit()` and `view_hit()` can
 re-normalise a cutout the same way. The cutout's bandpass is re-estimated over the cutout widened by one
 window on each side, so it matches the search's S/N units except for the robust clipping and SK mask,
@@ -153,7 +154,7 @@ coefficients (`b0_gulp_poly_c0`, ...).
 Bandpass removal works best when each gulp is much smaller than a coarse channel. `find_et` never lets a
 gulp straddle the steep edge between two coarse channels: when the fine channels per coarse channel
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
-gulp edge (see [gulps and GPUs](../usage/config.md#gulps-and-gpus)). Set the size with the `gulp_size`
+gulp edge (`pipeline.gulp_size` and `pipeline.n_overlap`; see the [defaults](../usage/config.md#defaults-full-canonical-schema)). Set the size with the `gulp_size`
 argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 

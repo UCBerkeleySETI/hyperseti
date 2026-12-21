@@ -1,15 +1,16 @@
 # Command-line tools
 
-Hyperseti installs three command-line tools. `findET` runs GPU searches on one file, many files (a survey) or
+Hyperseti installs four command-line tools. `findET` runs GPU searches on one file, many files (a survey) or
 an ON-OFF cadence (requires CUDA/CuPy to run a search; `--help` and `--version` work on CPU). `hsconvert`
-converts a hit table to the turboSETI, seticore or hyperseti stamps formats on CPU without CuPy, and `tsdat`
-is an older converter that `hsconvert` replaces.
+converts a hit table to the turboSETI, seticore or hyperseti stamps formats on CPU without CuPy,
+`hyperseti_check_config` validates a pipeline config and shows its defaults, and `tsdat` is an older
+converter that `hsconvert` replaces.
 
 ## findET
 
 `findET` runs [`find_et`](quickstart.md) on its input files, using a built-in preset (`standard`,
-`cadence`, `gbt`, `wideband`) or a [YAML config](config.md#yaml-config). Options a YAML file leaves out take
-the [defaults](config.md#defaults) (the `standard` preset), and command-line overrides such as `--max-dd`
+`cadence`, `gbt`, `wideband`) or a [YAML config](config.md#yaml-config-example). Options a YAML file leaves out take
+the [defaults](config.md#defaults-full-canonical-schema) (the `standard` preset), and command-line overrides such as `--max-dd`
 win over both.
 
 ```bash
@@ -50,7 +51,7 @@ The options are:
 | `--screening` | - | Screening rule set: a bundled name (e.g. `gbt_seticore2`, `multibeam`) or a YAML path. |
 | `--screening-drop` | off | Drop screened hits instead of flagging them. |
 | `--gulp_exponent`, `-z` | auto | Gulp size as a power of two: `-z 18` processes 2^18 = 262 144 channels at a time. By default, a quarter of a coarse channel, at most 2^18. |
-| `--n-overlap` | `auto` | Channels of overlap between gulps (see [gulps and GPUs](config.md#gulps-and-gpus)). |
+| `--n-overlap` | `auto` | Channels of overlap between gulps (`pipeline.n_overlap`; see [defaults](config.md#defaults-full-canonical-schema)). |
 | `--gpu_id`, `-g` | `0` | GPU, or a comma-separated list (`0,1`) to run one worker per GPU: over gulps for one file, over files for several. |
 | `--no-prefetch` | off | Don't read the next gulp while the GPU searches the current one. |
 | `--output`, `-o`, `--output_csv_path` | `<input stem>.hitdb`, or `hits.hitdb` for several inputs | Output file. The extension sets the [format](outputs.md) unless `-t` is given. |

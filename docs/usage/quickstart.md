@@ -95,7 +95,7 @@ The simplest way to run a search is with a built-in preset (or one-line paramete
 import hyperseti
 from hyperseti.test_data import voyager_h5
 
-# Use the built-in 'wideband' preset (boxcar trials up to 512 channels, moving-average bandpass)
+# Use the built-in 'wideband' preset (boxcar trials up to 512 channels)
 with hyperseti.find_et(voyager_h5, 'wideband', max_dd=5.0, threshold=15.0) as hb:
     print(hb.summary())
     print(hb.hit_table[['f_start', 'drift_rate', 'snr', 'boxcar_size', 'ddsk']])
@@ -113,7 +113,7 @@ print(config)
 config = {
     # Options left out take the defaults (hyperseti.config.DEFAULT_CONFIG), so this only sets
     # what differs from them. The defaults turn on SK flagging, normalisation with a
-    # moving-average bandpass, DC-spike removal and the doppler smearing correction.
+    # moving-median bandpass, DC-spike removal and the doppler smearing correction.
     'preprocess': {
         'blank_extrema': {'threshold': 10000},  # Blank ridiculously bright signals before search
     },

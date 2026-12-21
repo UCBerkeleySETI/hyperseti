@@ -86,7 +86,7 @@ so you can analyse a hit directly. Use `space='gpu'` to keep the cutout as a CuP
 With `apply_preprocessing=True`, the cutout is normalized into `S/N` units (and populates `attrs['preprocess']` for CPU/GPU DDSK cutout inspection) using the per-gulp normalization metadata stored in the hit table:
 
 * for polynomial / raw searches: per-beam gulp centre/spread (`b{beam_idx}_gulp_mean`, `b{beam_idx}_gulp_std`) and polynomial coefficients (`b{beam_idx}_gulp_poly_c*`);
-* for moving-average bandpass searches: `bandpass_window`, `b{beam_idx}_bp_centre`, and `b{beam_idx}_bp_spread`, re-estimating the moving-average bandpass over the cutout widened by one window inside the hit's gulp.
+* for moving-median and moving-average bandpass searches: `bandpass_window`, `b{beam_idx}_bp_centre`, and `b{beam_idx}_bp_spread`, re-estimating the moving bandpass over the cutout widened by one window inside the hit's gulp.
 
 ## Saving and exporting hits
 

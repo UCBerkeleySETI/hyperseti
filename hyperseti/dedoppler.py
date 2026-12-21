@@ -256,7 +256,9 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
         boxcar_size (int): Signal-width boxcar (channels), applied to the dedoppler output
                            together with any smearing correction (see apply_matched_filter).
                            The DDSK / kurtosis output is always unfiltered.
-        kernel (str): 'dedoppler', 'kurtosis', or 'ddsk'.
+        kernel (str): 'dedoppler' (path sum), 'ddsk' (path sum and spectral kurtosis, returned
+                      as a tuple) or 'kurtosis' (spectral kurtosis only). The pipeline config
+                      (``dedoppler.kernel``) accepts only 'dedoppler' and 'ddsk'.
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
         plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
         mm (DedopplerMan): Optional dedoppler kernel manager to reuse; a new one is
