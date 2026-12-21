@@ -139,6 +139,12 @@ The rest of this section is phase 1: new machinery, with the old layout.
 - Removed the unused `filter_adjacent_kernel` from `kernels/peak_finder.py`.
 
 ### Search behaviour (changes results)
+- **setigen frequencies** (`hyperseti.io.setigen.from_setigen`): setigen keeps `frame.data` in increasing
+  frequency order, and with its default `ascending=False`, `fch1` is the *highest* frequency. hyperseti
+  started the axis at `fch1` going up, so every frequency of a setigen frame (`f_start`, `f_end`,
+  `f_corrected`, plot axes, preflag ranges) was too high by the bandwidth less one channel. The axis now
+  starts at `frame.fs[0]`, so channel `i` has setigen's `frame.get_frequency(i)` for either orientation.
+  Channel indices, drift rates and S/N are unchanged.
 - **`hit_sk` and `blk_sk` use the exact raw power** (`normalize`, `rfi.hit_features`, `rfi.block_sk`): the
   moving bandpasses also remove a per-integration baseline, which the stored `level` and `scale` left out, so
   `raw = normalized × scale + level` did not hold and the raw power these features rebuild was slightly off.

@@ -113,10 +113,7 @@ def test_pipeline_preflag_range_removes_signal(tmp_path):
         frame.add_signal(stg.constant_path(f_start=frame.get_frequency(f_idx), drift_rate=0.0 * u.Hz / u.s),
                          stg.constant_t_profile(level=frame.get_intensity(snr=50)),
                          stg.gaussian_f_profile(width=8 * u.Hz), stg.constant_bp_profile(level=1))
-    # Frequency of the signal's channel on hyperseti's axis for the frame
-    from hyperseti.io.load_data import load_data
-    d = load_data(frame)
-    f_sig = float((d.frequency.start + idx[0] * d.frequency.step).to('MHz').value)
+    f_sig = frame.get_frequency(idx[0]) / 1e6          # MHz
     csv = tmp_path / 'flags.csv'
     csv.write_text(f"f_lo,f_hi,name\n{f_sig - 1e-4},{f_sig + 1e-4},test\n")
     base = {'dedoppler': {'max_dd': 1.0}, 'hitsearch': {'threshold': 20}}
