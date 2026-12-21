@@ -52,10 +52,10 @@ There are two supported ways to get a working environment. Both use the repo's o
 |---|---|
 | `hyperseti/__init__.py` | Public API. Most names load lazily (PEP 562); GPU-only names are in `_GPU_ONLY` |
 | `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
-| `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation |
+| `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
 | `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
-| `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase`, writers (.dat, .hits, stamps) |
+| `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
 | `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
 | `hyperseti/screening.py`, `rules/*.yaml` | Rule-based RFI screening |
 | `hyperseti/cadence.py`, `cadence_cluster.py` | ON/OFF cadence event search (seticore-style and HDBSCAN) |
@@ -75,12 +75,20 @@ There are two supported ways to get a working environment. Both use the repo's o
 - Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
   (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
 - Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
-  in `config_schema.yml` (type, default, description), and `docs/usage/config.md`.
-  Unknown keys are always validation errors. Legacy keys are migrated in `merge_config`
-  with a `DeprecationWarning`; do not silently drop them.
+  in `config_schema.yml` (type, default, description), and `docs/usage/config.md`
+  (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
+  errors. Renaming or moving a key also needs a `Move` in `LEGACY_MOVES` (or a custom step
+  in `migrate_config`), so old YAML files and configs stored in hit databases still load
+  with a `DeprecationWarning`; do not silently drop legacy keys.
+- Values derived from the data or header are the string `'auto'` (schema type `auto`), not
+  `None`; `None` is only an input alias. Code that passes a config value on to a function
+  expecting `None` must use `none_if_auto()` / `is_auto()` from `hyperseti.config`.
+- A step that chooses between algorithms has a `method` key and one options block per
+  algorithm, listed under `methods:` beside `fields:` in the schema. Only the selected
+  block is used; `hyperseti_check_config` folds the others.
 - Changes to search results (hit counts, S/N, defaults) go under
-  "Search behaviour (changes results)" in `CHANGELOG.md`, under `## [Unreleased]`.
-  Entries are bullets with a bold lead.
+  "Search behaviour (changes results)" in `CHANGELOG.md`, under the topmost (unreleased)
+  version heading. Entries are bullets with a bold lead.
 - No linter is configured. Match the surrounding style.
 
 ## Traps
@@ -91,6 +99,9 @@ There are two supported ways to get a working environment. Both use the repo's o
   coarse-channel edges. The default is `preprocess.bandpass.method: moving_median`.
 - `find_et()` returns a `HitBrowser` that keeps the input file open. Use it as a context
   manager or call `.close()`.
+- A new hit database (`.hitdb`) is a **directory** of Parquet files, not a file: clean it up
+  with `shutil.rmtree`, not `os.remove`. Names ending in `.h5` / `.hdf5`, and existing HDF5
+  databases, use the older one-file HDF5 layout (`HitDatabase.format` says which).
 - S/N in hyperseti is the dedoppler path sum of normalised data divided by sqrt(N_time).
   It is not directly comparable with turboSETI or seticore S/N.
 

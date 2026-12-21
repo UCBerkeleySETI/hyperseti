@@ -21,7 +21,7 @@ A search runs these stages, each configured from one Python dict or YAML file:
 * screening: optional telescope-specific interference rules, including the seticore2 rules for the Green Bank Telescope;
 * cadence search: matching hits across ON and OFF scans to find events (both `seticore` and `hdbscan` methods).
 
-Hits can be written as CSV, a hyperseti hit database (`.hitdb`), a turboSETI `.dat` file, a seticore `.hits` file, or per-hit cutouts (`.stamps.h5`).
+Hits can be written as CSV, a hyperseti hit database (`.hitdb`, a directory of Parquet files that pandas or DuckDB can also read), a turboSETI `.dat` file, a seticore `.hits` file, or per-hit cutouts (`.stamps.h5`).
 
 ### Installation
 

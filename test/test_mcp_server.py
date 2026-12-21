@@ -71,6 +71,13 @@ def test_get_config_valid_and_invalid():
     assert 'max_dd: 4.0' in res['config_yaml'] and 'gbt_seticore2' in res['config_yaml']
     bad = ok('get_config', overrides={'max_dd': 1.0, 'min_dd': 3.0})
     assert not bad['valid'] and 'min_dd' in bad['errors']
+    assert res['warnings'] == []
+    # Any option by dotted key, with warnings for settings that do nothing
+    res = ok('get_config', set_values={'dedoppler.plan': 'optimal', 'preprocess.bandpass.n_iter': 5})
+    assert res['valid'] and 'plan: optimal' in res['config_yaml']
+    assert any('n_iter' in w for w in res['warnings'])
+    bad = ok('get_config', set_values={'dedoppler.bogus': 1})
+    assert not bad['valid'] and 'dedoppler.bogus' in bad['errors']
 
 
 def test_inspect_file(small_h5):
@@ -109,9 +116,15 @@ def test_output_not_overwritten(tmp_path):
     with pytest.raises(FileExistsError):
         _check_output(str(existing), overwrite=False)
     assert _check_output(str(existing), overwrite=True) == existing
+    from hyperseti.io import HitDatabase
     db = tmp_path / 'hits.hitdb'      # hit databases are appended to, so they are allowed
-    db.write_bytes(b'')
+    HitDatabase(db, mode='a').close()
     assert _check_output(str(db), overwrite=False) == db
+    # ... but not an existing file or directory that is not a hit database
+    junk = tmp_path / 'junk.hitdb'
+    junk.write_bytes(b'')
+    with pytest.raises(FileExistsError, match='not a hyperseti hit database'):
+        _check_output(str(junk), overwrite=True)
 
 
 def test_resources():
@@ -142,7 +155,9 @@ def test_run_search_voyager(tmp_path):
     assert res['n_hits'] >= 1 and len(res['hits']) == 1
     assert res['hits'][0]['channel_idx'] == 659989          # Voyager carrier
     assert out.exists()
-    obs = ok('list_observations', db_path=str(out))['observations']
+    listing = ok('list_observations', db_path=str(out))
+    assert listing['format'] == 'parquet' and out.is_dir()
+    obs = listing['observations']
     assert obs[0]['n_hits'] == res['n_hits']
     dat = ok('convert_hits', hits_path=str(out), data_path=voyager_h5, to='dat',
              output_path=str(tmp_path / 'voyager.dat'))

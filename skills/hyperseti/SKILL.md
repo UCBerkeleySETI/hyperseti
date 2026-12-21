@@ -40,10 +40,14 @@ with hyperseti.find_et('obs.h5', 'standard', max_dd=4.0, threshold=20.0,
 - Flat keyword overrides go straight to the config: `max_dd`, `min_dd`, `threshold`,
   `plan`, `kernel`, `n_boxcar`, `gulp_size`, `n_overlap`, `bandpass`, `screening`,
   `sk_flag`, `block_sk`, `blank_edges`, `noise`, `apply_smearing_corr`. An unknown
-  name raises `ValueError`.
+  name raises `ValueError`. Any other option can be set by dotted key with
+  `set_values={'preprocess.sk_flag.n_sigma_upper': 8}` (`--set KEY=VALUE` on the command line).
 - The output type follows the extension of `filename_out`: `.csv`, `.dat` (turboSETI),
   `.hits` (seticore, needs pycapnp), `.stamps.h5`, and anything else (for example `.hitdb`)
-  is an HDF5 hit database that can hold several observations.
+  is a hit database that can hold several observations. It is a **directory** of Parquet
+  files, one per observation, which pandas, DuckDB or Polars can also read directly. A name
+  ending in `.h5`, or an existing HDF5 database from hyperseti 1.x, uses the one-file HDF5
+  layout; `hyperseti_convert_hitdb old.hitdb new.hitdb` converts one to Parquet.
 - For several files use `hyperseti.find_et_batch(files, preset, filename_out='survey.hitdb')`.
   It returns one summary row per file.
 
@@ -53,6 +57,8 @@ Command line equivalent:
 findET obs.h5 --preset standard --max-dd 4 --threshold 20 -o obs.hitdb
 findET scan_*.h5 --preset gbt --cadence ABACAD -o cadence.hitdb --events-out events.csv
 hyperseti_check_config --preset gbt --max-dd 4 --changed-only   # show and validate a config
+hyperseti_check_config --explain dedoppler.plan                  # what an option means
+hyperseti_check_config --preset cadence --template > my.yaml     # commented starter config
 ```
 
 ## Presets

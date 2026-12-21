@@ -64,6 +64,9 @@ ON/OFF cadence search over several files. Only run_search and search_cadence nee
 
 hit_index is a hit's row in the stored table (sorted by descending snr); pass it to
 plot_hit. S/N values are hyperseti's own and are not comparable with turboSETI or seticore.
+Common options have flat overrides (max_dd, threshold, ...); set_values reaches any option
+by dotted key, e.g. {"preprocess.sk_flag.n_sigma_upper": 8}. Values derived from the data
+are 'auto'. A hit database (.hitdb) is a directory of Parquet files, one per observation.
 The resource hyperseti://config/schema documents every config option, and
 hyperseti://hit-table/columns every hit-table column.
 """
@@ -160,14 +163,27 @@ def _is_hit_database(path: Path) -> bool:
     return not name.endswith(('.csv', '.dat', '.hits', '.stamps', '.stamps.h5'))
 
 
+def _is_existing_hit_database(path: Path) -> bool:
+    """True if ``path`` already holds a hit database: a Parquet directory or an HDF5 file."""
+    from hyperseti.io.hit_db import is_parquet_hit_database
+    if path.is_dir():
+        return is_parquet_hit_database(path)
+    import h5py
+    return path.is_file() and h5py.is_hdf5(path)
+
+
 def _check_output(path: str, overwrite: bool) -> Path:
     """Resolve an output path; refuse to replace an existing flat file unless ``overwrite``.
 
     Hit databases are opened in append mode (one observation per obs_id), so an existing
-    database is allowed; replacing an observation in it is controlled separately.
+    hit database is allowed; replacing an observation in it is controlled separately. Any
+    other existing file or directory at a hit database path is refused.
     """
     p = _check_path(path, must_exist=False)
-    if p.exists() and not overwrite and not _is_hit_database(p):
+    if p.exists() and _is_hit_database(p):
+        if not _is_existing_hit_database(p):
+            raise FileExistsError(f"{p} exists and is not a hyperseti hit database; choose another output_path")
+    elif p.exists() and not overwrite:
         raise FileExistsError(f"{p} exists; pass overwrite=true to replace it")
     if not p.parent.is_dir():
         raise FileNotFoundError(f"Output directory {p.parent} does not exist")
@@ -296,7 +312,8 @@ def inspect_file(path: str) -> dict[str, Any]:
 
 @_tool(annotations=_READ_ONLY)
 def get_config(preset: str = 'standard', config_path: str | None = None,
-               overrides: dict[str, Any] | None = None, changed_only: bool = True) -> dict[str, Any]:
+               overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
+               changed_only: bool = True) -> dict[str, Any]:
     """Build and validate a search config from a preset or YAML file plus overrides.
 
     Use this before run_search to check settings. Presets: standard, cadence, gbt, wideband.
@@ -305,25 +322,30 @@ def get_config(preset: str = 'standard', config_path: str | None = None,
         preset: Preset name (ignored when config_path is given).
         config_path: Optional YAML config file.
         overrides: Flat overrides, e.g. {"max_dd": 4.0, "threshold": 15, "n_boxcar": 4}.
+        set_values: Any option by dotted key, applied after overrides, e.g.
+            {"dedoppler.plan": "optimal", "preprocess.sk_flag.n_sigma_upper": 8}.
         changed_only: Return only the settings that differ from the 'standard' defaults.
 
     Returns:
-        valid (bool), errors (str, when invalid) and config_yaml (the resolved config).
+        valid (bool), errors (str, when invalid), config_yaml (the resolved config) and
+        warnings (settings that would have no effect).
     """
-    from hyperseti.config import DEFAULT_CONFIG, resolve_config
+    from hyperseti.config import DEFAULT_CONFIG, config_warnings, resolve_config
     try:
-        cfg = resolve_config(_pipeline_config(preset, config_path), **(overrides or {}))
+        cfg = resolve_config(_pipeline_config(preset, config_path), set_values=set_values,
+                             **(overrides or {}))
     except ValueError as err:
         return {'valid': False, 'errors': str(err)}
     shown = _changed(cfg, DEFAULT_CONFIG) if changed_only else cfg
-    return {'valid': True, 'config_yaml': yaml.safe_dump(shown, sort_keys=False) if shown else '{}\n'}
+    return {'valid': True, 'config_yaml': yaml.safe_dump(shown, sort_keys=False) if shown else '{}\n',
+            'warnings': config_warnings(cfg)}
 
 
 @_tool(annotations=_WRITES)
 async def run_search(path: str, preset: str = 'standard', config_path: str | None = None,
-                     overrides: dict[str, Any] | None = None, output_path: str | None = None,
-                     obs_id: str | None = None, overwrite: bool = False, max_hits: int = 20,
-                     gpu_id: int = 0) -> dict[str, Any]:
+                     overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
+                     output_path: str | None = None, obs_id: str | None = None,
+                     overwrite: bool = False, max_hits: int = 20, gpu_id: int = 0) -> dict[str, Any]:
     """Search one data file for drifting narrowband signals (needs a GPU).
 
     Searches can take from seconds to many minutes, depending on file size and max_dd.
@@ -333,9 +355,12 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
         preset: Config preset: standard, cadence, gbt or wideband.
         config_path: Optional YAML config (replaces the preset).
         overrides: Flat config overrides, e.g. {"max_dd": 4.0, "threshold": 15}.
+        set_values: Any config option by dotted key, e.g. {"dedoppler.plan": "optimal"}.
         output_path: Where to save the hits. The extension picks the format: .csv, .dat,
             .hits, .stamps.h5, or anything else (e.g. .hitdb) for a hit database that can
-            hold several observations. None saves nothing.
+            hold several observations: a directory of Parquet files (an HDF5 file for
+            .h5 / .hdf5 names, or when appending to an existing HDF5 database). None
+            saves nothing.
         obs_id: Observation name inside a hit database (default: the data file name).
         overwrite: Replace an existing output file, or an existing obs_id in a hit database.
         max_hits: Number of top hits (by S/N) to return.
@@ -354,7 +379,7 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
         with _gpu_lock, hyperseti.find_et(str(data), pipeline_config,
                                           filename_out=str(out) if out else None,
                                           obs_id=obs_id, overwrite_obs=overwrite,
-                                          gpu_id=gpu_id, verbose=False,
+                                          gpu_id=gpu_id, verbose=False, set_values=set_values,
                                           **(overrides or {})) as hb:
             hits = _with_hit_index(hb.hit_table)
             return {
@@ -372,10 +397,10 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
 def read_hits(hits_path: str, obs_id: str | None = None, query: str | None = None,
               sort_by: str = 'snr', ascending: bool = False, limit: int = 20,
               columns: list[str] | None = None) -> dict[str, Any]:
-    """Read hits from a .csv hit table or a hit database (.hitdb / .h5).
+    """Read hits from a .csv hit table or a hit database (a .hitdb directory, or an HDF5 file).
 
     Args:
-        hits_path: Hit table file.
+        hits_path: Hit table: a .csv file or a hit database.
         obs_id: Observation in a hit database (needed when it holds more than one).
         query: Optional pandas query, e.g. "snr > 30 and abs(drift_rate) > 0.05".
         sort_by: Column to sort by.
@@ -398,11 +423,14 @@ def read_hits(hits_path: str, obs_id: str | None = None, query: str | None = Non
 
 @_tool(annotations=_READ_ONLY)
 def list_observations(db_path: str) -> dict[str, Any]:
-    """List the observations in a hit database, with hit counts, max S/N and frequency range."""
+    """List the observations in a hit database, with hit counts, max S/N and frequency range.
+
+    Also reports the storage format: 'parquet' (a directory) or 'hdf5' (one file)."""
     from hyperseti.io import HitDatabase
     with HitDatabase(str(_check_path(db_path)), mode='r') as db:
         summary = db.summary()
-    return {'observations': json.loads(summary.to_json(orient='records', double_precision=10))}
+        fmt = db.format
+    return {'format': fmt, 'observations': json.loads(summary.to_json(orient='records', double_precision=10))}
 
 
 @_tool(name='screen_hits', annotations=_READ_ONLY)
@@ -498,8 +526,8 @@ def convert_hits(hits_path: str, data_path: str, to: Literal['dat', 'hits', 'sta
 @_tool(annotations=_WRITES)
 async def search_cadence(paths: list[str], preset: str = 'cadence', pattern: str = 'ABACAD',
                          method: Literal['seticore', 'hdbscan'] = 'seticore',
-                         overrides: dict[str, Any] | None = None, db_out: str | None = None,
-                         max_events: int = 20, gpu_id: int = 0) -> dict[str, Any]:
+                         overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
+                         db_out: str | None = None, max_events: int = 20, gpu_id: int = 0) -> dict[str, Any]:
     """Search an ON/OFF cadence of files and find events seen in ON scans only (needs a GPU).
 
     Args:
@@ -508,7 +536,8 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', pattern: str
         pattern: Cadence pattern, one letter per file; 'A' marks ON scans.
         method: Event search: 'seticore' (per-hit ON/OFF windows) or 'hdbscan' (clustering).
         overrides: Flat config overrides, e.g. {"max_dd": 4.0}.
-        db_out: Optional hit database to save every scan's hits to.
+        set_values: Any config option by dotted key, e.g. {"hitsearch.threshold": 15}.
+        db_out: Optional hit database (e.g. cadence.hitdb) to save every scan's hits to.
         max_events: Number of event rows to return.
         gpu_id: GPU to use.
 
@@ -524,7 +553,7 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', pattern: str
         with _gpu_lock:
             res = hyperseti.find_et_cadence(files, preset, pattern=pattern, method=method,
                                             db_out=out, gpu_id=gpu_id, verbose=False,
-                                            **(overrides or {}))
+                                            set_values=set_values, **(overrides or {}))
         events, _ = res
         n_events = int(events['event_id'].nunique()) if len(events) else 0
         return {
