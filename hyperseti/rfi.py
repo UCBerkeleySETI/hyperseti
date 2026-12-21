@@ -6,10 +6,11 @@ path, raw power) follow seticore2 (StampAnalyzer::computeSk) and bliss
 (per-drift-path RFI flag counts).
 
 All functions work on normalized data, using the per-channel 'level' and 'scale'
-arrays that normalize() stores in data_array.attrs['preprocess'], so that
-    raw = normalized * scale + level
-Spectral kurtosis is scale invariant, so raw / scale = normalized + level / scale
-is used in place of the raw data.
+arrays and the per-integration 'time_offset' that normalize() stores in
+data_array.attrs['preprocess'], so that
+    raw = (normalized + time_offset[beam, t]) * scale + level
+Spectral kurtosis is scale invariant, so raw / scale = normalized + level / scale +
+time_offset is used in place of the raw data.
 """
 from __future__ import annotations
 
@@ -131,6 +132,8 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
     level = xp.asarray(pp['level'])
     scale = xp.asarray(pp['scale'])
     n_time, n_beam, n_chan = data_array.shape
+    # Mean over time of the per-integration offset (raw = (norm + time_offset) * scale + level)
+    t_off = np.asarray(pp.get('time_offset', np.zeros((n_beam, 1))), dtype='float64').mean(axis=1)
     nf = int(min(n_chan_subband, n_chan))
     if n_chan <= 0 or nf <= 0:
         raise RuntimeError("block_sk: no complete subbands")
@@ -149,7 +152,7 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
     blk_sk_nc = np.zeros((n_beam, n_sb), dtype='float32')
     bb_flag = np.zeros((n_beam, n_sb), dtype=bool)
     for b in range(n_beam):
-        spec = data_array.data[:, b].mean(axis=0)
+        spec = data_array.data[:, b].mean(axis=0) + float(t_off[b])
         pos = xp.isfinite(level[b]) & (level[b] > 0) & xp.isfinite(scale[b])
         safe_lvl = xp.where(pos, level[b], 1.0)
         raw_flat = xp.where(pos, 1.0 + spec * scale[b] / safe_lvl, 1.0)
@@ -228,6 +231,8 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
     scale_arr = xp.asarray(pp['scale'], dtype=xp.float64) if has_scale else None
     power_out = np.empty(n_hits, dtype='float32') if has_scale else None
     sk_off_arr = sk_offset(data_array, xp=xp)
+    t_off = pp.get('time_offset') if pp is not None else None
+    t_off_arr = xp.asarray(t_off, dtype=xp.float64) if t_off is not None else None
     mask_arr = xp.asarray(mask, dtype=bool) if mask is not None else None
     bm_arr = xp.asarray(blank_mask, dtype=bool) if blank_mask is not None else None
 
@@ -250,6 +255,8 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
         x = data_array.data[tt, bb, chan_c].astype(xp.float64)
         if sk_off_arr is not None:
             x = x + sk_off_arr[bb, chan_c]
+        if t_off_arr is not None:
+            x = x + t_off_arr[bb, tt]          # raw / scale = norm + level / scale + time_offset
         x = xp.where(on_band, x, 0.0)
 
         n = on_band.sum(axis=1)

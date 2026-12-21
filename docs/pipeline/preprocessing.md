@@ -153,8 +153,9 @@ The two noise estimators are:
 * `'std'`: the mean and standard deviation.
 
 Normalization stores the per-channel `level` and `scale` arrays in `data_array.attrs['preprocess']`,
-so that `raw = normalized × scale + level`. Later steps use them to recover raw power: `blk_sk`, and the
-per-hit `power` and `hit_sk` features. Each hit also records its gulp's mean, noise and flagged fraction
+together with `time_offset`, the per-integration baseline that the moving bandpasses remove (zero for the
+polynomial model), so that `raw = (normalized + time_offset[t]) × scale + level`. Later steps use them to
+recover raw power: `blk_sk`, and the per-hit `power` and `hit_sk` features. Each hit also records its gulp's mean, noise and flagged fraction
 (`b0_gulp_mean`, `b0_gulp_std` and `b0_gulp_flag_frac` for beam 0) and, for a polynomial fit, the
 coefficients (`b0_gulp_poly_c0`, ...).
 

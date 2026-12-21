@@ -80,6 +80,15 @@ def test_remove_dc_spike_unknown_nfpc_skips():
 
 
 # --- normalisation ---------------------------------------------------------------
+def _raw_from_normalized(d):
+    """Raw data recovered from normalize()'s stored statistics, (time, beam, chan)."""
+    pp = d.attrs['preprocess']
+    norm = cp.asnumpy(d.data).astype('float64')
+    t_off = np.asarray(pp['time_offset'], dtype='float64')          # (beam, time)
+    return ((norm + t_off.T[:, :, None]) * cp.asnumpy(cp.asarray(pp['scale']))[None]
+            + cp.asnumpy(cp.asarray(pp['level']))[None])
+
+
 def test_moving_average_normalisation_flat_noise():
     """ Strongly varying gain: moving-average bandpass gives unit noise across the band """
     F = 65536
@@ -94,8 +103,26 @@ def test_moving_average_normalisation_flat_noise():
     assert np.allclose(seg_std, 1.0, atol=0.05)
     assert out[:, 30000].mean() > 30       # signal preserved (4x level / 0.1 noise = 40 sigma)
     pp = d.attrs['preprocess']
-    # raw = normalized * scale + level
-    assert np.allclose(cp.asnumpy(d.data * pp['scale'][0] + pp['level'][0])[:, 0], x[:, 0], rtol=1e-4)
+    # raw = (normalized + time_offset[t]) * scale + level, exactly
+    assert np.allclose(_raw_from_normalized(d)[:, 0], x[:, 0], rtol=1e-5)
+    assert pp['time_offset'].shape == (1, 16) and np.any(pp['time_offset'] != 0)
+
+
+@pytest.mark.parametrize('bandpass', ['moving_median', 'moving_average', None])
+def test_hit_sk_uses_exact_raw_power(bandpass):
+    """ hit_sk of a zero-drift path equals the SK of the raw samples of that channel, even when the
+    gain changes between integrations (the per-integration offset the moving bandpasses remove) """
+    F = 8192
+    x = _noise(F=F)
+    x *= (1 + 0.02 * np.arange(16) / 16)[:, None, None].astype('float32')   # gain drift over time
+    x[:, 0, 4000] *= np.linspace(0.5, 1.5, 16).astype('float32')           # a variable channel
+    raw = x[:, 0, 4000].astype('float64')
+    d = normalize(_make_array(x.copy()), bandpass=bandpass)
+    hits = pd.DataFrame({'gulp_channel_idx': [4000], 'beam_idx': [0], 'drift_rate': [0.0], 'snr': [10.0]})
+    hit_features(hits, d)
+    n, n_acc = len(raw), n_accumulations(d)
+    sk_raw = (n * n_acc + 1.0) / (n - 1.0) * (n * (raw ** 2).sum() / raw.sum() ** 2 - 1.0)
+    assert hits['hit_sk'].iloc[0] == pytest.approx(sk_raw, rel=1e-4)
 
 
 def test_moving_average_window_from_n_points():
@@ -123,7 +150,7 @@ def test_moving_median_normalisation_and_edge_behavior():
     seg_std = noise_only.reshape(16, -1, 4096).std(axis=(0, 2))
     assert np.allclose(seg_std, 1.0, atol=0.05)
     assert out[:, 30000].mean() > 30
-    assert np.allclose(cp.asnumpy(d.data * pp['scale'][0] + pp['level'][0])[:, 0], x[:, 0], rtol=1e-4)
+    assert np.allclose(_raw_from_normalized(d)[:, 0], x[:, 0], rtol=1e-5)
 
     # Sloped ramp with unmasked edge outlier (CPU and GPU backends match)
     n = 4096

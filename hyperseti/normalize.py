@@ -251,14 +251,17 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
               bandpass_n_iter: int = 3, bandpass_clip_sigma: float = 5.0) -> DataArray:
     """Apply normalization (on GPU for CuPy arrays, or CPU for NumPy arrays).
 
-    Converts data into units of S/N: normalized = (data - level(f)) / scale(f).
+    Converts data into units of S/N: normalized = (data - level(f)) / scale(f) - time_offset(t).
+    ``time_offset`` is the per-integration baseline that the moving bandpasses remove
+    (zero for the polynomial / constant models), so the raw data are recovered exactly by
+    ``(normalized + time_offset[:, t]) * scale + level``.
     Supports 1D (n_chan,) or 2D (n_ifs, n_chan) boolean RFI channel masks.
 
     The data are modified in place. Non-finite samples are set to 0 and their channels
     are masked. If more than 98% of a beam's channels are masked, its mask is ignored.
-    The per-beam level, scale and fit parameters are stored in
-    ``data_array.attrs['preprocess']``, so that cutouts can be normalized the same way
-    later.
+    The per-beam level and scale (n_ifs, n_chan), time_offset (n_ifs, n_time) and fit
+    parameters are stored in ``data_array.attrs['preprocess']``, so that later steps can
+    recover raw power and cutouts can be normalized the same way.
 
     Args:
         data_array (DataArray): data with shape (time, beam_id, frequency).
@@ -337,6 +340,9 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
     bp_window = None
     bp_centre = np.zeros(n_ifs)
     bp_spread = np.ones(n_ifs)
+    # Per-integration baseline removed by the moving bandpasses, in units of scale:
+    # raw = (normalized + time_offset[beam, t]) * scale + level
+    time_offset = np.zeros((n_ifs, n_int), dtype='float32')
 
     use_poly = (poly_fit > 0 and bandpass not in _LOCAL_BANDPASS_METHODS)
     if use_poly:
@@ -392,6 +398,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             bp_window = window
             bp_centre[ii] = float(centre)
             bp_spread[ii] = float(spread)
+            time_offset[ii] = to_numpy(t_mean[:, 0] / spread).astype('float32')
             d_mean_ifs[ii] = xp.mean(bp_out)
             d_std_ifs[ii] = xp.mean(bp_out) * spread
             norm_b = (rel - centre) / spread
@@ -447,6 +454,7 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         'std': d_std_ifs,
         'level': level,
         'scale': scale,
+        'time_offset': time_offset,
         'flagged_fraction': flag_fraction,
         'flagged_fraction_per_beam': flag_fraction_ifs,
         'bandpass': bandpass or 'poly',

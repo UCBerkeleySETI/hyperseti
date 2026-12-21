@@ -326,8 +326,9 @@ def test_find_et_cadence_closes_browsers_and_guards_filename_out(monkeypatch):
     closed = []
 
     class _FakeBrowser:
-        def __init__(self, idx: int, raise_on_close_check: bool = False):
+        def __init__(self, idx: int, config: dict, raise_on_close_check: bool = False):
             self.idx = idx
+            self.config = config            # find_et's HitBrowser carries the runtime config
             md = {
                 'frequency_start': 1000.0 * u.MHz,
                 'time_start': Time(60000.0 + idx * 300.0 / 86400.0, format='mjd'),
@@ -356,7 +357,7 @@ def test_find_et_cadence_closes_browsers_and_guards_filename_out(monkeypatch):
     def _fake_find_et(fn, cfg, **kwargs):
         idx = len(calls)
         calls.append((fn, cfg['hitsearch']['threshold']))
-        return _FakeBrowser(idx)
+        return _FakeBrowser(idx, {**cfg, 'scan': idx})
 
     fake_pipeline = types.SimpleNamespace(find_et=_fake_find_et)
     monkeypatch.setitem(sys.modules, 'hyperseti.pipeline', fake_pipeline)
@@ -371,12 +372,15 @@ def test_find_et_cadence_closes_browsers_and_guards_filename_out(monkeypatch):
         )
 
     cfg = {'dedoppler': {'max_dd': 1.0}, 'hitsearch': {'threshold': 15.0}}
-    events, scans = find_et_cadence(
+    result = find_et_cadence(
         ['a0.h5', 'b0.h5', 'a1.h5', 'c0.h5'],
         cfg,
         pattern='ABAC',
         off_threshold=5.0,
     )
+    events, scans = result
+    # The result records the config the first ON scan ran with
+    assert result.config['scan'] == 0 and result.config['hitsearch']['threshold'] == 15.0
     assert closed == [0, 1, 2, 3]
     assert [t for _, t in calls] == [15.0, 5.0, 15.0, 5.0]
     assert len(scans) == 4
@@ -387,6 +391,7 @@ def test_find_et_cadence_closes_browsers_and_guards_filename_out(monkeypatch):
 
     class _BrokenBrowser:
         hit_table = pd.DataFrame(columns=['f_start', 'drift_rate', 'snr'])
+        config = {}
         data_array = None  # causes Scan.from_data_array to raise AttributeError
 
         def close(self):
