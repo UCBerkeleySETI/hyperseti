@@ -40,12 +40,14 @@ cuda11 = ["cupy-cuda11x>=10.0"]
 cuda12 = ["cupy-cuda12x>=12.0"]
 cuda13 = ["cupy-cuda13x>=13.0"]
 capnp = ["pycapnp>=2.0"]              # seticore .hits (Cap'n Proto) output
+mcp = ["mcp>=2.4"]                    # hyperseti-mcp server for AI agents (see AGENTS.md)
 
 [project.scripts]
 findET = "hyperseti.findET:cmd_tool"
 tsdat = "hyperseti.tsdat:cmd_tool"
 hsconvert = "hyperseti.convert:cmd_tool"
 hyperseti_check_config = "hyperseti.check_config:cmd_tool"
+hyperseti-mcp = "hyperseti.mcp_server:main"
 
 [project.urls]
 Homepage = "https://hyperseti.readthedocs.io"
@@ -81,7 +83,7 @@ build-backend = "hatchling.build"
 packages = ["hyperseti"]   # includes the package data: rules/*.yaml, io/hit.capnp, io/hit_db_schema.yml
 
 [tool.hatch.build.targets.sdist]
-include = ["hyperseti", "test", "docs", "examples", "README.md", "CHANGELOG.md"]
+include = ["hyperseti", "test", "docs", "examples", "skills", "README.md", "CHANGELOG.md", "AGENTS.md"]
 exclude = ["docs/_build", "test/test_data"]
 
 [tool.uv]
@@ -126,9 +128,13 @@ cuda-version = "12.*"
 cupy = ">=13"
 pycapnp = ">=2.0"
 
+[tool.pixi.feature.mcp.dependencies]
+mcp = ">=2.4"
+
 [tool.pixi.environments]
 default = { features = ["test"], solve-group = "default" }
 gpu = { features = ["gpu", "test"], solve-group = "gpu" }
+mcp = { features = ["gpu", "test", "mcp"], solve-group = "gpu" }
 docs = { features = ["docs"], solve-group = "default" }
 
 [tool.pixi.tasks]
