@@ -112,6 +112,17 @@ with hyperseti.HitDatabase('survey.hitdb') as db:
         top_hits.view_hit(0, padding=128, plot='dual', overlay_hit=True)
 ```
 
+### Using hyperseti with AI agents
+
+* [`skills/hyperseti/SKILL.md`](skills/hyperseti/SKILL.md) is an [Agent Skill](https://agentskills.io) that tells agents how to run searches and read hits. For Claude Code, copy or link the folder to `~/.claude/skills/hyperseti`.
+* `hyperseti-mcp` is an MCP server (install the `mcp` extra) that offers searches, hit tables, screening and plots as tools. For example, in Claude Code:
+
+  ```bash
+  claude mcp add hyperseti --env HYPERSETI_MCP_ROOTS=/path/to/data -- hyperseti-mcp
+  ```
+
+* [`AGENTS.md`](AGENTS.md) is for agents working on the hyperseti code itself.
+
 ### Documentation & Tutorials
 
 * See [CHANGELOG.md](CHANGELOG.md) for recent changes and bug fixes.

@@ -18,7 +18,7 @@ hit_browser = find_et(voyager_h5, config, gulp_size=2**18, filename_out='voyager
 To override the extension, pass `filetype_out` as `'csv'`, `'hitdb'`, `'dat'`, `'hits'`, or `'stamps'`. Two further options
 write files next to the output: `log_output=True` writes the log to `<output>.log`, and `log_config=True`
 writes the pipeline config to `<output>.yaml`, which you can load again with
-[`load_config`](config.md#yaml-config).
+[`load_config`](config.md#yaml-config-example).
 
 To convert a CSV file or hit database that you have already written, use
 [`hsconvert`](cli.md#hsconvert) from the command line, or call `write_dat` and `write_hits_capnp` from
