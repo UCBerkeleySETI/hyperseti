@@ -4,6 +4,8 @@ Public names are imported on first use (PEP 562), so `import hyperseti` stays fa
 search path does not load plotting or clustering libraries it doesn't need.
 """
 import importlib
+import sys
+import types
 
 from .log import update_levels, get_logger, set_log_level
 from .gpu import HAS_CUPY
@@ -71,6 +73,26 @@ def __getattr__(name: str):
     value = module if target[1] is None else getattr(module, target[1])
     globals()[name] = value
     return value
+
+
+class _Package(types.ModuleType):
+    """Package module type that keeps public functions bound over same-named submodules.
+
+    The import system binds each loaded submodule as an attribute of its parent package, so
+    once ``hyperseti.normalize`` (the module) is imported, e.g. by ``find_et``, the attribute
+    ``hyperseti.normalize`` would become the module and shadow the ``normalize`` function.
+    """
+
+    def __setattr__(self, name: str, value) -> None:
+        target = _LAZY.get(name) or _GPU_ONLY.get(name)
+        if (isinstance(value, types.ModuleType) and target is not None and target[1] is not None
+                and value.__name__ == __name__ + target[0]):
+            # Bind the function the lazy table names, not the module carrying it
+            value = getattr(value, target[1])
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _Package
 
 
 def __dir__():

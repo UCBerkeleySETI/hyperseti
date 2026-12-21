@@ -906,6 +906,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             gulp_size = n_chan
 
         whole_coarse = nfpc is not None and 0 < nfpc <= n_chan and gulp_size >= nfpc
+        overlap_is_auto = n_overlap is None or n_overlap == 'auto'
         if gulp_size >= n_chan or whole_coarse:
             n_overlap = 0
         elif n_overlap is None or n_overlap == 'auto':
@@ -917,7 +918,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             logger.warning(f"find_et: {msg}")
 
         # plan_gulps aligns gulps to coarse channels; this warns if stride doesn't divide nfpc
-        check_gulp_size(nfpc, gulp_size, n_chan, n_overlap)
+        check_gulp_size(nfpc, gulp_size, n_chan, n_overlap, overlap_is_auto=overlap_is_auto)
         if gulp_size < n_chan and not whole_coarse and n_overlap >= gulp_size // 2:
             raise ValueError(
                 f"find_et: gulp overlap ({n_overlap} channels) is too large for gulp_size {gulp_size}; "
