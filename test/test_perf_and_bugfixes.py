@@ -197,3 +197,28 @@ def test_adjust_auto_gulp_size_across_channelizations():
     assert _adjust_auto_gulp_size(256, 1024, 4096, 64) == 256
     # Unknown nfpc stays untouched
     assert _adjust_auto_gulp_size(2**18, None, 2**20, 1152) == 2**18
+
+
+def test_format_hit_summary():
+    from hyperseti.findET import format_hit_summary
+
+    empty = pd.DataFrame(columns=['f_start', 'drift_rate', 'snr'])
+    assert format_hit_summary(empty, out='hits.csv') == 'No hits found -> hits.csv'
+
+    df = pd.DataFrame({
+        'f_start': [1500.123456 + i * 0.1 for i in range(15)],
+        'drift_rate': [-0.3674 + i * 0.01 for i in range(15)],
+        'snr': [1000.0 - i * 10.0 for i in range(15)],
+        'signal_extent': [27.9] * 15,
+        'hit_sk': [2.29] * 14 + [float('nan')],
+        'coarse_channel': [0] * 15,
+        'beam_idx': [0] * 15,
+        'boxcar_size': [1] * 15,
+    })
+    txt = format_hit_summary(df, max_rows=10, out='out.csv')
+    lines = txt.splitlines()
+    assert lines[0] == 'Hits summary -> out.csv'
+    assert any('Total hits : 15' in line for line in lines)
+    assert any('S/N        : max 1000.0' in line for line in lines)
+    assert 'Top 10 hits by S/N:' in lines
+    assert max(len(line) for line in lines) < 90
