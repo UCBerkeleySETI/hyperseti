@@ -153,5 +153,7 @@ download, make synthetic data with `hyperseti.injection.make_background()` and
 ## Doing this through MCP
 
 If the `hyperseti` MCP server is connected, prefer its tools (`hyperseti_status`,
-`inspect_file`, `get_config`, `run_search`, `read_hits`, `list_observations`,
-`screen_hits`, `plot_hit`, `convert_hits`, `search_cadence`) over writing Python.
+`list_files`, `inspect_file`, `get_config`, `explain_config`, `run_search`,
+`run_batch_search`, `read_hits`, `query_database`, `list_observations`,
+`inspect_observation`, `manage_database`, `screen_hits`, `plot_hit`, `plot_event`,
+`plot_summary`, `convert_hits`, `search_cadence`, `find_cadence_events`) over writing Python.
