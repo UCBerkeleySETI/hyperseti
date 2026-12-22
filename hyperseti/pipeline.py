@@ -69,7 +69,8 @@ class GulpPipeline(object):
     """
 
     def __init__(self, data_array: DataArray, config: dict, gpu_id: int | None = None,
-                 kernel_managers: dict[str, KernelManager] | None = None):
+                 kernel_managers: dict[str, KernelManager] | None = None,
+                 _config_resolved: bool = False):
         """Initialize GulpPipeline for a DataArray gulp.
 
         Data not already on the GPU are copied there and converted to float32. If
@@ -93,7 +94,7 @@ class GulpPipeline(object):
         self.gpu_id = gpu_id
 
         self.data_array = data_array
-        self.config = merge_config(config)
+        self.config = config if _config_resolved else merge_config(config)
 
         if not is_cupy_array(self.data_array.data):
             log_pipeline.warning("Data not in cupy.ndarray, attempting to copy data to GPU")
@@ -391,6 +392,7 @@ class GulpPipeline(object):
         comb_padding = int(cb_conf.get('padding', 3))
         comb_drift_history: dict[int, dict[int, int]] = {}
         if comb_enabled:
+            # Cheap on the empty table; fixes comb_* column order. New rows are filled lazily.
             init_comb_columns(self.peaks)
 
         self._skipped_beams: set[int] = set()
@@ -415,6 +417,8 @@ class GulpPipeline(object):
                     f"({float(max_flag_frac) * 100:.1f}%); skipping dedoppler and hitsearch"
                 )
                 self.peaks['n_blank'] = n_blank
+                if comb_enabled:
+                    init_comb_columns(self.peaks)
                 return self.peaks
 
         boxcar_trials = boxcar_widths(self.config)
@@ -470,9 +474,6 @@ class GulpPipeline(object):
                     f_step_hz=f_step_hz,
                 )
 
-            if comb_enabled:
-                init_comb_columns(self.peaks)
-
             iter_hits = (
                 self.peaks[self.peaks['blank_count'] == self._blank_count]
                 if len(self.peaks) > 0
@@ -499,6 +500,8 @@ class GulpPipeline(object):
                     sk_gate=float(cb_conf.get('sk_gate', 4.0)),
                     z_mod_gate=float(cb_conf.get('z_mod_gate', 3.0)),
                 )
+                if comb_res.rep_updates or comb_res.existing_updates:
+                    init_comb_columns(self.peaks)
                 for lbl, vals in comb_res.rep_updates.items():
                     for col, val in vals.items():
                         self.peaks.at[lbl, col] = val
@@ -553,6 +556,8 @@ class GulpPipeline(object):
         log_hitsearch.info(f"{len(self.peaks)} hits in gulp ({(t1 - t0):.2f}s)")
 
         self.peaks['n_blank'] = n_blank
+        if comb_enabled:
+            init_comb_columns(self.peaks)
         return self.peaks
 
 
@@ -745,6 +750,10 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     tsamp = float(ds.time.step.to('s').value)
     foff_hz = float(ds.frequency.step.to('Hz').value)
     n_gulps_total = n_gulps_total or len(gulps)
+    resolved_cfg = merge_config(config)
+    # If min_fdistance is still 'auto', GulpPipeline.__init__ mutates hitsearch['min_fdistance'],
+    # so only pass _config_resolved=True when min_fdistance is already concrete.
+    cfg_resolved = not is_auto(resolved_cfg.get('hitsearch', {}).get('min_fdistance', 'auto'))
 
     on_gpu = is_cupy_array(ds.data)
     pool = ThreadPoolExecutor(max_workers=1) if (prefetch and not on_gpu and len(gulps) > 1) else None
@@ -766,7 +775,8 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
                 pending = pool.submit(_load, gulps[ii + 1])
             d_arr.data = cp.asarray(d_arr.data)
 
-            pipeline = GulpPipeline(d_arr, config, gpu_id=gpu_id, kernel_managers=kernel_managers)
+            pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
+                                    _config_resolved=cfg_resolved)
             hits = pipeline.run()
             if len(hits) == 0:
                 continue

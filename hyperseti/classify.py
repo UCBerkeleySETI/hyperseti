@@ -244,42 +244,53 @@ def group_components(
     uf = _UnionFind(n)
     sparse_gap_mhz = float(sparse_gap_khz) / 1e3
     comb_gap = float(comb_gap_mhz)
-    max_gap = max(comb_gap, sparse_gap_mhz)
+    dtol_f = float(drift_tol)
 
     for b_val in np.unique(beam):
         idx_b = np.flatnonzero(beam == b_val)
         if len(idx_b) <= 1:
             continue
-        order = idx_b[np.argsort(span_lo[idx_b], kind='stable')]
-        m = len(order)
-        # Sweep line in sorted span_lo order; track active indices whose span_hi + max_gap >= cur span_lo
-        for p in range(m):
-            i = int(order[p])
-            is_comb_i = n_teeth[i] > 1
-            di = drift[i]
-            hi_i = span_hi[i]
-            sp_i = spacing[i]
-            # Look forward while span_lo[j] <= hi_i + max_gap
-            for q in range(p + 1, m):
-                j = int(order[q])
-                gap = span_lo[j] - hi_i
-                if gap > max_gap:
-                    break
-                is_comb_j = n_teeth[j] > 1
-                # Never absorb a surviving single hit (e.g. an off-lattice / steady ETI
-                # exempted by Stage 1) into a collapsed comb component.
-                if is_comb_i != is_comb_j:
-                    continue
-                dj = drift[j]
-                eff_dtol = max(float(drift_tol), 0.08 * max(abs(di), abs(dj))) if is_comb_i else float(drift_tol)
-                if abs(di - dj) > eff_dtol:
-                    continue
-                if is_comb_i:
-                    if gap <= comb_gap and _spacings_compatible(sp_i, spacing[j], tol_hz=spacing_tol_hz):
+
+        # Never absorb a surviving single hit (e.g. an off-lattice / steady ETI
+        # exempted by Stage 1) into a collapsed comb component, so comb hits and
+        # single hits can be swept independently with their own frequency gaps.
+        is_comb_b = n_teeth[idx_b] > 1
+        comb_idx = idx_b[is_comb_b]
+        single_idx = idx_b[~is_comb_b]
+
+        if len(comb_idx) > 1:
+            order_c = comb_idx[np.argsort(span_lo[comb_idx], kind='stable')]
+            m_c = len(order_c)
+            for p in range(m_c):
+                i = int(order_c[p])
+                di = drift[i]
+                hi_i = span_hi[i]
+                sp_i = spacing[i]
+                for q in range(p + 1, m_c):
+                    j = int(order_c[q])
+                    gap = span_lo[j] - hi_i
+                    if gap > comb_gap:
+                        break
+                    dj = drift[j]
+                    eff_dtol = max(dtol_f, 0.08 * max(abs(di), abs(dj)))
+                    if abs(di - dj) <= eff_dtol and _spacings_compatible(sp_i, spacing[j], tol_hz=spacing_tol_hz):
                         uf.union(i, j)
-                else:
-                    if gap <= sparse_gap_mhz:
-                        uf.union(i, j)
+
+        if len(single_idx) > 1:
+            order_s = single_idx[np.argsort(span_lo[single_idx], kind='stable')]
+            m_s = len(order_s)
+            lo_s = span_lo[order_s]
+            hi_s = span_hi[order_s]
+            dr_s = drift[order_s]
+            for p in range(m_s):
+                i = int(order_s[p])
+                di = dr_s[p]
+                hi_i = hi_s[p]
+                for q in range(p + 1, m_s):
+                    if lo_s[q] - hi_i > sparse_gap_mhz:
+                        break
+                    if abs(di - dr_s[q]) <= dtol_f:
+                        uf.union(i, int(order_s[q]))
 
     # Relabel component IDs deterministically (0..K-1 ordered by descending max S/N, then lowest f_min)
     roots = np.array([uf.find(i) for i in range(n)], dtype='int64')
