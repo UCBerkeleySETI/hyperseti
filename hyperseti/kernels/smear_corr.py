@@ -79,12 +79,18 @@ extern "C" __global__
 void smearMaxKernel(const float* __restrict__ idata,
                     float* __restrict__ maxval,
                     int* __restrict__ maxidx,
+                    float* __restrict__ rankval,
                     const int* __restrict__ N_chan_smear,
                     const int boxcar,
+                    const float threshold,
+                    const int use_mean_rank,
                     const int F, const int D, const int B)
 {
     /* Fused matched-filter + per-channel maximum over drift trials (replaces
      smearCorrKernel + maxKernel without materializing the (D, B, F) filtered plane).
+     When use_mean_rank != 0, trials above threshold are ranked by val / sqrt(S)
+     (per-smearing-channel mean) so wide stationary signals do not bias to +-max_dd,
+     while maxval still stores the calibrated matched-filter S/N.
      Grid: x -> frequency tile of 256, y -> 1, z -> beam.
     */
     const int f = blockIdx.x * blockDim.x + threadIdx.x;
@@ -94,7 +100,10 @@ void smearMaxKernel(const float* __restrict__ idata,
     __shared__ float smem[256 + 1023];
 
     float best = nanf("");
+    float best_score = -1e30f;
     int best_d = 0;
+    int best_S = 1;
+    bool any_above = false;
 
     for (int d = 0; d < D; d++) {
         const int S = max(N_chan_smear[d], 1);
@@ -135,9 +144,30 @@ void smearMaxKernel(const float* __restrict__ idata,
         }
 
         if (f < F) {
-            if (d == 0 || (isnan(best) && !isnan(val)) || val > best) {
-                best = val;
-                best_d = d;
+            if (!use_mean_rank) {
+                if (d == 0 || (isnan(best) && !isnan(val)) || val > best) {
+                    best = val;
+                    best_d = d;
+                }
+            } else if (!isnan(val)) {
+                const bool above = (val > threshold);
+                const float score = (S > 1) ? (val * rsqrtf((float)S)) : val;
+                if (above) {
+                    if (!any_above || score > best_score ||
+                        (score == best_score && (S < best_S || (S == best_S && val > best)))) {
+                        any_above = true;
+                        best = val;
+                        best_score = score;
+                        best_d = d;
+                        best_S = S;
+                    }
+                } else if (!any_above) {
+                    if (isnan(best) || val > best) {
+                        best = val;
+                        best_d = d;
+                        best_S = S;
+                    }
+                }
             }
         }
     }
@@ -146,6 +176,9 @@ void smearMaxKernel(const float* __restrict__ idata,
         const long long out_off = (long long)b * F + f;
         maxval[out_off] = best;
         maxidx[out_off] = best_d;
+        if (use_mean_rank) {
+            rankval[out_off] = any_above ? best_score : -1e30f;
+        }
     }
 }
 ''', 'smearMaxKernel')
@@ -265,17 +298,22 @@ class SmearCorrMan(KernelManager):
         return dedopp_array
 
     def reduce_max(self, dedopp_array: DataArray, boxcar_size: int = 1,
-                   smear: bool = True) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
+                   smear: bool = True,
+                   threshold: float | None = None) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
         """Fused matched-filter + per-channel maximum over drift trials without allocating odata.
 
-        Computes the exact same per-channel maxima and argmax drift indices as
-        ``execute()`` followed by ``PeakFinderMan.find_max_1D()``, while avoiding the
-        ``(N_dedopp, N_beam, N_chan)`` output buffer allocation and global-memory pass.
+        Computes per-channel maxima and argmax drift indices without materializing the
+        ``(N_dedopp, N_beam, N_chan)`` output buffer. When ``threshold`` is given and
+        ``smear=True``, above-threshold drift trials are ranked by ``val / sqrt(S)``
+        (per-smearing-channel mean) in ``workspace['rankval']`` so wide stationary
+        signals do not bias toward ``+-max_dd``, while ``maxval`` keeps calibrated S/N.
 
         Args:
             dedopp_array (DataArray): Unfiltered dedoppler plane, shape ``(D, B, F)``.
             boxcar_size (int): Signal-width boxcar in channels (>= 1).
             smear (bool): Apply the per-drift smearing boxcar.
+            threshold (float | None): Optional detection threshold enabling mean-per-smear
+                ranking (stored in ``self.workspace['rankval']``).
 
         Returns:
             tuple[cp.ndarray, cp.ndarray, cp.ndarray]: ``(maxval, maxidx, n_smear_gpu)``
@@ -290,14 +328,17 @@ class SmearCorrMan(KernelManager):
         n_smear = smearing_nchan(dedopp_array) if smear else np.ones(D, dtype='int32')
         smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
 
+        use_mean_rank = int(threshold is not None and smear)
         key = (B, F)
         if self.workspace.get('_max_shape') != key:
             self.workspace['maxval'] = cp.empty((B, F), dtype=cp.float32)
             self.workspace['maxidx'] = cp.empty((B, F), dtype=cp.int32)
+            self.workspace['rankval'] = cp.empty((B, F), dtype=cp.float32)
             self.workspace['_max_shape'] = key
 
         maxval = self.workspace['maxval']
         maxidx = self.workspace['maxidx']
+        rankval = self.workspace['rankval']
         if F > 0 and B > 0 and D > 0:
             grid = (int(ceil_div(F, SMEAR_BLOCK)), 1, int(B))
             smear_max_kernel(
@@ -307,8 +348,11 @@ class SmearCorrMan(KernelManager):
                     idata,
                     maxval,
                     maxidx,
+                    rankval,
                     smearing_nchan_gpu,
                     np.int32(max(int(boxcar_size), 1)),
+                    np.float32(threshold if threshold is not None else 0.0),
+                    np.int32(use_mean_rank),
                     np.int32(F),
                     np.int32(D),
                     np.int32(B),

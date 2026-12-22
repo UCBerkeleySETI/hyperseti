@@ -71,6 +71,7 @@ DEFAULT_CONFIG: dict = {
             'method': 'sk',              # A method name, or a list of them
             'padding': 1,                # Channels added each side of a flag
             'action': 'mask',
+            'max_flag_frac': 0.6,        # Skip gulp / drop hits with flag_frac > this (None: disable)
             'sk': {
                 'n_sigma_upper': 10.0,
                 'n_sigma_lower': 10.0,

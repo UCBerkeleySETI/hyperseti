@@ -123,6 +123,7 @@ class GulpPipeline(object):
         self._blank_mask = None
         self._blank_count = 1
         self._peaks_last_iter = None
+        self._skipped_beams: set[int] = set()
 
     @property
     def data(self) -> cp.ndarray:
@@ -338,6 +339,14 @@ class GulpPipeline(object):
                 _peaks, self.data_array, mask=self.mask, blk=self.blk,
                 blank_mask=self._blank_mask,
             )
+            if self._skipped_beams:
+                keep = ~_peaks['beam_idx'].isin(self._skipped_beams)
+                if not bool(keep.all()):
+                    _peaks = _peaks[keep].reset_index(drop=True)
+            if len(_peaks) == 0:
+                self._peaks_last_iter = None
+                return
+            self._peaks_last_iter = _peaks
             log_hitsearch.debug(f"Hits in pass: {len(_peaks)}")
 
             if len(self.peaks) == 0:
@@ -374,9 +383,34 @@ class GulpPipeline(object):
             n_blank = 1
             n_padding = 0
 
+        self._skipped_beams: set[int] = set()
+        max_flag_frac = self.config.get('preprocess', {}).get('flagging', {}).get('max_flag_frac', 0.6)
+        if max_flag_frac is not None and self.mask is not None:
+            pp_dict = self.data_array.attrs.get('preprocess', {})
+            ff_beams = pp_dict.get('flagged_fraction_per_beam')
+            if ff_beams is not None and len(ff_beams) > 0:
+                self._skipped_beams = {
+                    b for b, ff in enumerate(ff_beams) if float(ff) > float(max_flag_frac)
+                }
+                all_skipped = len(self._skipped_beams) == len(ff_beams)
+                min_ff = float(min(ff_beams))
+            else:
+                min_ff = float(pp_dict.get('flagged_fraction', 0.0))
+                all_skipped = min_ff > float(max_flag_frac)
+                if all_skipped:
+                    self._skipped_beams = set(range(self.data_array.shape[1]))
+            if all_skipped:
+                log_flagging.info(
+                    f"Gulp flagged fraction {min_ff * 100:.1f}% > max_flag_frac "
+                    f"({float(max_flag_frac) * 100:.1f}%); skipping dedoppler and hitsearch"
+                )
+                self.peaks['n_blank'] = n_blank
+                return self.peaks
+
         boxcar_trials = boxcar_widths(self.config)
 
         smear = bool(self.config.get('dedoppler', {}).get('apply_smearing_corr', False))
+        threshold = float(hs_conf.get('threshold', 10))
         for blank_count in range(n_blank):
             self._blank_count = blank_count + 1
             new_peaks_this_blanking_iter = []
@@ -388,11 +422,14 @@ class GulpPipeline(object):
                 if boxcar_idx == 0:
                     self.dedoppler()
                 if boxcar_size > 1 or smear:
-                    maxval, maxidx, n_smear_gpu = self.kernel_managers['smear_corr'].reduce_max(
+                    sc = self.kernel_managers['smear_corr']
+                    maxval, maxidx, n_smear_gpu = sc.reduce_max(
                         self.dedopp_raw, boxcar_size=boxcar_size, smear=smear,
+                        threshold=threshold if smear else None,
                     )
+                    precomp = (maxval, maxidx, sc.workspace['rankval']) if smear else (maxval, maxidx)
                     self.hitsearch(
-                        precomputed_max=(maxval, maxidx),
+                        precomputed_max=precomp,
                         filter_spec=(n_smear_gpu, int(boxcar_size)),
                     )
                 else:

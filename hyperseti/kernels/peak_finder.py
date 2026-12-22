@@ -366,17 +366,49 @@ class PeakFinderMan(KernelManager):
         )
 
     def hitsearch_from_max(self, maxval_gpu: cp.ndarray, maxidx_gpu: cp.ndarray,
-                           threshold: float, min_spacing: float, return_space: str = 'cpu'
+                           threshold: float, min_spacing: float, return_space: str = 'cpu',
+                           rankval_gpu: cp.ndarray | None = None
                            ) -> tuple[np.ndarray | cp.ndarray, np.ndarray | cp.ndarray, np.ndarray | cp.ndarray]:
-        """Run Stage 2 block reduction, thresholding, and NMS on precomputed per-channel maxima."""
+        """Run Stage 2 block reduction, thresholding, and NMS on precomputed per-channel maxima.
+
+        When ``rankval_gpu`` is given (e.g. mean-per-smear scores, with ``-1e30`` for
+        below-threshold channels), block reduction and 1D NMS rank peaks by
+        ``rankval_gpu`` while the returned peak values are gathered from ``maxval_gpu``.
+        """
         if return_space not in ('cpu', 'gpu'):
             raise ValueError(f"return_space must be 'cpu' or 'gpu', got {return_space!r}")
         if not self.workspace or self.N_chan is None:
             raise RuntimeError("PeakFinderMan.init() must be called before hitsearch_from_max()")
         ws = self.workspace
-        find_max_reduce(maxval_gpu, maxidx_gpu, ws['maxval_k_gpu'],
+        if rankval_gpu is None:
+            find_max_reduce(maxval_gpu, maxidx_gpu, ws['maxval_k_gpu'],
+                            ws['maxidx_f_gpu'], ws['maxidx_t_gpu'], self.K)
+            return self._threshold_and_nms(threshold, min_spacing, return_space)
+
+        find_max_reduce(rankval_gpu, maxidx_gpu, ws['maxval_k_gpu'],
                         ws['maxidx_f_gpu'], ws['maxidx_t_gpu'], self.K)
-        return self._threshold_and_nms(threshold, min_spacing, return_space)
+        idx = cp.flatnonzero(ws['maxval_k_gpu'] > -1e29)
+        if idx.size == 0:
+            if return_space == 'cpu':
+                return np.empty(0, dtype='float32'), np.empty(0, dtype='int32'), np.empty(0, dtype='int32')
+            return cp.empty(0, dtype='float32'), cp.empty(0, dtype='int32'), cp.empty(0, dtype='int32')
+
+        rank_k = ws['maxval_k_gpu'][idx]
+        f_k = ws['maxidx_f_gpu'][idx]
+        t_k = ws['maxidx_t_gpu'][idx]
+        snr_k = maxval_gpu[f_k]
+        if return_space == 'cpu':
+            ranks = cp.asnumpy(rank_k)
+            snrs = cp.asnumpy(snr_k)
+            ft = cp.asnumpy(cp.stack((f_k, t_k)))
+            f_arr, t_arr = ft[0], ft[1]
+            keep_np = _nms_keep_mask(ranks, f_arr, min_spacing)
+            return snrs[keep_np], f_arr[keep_np], t_arr[keep_np]
+
+        _, f_out, t_out = filter_adjacent_hits(
+            rank_k, f_k, t_k, min_spacing, keep_mask=ws.get('keep_mask_gpu'),
+        )
+        return maxval_gpu[f_out], f_out, t_out
 
     def hitsearch(self, d_arr: cp.ndarray, threshold: float, min_spacing: float,
                   beam_id: int = 0, return_space: str = 'cpu'

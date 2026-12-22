@@ -134,6 +134,11 @@ sections:
             allowed: [mask]
             default: mask
             description: "'mask' leaves flagged channels out of the normalization statistics without changing the data."
+          max_flag_frac:
+            type: [number, 'null']
+            min: 0
+            default: 0.6
+            description: "Maximum allowed gulp flagged fraction (0-1); gulps (or beams) whose flagged fraction exceeds this skip dedoppler and hitsearch and record no hits (null disables)."
         methods:
           sk:
             description: Spectral kurtosis of each channel over time (Nita & Gary 2010); needs at least 2 time steps.

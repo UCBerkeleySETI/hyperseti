@@ -134,7 +134,10 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         keep.append(i)
         a, b = lo[s], hi[s]
         tol = np.maximum(box_s[a:b], box_s[s]) + 1
-        matched = (np.abs(didx_s[a:b] - didx_s[s]) <= tol) & (np.abs(cidx_s[a:b] - cidx_s[s]) <= tol)
+        matched = (
+            ((np.abs(didx_s[a:b] - didx_s[s]) <= tol) & (np.abs(cidx_s[a:b] - cidx_s[s]) <= tol))
+            | (cidx_s[a:b] == cidx_s[s])
+        )
         if use_track_overlap:
             d0 = cidx_s[a:b] - cidx_s[s]
             d1 = c_end_s[a:b] - c_end_s[s]
@@ -340,9 +343,11 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
     for beam_idx in range(dedopp_data.shape[1]):
         t0 = time.time()
         if precomputed_max is not None:
+            rankval_b = precomputed_max[2][beam_idx] if len(precomputed_max) > 2 else None
             intensity, fcoords, dcoords = pf.hitsearch_from_max(
                 precomputed_max[0][beam_idx], precomputed_max[1][beam_idx],
                 threshold=threshold, min_spacing=min_fdistance,
+                rankval_gpu=rankval_b,
             )
         else:
             intensity, fcoords, dcoords = pf.hitsearch(

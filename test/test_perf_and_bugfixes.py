@@ -222,3 +222,80 @@ def test_format_hit_summary():
     assert any('S/N        : max 1000.0' in line for line in lines)
     assert 'Top 10 hits by S/N:' in lines
     assert max(len(line) for line in lines) < 90
+
+
+def test_merge_hits_deduplicates_exact_same_channel_idx():
+    df = pd.DataFrame({
+        'snr': [190.9, 99.8, 50.0],
+        'drift_rate': [-3.99, 3.99, 0.0],
+        'driftrate_idx': [0, 148, 74],
+        'channel_idx': [1000, 1000, 2000],
+        'boxcar_size': [1, 1, 1],
+        'beam_idx': [0, 0, 0],
+    })
+    out = merge_hits(df, use_physical_drift=True, delta_dd=0.01)
+    assert len(out) == 2
+    assert set(out['channel_idx'].tolist()) == {1000, 2000}
+    assert float(out.loc[out['channel_idx'] == 1000, 'snr'].iloc[0]) == pytest.approx(190.9)
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_dedoppler_no_negative_zero_drift_rate():
+    from hyperseti.dedoppler import dedoppler
+
+    rng = np.random.default_rng(5)
+    raw = (100.0 + rng.normal(0.0, 5.0, (16, 1, 2048))).astype(np.float32)
+    da = _make_da(raw, on_gpu=True)
+    dd = dedoppler(da, max_dd=2.0, kernel='dedoppler')
+    dr = np.asarray(dd.drift_rate)
+    zeros = dr[dr == 0.0]
+    assert len(zeros) == 1
+    assert not bool(np.signbit(zeros[0]))
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_smear_mean_rank_avoids_max_dd_bias_on_wide_signal():
+    from hyperseti.pipeline import GulpPipeline
+
+    rng = np.random.default_rng(17)
+    n_t, n_f = 16, 8192
+    raw = (100.0 + rng.normal(0.0, 5.0, (n_t, 1, n_f))).astype(np.float32)
+    # 40-channel-wide stationary RFI signal (true drift = 0 Hz/s)
+    raw[:, 0, 4000:4040] += 80.0
+    da = _make_da(raw, on_gpu=True)
+    cfg = {
+        'dedoppler': {'max_dd': 4.0, 'min_dd': None, 'apply_smearing_corr': True, 'kernel': 'dedoppler'},
+        'hitsearch': {'threshold': 10.0, 'boxcar_search': {'enabled': False},
+                      'iterative_blanking': {'enabled': False}},
+    }
+    hits = GulpPipeline(da, cfg).run()
+    assert len(hits) >= 1
+    top = hits.sort_values('snr', ascending=False).iloc[0]
+    assert abs(float(top['drift_rate'])) < 0.2
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_max_flag_frac_skips_dedoppler_and_hitsearch(monkeypatch):
+    from hyperseti.pipeline import GulpPipeline
+
+    rng = np.random.default_rng(21)
+    n_t, n_f = 16, 2048
+    raw = (100.0 + rng.normal(0.0, 5.0, (n_t, 1, n_f))).astype(np.float32)
+    # Corrupt 70% of channels with impulsive spikes so SK flags > 60% of the gulp
+    raw[0, 0, :1500] += 1e5
+    da = _make_da(raw, on_gpu=True)
+    cfg = {
+        'preprocess': {'flagging': {'enabled': True, 'method': 'sk', 'max_flag_frac': 0.6}},
+        'dedoppler': {'max_dd': 2.0, 'kernel': 'dedoppler'},
+        'hitsearch': {'threshold': 10.0, 'iterative_blanking': {'enabled': False}},
+    }
+    gp = GulpPipeline(da, cfg)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("dedoppler/hitsearch should be skipped when flagged fraction > max_flag_frac")
+
+    monkeypatch.setattr(gp, 'dedoppler', _boom)
+    monkeypatch.setattr(gp, 'hitsearch', _boom)
+    hits = gp.run()
+    assert len(hits) == 0
+    assert gp.data_array.attrs['preprocess']['flagged_fraction'] > 0.6

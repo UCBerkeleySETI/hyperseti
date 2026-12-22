@@ -342,7 +342,7 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_units = data_array.units
     output_scales = {
-        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd, 'Hz/s'),
+        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd + 0.0, 'Hz/s'),
         'beam_id': data_array.beam_id,
         'frequency': data_array.frequency,
     }
@@ -481,7 +481,7 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
 
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_scales = {
-        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd, 'Hz/s'),
+        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd + 0.0, 'Hz/s'),
         'beam_id': data_array.beam_id,
         'frequency': data_array.frequency,
     }
