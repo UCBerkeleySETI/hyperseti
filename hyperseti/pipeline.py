@@ -70,8 +70,9 @@ class GulpPipeline(object):
         """Initialize GulpPipeline for a DataArray gulp.
 
         Data not already on the GPU are copied there and converted to float32. If
-        ``hitsearch.min_fdistance`` is unset, it is set to the number of channels a
-        signal at ``dedoppler.max_dd`` drifts across the gulp (``calc_ndrift``).
+        ``hitsearch.min_fdistance`` is ``'auto'`` (or ``None``), it is set to
+        ``ceil(1.25 * calc_ndrift)``, i.e. 1.25x the number of channels a signal
+        at ``dedoppler.max_dd`` drifts across the gulp.
 
         Args:
             data_array (DataArray): Gulp data, shape (time, beam_id, frequency).

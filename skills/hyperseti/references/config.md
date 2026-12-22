@@ -107,7 +107,7 @@ for other names it keeps the configured value. To set any other option, pass
 | Key | Default | Meaning |
 |---|---|---|
 | `threshold` | 20.0 | Minimum S/N |
-| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means the channels spanned at `max_dd` |
+| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means `ceil(1.25 × channels spanned at max_dd)` |
 | `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
 | `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
