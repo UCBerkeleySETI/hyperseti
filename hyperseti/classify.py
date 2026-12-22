@@ -15,7 +15,7 @@ GPU required) and adds non-destructive annotation columns:
    (comb periodicity, tooth amplitude CV, sideband symmetry, tone count, spectral extent,
    and drift-path spectral kurtosis).
 3. ``identify_rfi_sources()`` matches each component against one or more YAML/CSV known-carrier
-   catalogs (bundled ``satellites`` / ``spacecraft`` or user-provided files) using
+   catalogs (bundled ``satellites`` / ``spacecraft`` / ``general`` or user-provided files) using
    multi-attribute physical matching (frequency overlap + morphology + spacing + drift
    regime + SK) so steady narrowband technosignatures inside RFI bands are not falsely tagged.
 """
@@ -84,7 +84,7 @@ def load_catalog(catalog: dict | str | os.PathLike | list | tuple) -> list[dict]
 
     Args:
         catalog (dict, str, PathLike, or list): A catalog dict, bundled catalog name in
-            ``hyperseti/catalogs/`` (e.g. ``'satellites'``, ``'spacecraft'``), a path to
+            ``hyperseti/catalogs/`` (e.g. ``'satellites'``, ``'spacecraft'``, ``'general'``), a path to
             a YAML or CSV file, or a list/tuple of any of these.
 
     Returns:

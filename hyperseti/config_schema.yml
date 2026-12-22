@@ -458,7 +458,7 @@ sections:
         description: Group components, classify signal morphology, and match carrier catalogs.
       catalogs:
         type: [str, dict, list, 'null']
-        bundled: [satellites, spacecraft]
+        bundled: [satellites, spacecraft, general]
         default: satellites
         description: Bundled catalog name, YAML/CSV path, catalog dict, list of these, or null to skip RFI source matching.
       drift_tol:
