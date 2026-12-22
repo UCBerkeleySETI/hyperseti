@@ -398,6 +398,89 @@ sections:
             min: 0
             default: 8
             description: Extra channels padded on each side of a blanked hit's drift path.
+      comb_blanking:
+        description: >-
+          Detect frequency combs and dense narrowband multi-carrier RFI packs sharing a Doppler
+          drift rate, blank all member teeth in a single pass, and collapse each comb into one
+          representative hit with summary columns (comb_n_teeth, comb_spacing_hz, comb_acf_r,
+          comb_f_min, comb_f_max, comb_bw_hz, comb_tcorr).
+        fields:
+          enabled:
+            type: bool
+            default: true
+            description: Enable comb-aware iterative blanking and hit collapsing.
+          min_cluster_hits:
+            type: int
+            min: 2
+            default: 4
+            description: Minimum same-drift hits in a gulp required to trigger comb detection.
+          drift_tol_steps:
+            type: int
+            min: 0
+            default: 1
+            description: Drift-trial index tolerance (±steps) when grouping same-drift hits.
+          padding:
+            type: int
+            min: 0
+            default: 3
+            description: Extra channels padded on each side of each blanked comb tooth.
+          max_tooth_extent:
+            type: int
+            min: 1
+            default: 48
+            description: Maximum half-width (channels) blanked per comb tooth.
+          max_blank_frac:
+            type: number
+            gt: 0
+            max: 1.0
+            default: 0.35
+            description: Maximum fraction of gulp pixels allowed to be blanked by comb blanking.
+          sk_gate:
+            type: number
+            gt: 0
+            default: 4.0
+            description: Path-SK threshold for the steady-ETI exemption gate on non-periodic dense packs.
+          z_mod_gate:
+            type: number
+            gt: 0
+            default: 3.0
+            description: Normalized temporal-template projection threshold for non-periodic dense packs.
+
+  classification:
+    description: >-
+      Post-search cross-gulp component grouping (component_id), physics-based Stokes-I morphology
+      classification (signal_class), and multi-attribute known-carrier RFI source identification
+      (rfi_source, rfi_category, rfi_source_confidence). Purely non-destructive annotations.
+    fields:
+      enabled:
+        type: bool
+        default: true
+        description: Group components, classify signal morphology, and match carrier catalogs.
+      catalogs:
+        type: [str, dict, list, 'null']
+        bundled: [satellites, spacecraft]
+        default: satellites
+        description: Bundled catalog name, YAML/CSV path, catalog dict, list of these, or null to skip RFI source matching.
+      drift_tol:
+        type: number
+        min: 0
+        default: 0.05
+        description: Base drift-rate tolerance (Hz/s) when grouping hits into one component.
+      comb_gap_mhz:
+        type: number
+        min: 0
+        default: 1.0
+        description: Maximum frequency gap (MHz) between adjacent comb segments stitched across gulps.
+      sparse_gap_khz:
+        type: number
+        min: 0
+        default: 50.0
+        description: Maximum separation (kHz) between sparse same-drift tones grouped into one component (e.g. carrier+sidebands, M-FSK).
+      spacing_tol_hz:
+        type: number
+        min: 0
+        default: 15.0
+        description: Comb-spacing tolerance (Hz) when stitching periodic combs across gulps.
 
   screening:
     description: Optional RFI screening rules applied to the final hit table.

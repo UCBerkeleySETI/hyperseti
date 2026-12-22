@@ -145,6 +145,24 @@ DEFAULT_CONFIG: dict = {
             'max_iter': 4,
             'padding': 8,
         },
+        'comb_blanking': {
+            'enabled': True,
+            'min_cluster_hits': 4,
+            'drift_tol_steps': 1,
+            'padding': 3,
+            'max_tooth_extent': 48,
+            'max_blank_frac': 0.35,
+            'sk_gate': 4.0,
+            'z_mod_gate': 3.0,
+        },
+    },
+    'classification': {
+        'enabled': True,
+        'catalogs': 'satellites',        # Bundled name, YAML/CSV path, dict, list, or None
+        'drift_tol': 0.05,               # Hz/s tolerance for component grouping
+        'comb_gap_mhz': 1.0,             # Max gap (MHz) for cross-gulp comb stitching
+        'sparse_gap_khz': 50.0,          # Max separation (kHz) for sparse multi-tone groups
+        'spacing_tol_hz': 15.0,          # Spacing tolerance (Hz) for cross-gulp comb stitching
     },
     'screening': {
         'enabled': False,
@@ -290,6 +308,8 @@ def _check_field(val: object, fspec: dict, fpath: str, errors: list[str]) -> Non
             return
         if 'min' in fspec and val < fspec['min']:
             errors.append(f"'{fpath}' must be >= {fspec['min']}, got {val}")
+        if 'max' in fspec and val > fspec['max']:
+            errors.append(f"'{fpath}' must be <= {fspec['max']}, got {val}")
         if 'gt' in fspec and val <= fspec['gt']:
             errors.append(f"'{fpath}' must be > {fspec['gt']}, got {val}")
     elif isinstance(val, dict):
@@ -546,6 +566,18 @@ def _expand_screening(val: Any) -> Any:
     return val
 
 
+def _expand_classification(val: Any) -> Any:
+    if val is None or val is False:
+        return {'enabled': False}
+    if val is True:
+        return {'enabled': True}
+    if isinstance(val, (str, list)):
+        return {'enabled': True, 'catalogs': deepcopy(val)}
+    if isinstance(val, dict) and val and 'enabled' not in val:
+        return {**val, 'enabled': True}
+    return val
+
+
 def _expand_method_step(val: Any) -> Any:
     """A step with methods: a name (or list) selects it, a bool or null switches it."""
     if isinstance(val, (str, list)):
@@ -580,6 +612,8 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'preprocess.block_sk': _expand_enable(),
     'hitsearch.boxcar_search': _expand_enable(),
     'hitsearch.iterative_blanking': _expand_enable(),
+    'hitsearch.comb_blanking': _expand_enable(),
+    'classification': _expand_classification,
     'screening': _expand_screening,
     'output.stamps': _expand_enable(enable_keys=()),     # stamp options alone do not enable it
 }
@@ -1152,11 +1186,13 @@ _SHORTHAND_OVERRIDES: dict[str, str] = {
     'boxcar_search': 'hitsearch.boxcar_search',
     'n_blank': 'pipeline.n_blank',
     'iterative_blanking': 'hitsearch.iterative_blanking',
+    'comb_blanking': 'hitsearch.comb_blanking',
+    'classification': 'classification',
     'stamps': 'output.stamps',
 }
 
 # Overrides for which None is a value (reset to 'auto' or switch off), not "keep"
-_NONE_OVERRIDES = ('min_dd', 'min_fdistance', 'bandpass', 'screening')
+_NONE_OVERRIDES = ('min_dd', 'min_fdistance', 'bandpass', 'classification', 'screening')
 
 
 _MISSING_OVERRIDE = object()

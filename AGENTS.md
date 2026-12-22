@@ -1,8 +1,11 @@
 # AGENTS.md
 
 Guidance for AI coding agents working on the hyperseti code base. To learn how to
-use hyperseti (run a search, read hits), read `skills/hyperseti/SKILL.md`. To call it
-as a set of tools, use the MCP server (`hyperseti-mcp`, see below).
+use hyperseti (run a search, read hits), read `skills/hyperseti/SKILL.md`. To understand
+deliberate algorithmic and architectural decisions (and why certain techniques from other
+SETI pipelines are intentionally avoided), read `DESIGN_NOTES.md` before proposing
+changes or explaining code behaviour. To call it as a set of tools, use the MCP server
+(`hyperseti-mcp`, see below).
 
 hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
 radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:

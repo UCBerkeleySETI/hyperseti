@@ -195,6 +195,94 @@ mb_snr_contrast:
   dtype: float32
   mandatory: false
 
+# Frequency-comb blanking summary (Stage 1)
+comb_n_teeth:
+  description: Number of comb or multi-carrier teeth collapsed into this hit (1 for single hits)
+  dtype: int32
+  mandatory: false
+comb_spacing_hz:
+  description: Fundamental frequency spacing of periodic comb (Hz; NaN if non-periodic or single hit)
+  dtype: float32
+  mandatory: false
+  units: Hz
+comb_acf_r:
+  description: Peak normalized log-ACF value along the comb drift row (NaN for single hits)
+  dtype: float32
+  mandatory: false
+comb_f_min:
+  description: Minimum frequency of collapsed comb teeth (MHz; f_start for single hits)
+  dtype: float64
+  mandatory: false
+  units: MHz
+comb_f_max:
+  description: Maximum frequency of collapsed comb teeth (MHz; f_start for single hits)
+  dtype: float64
+  mandatory: false
+  units: MHz
+comb_bw_hz:
+  description: Total frequency span of collapsed comb teeth, |comb_f_max - comb_f_min| (Hz)
+  dtype: float64
+  mandatory: false
+  units: Hz
+comb_tcorr:
+  description: Median inter-tooth temporal profile correlation along the comb drift path (NaN for single hits)
+  dtype: float32
+  mandatory: false
+comb_peak_cv:
+  description: Coefficient of variation (std/mean) of harvested comb tooth S/N values (NaN for single hits)
+  dtype: float32
+  mandatory: false
+
+# Post-search component grouping, morphology classification, and RFI source ID (Stage 2)
+component_id:
+  description: Observation-wide ID grouping hits from the same physical emitter across gulps or sidebands
+  dtype: int32
+  mandatory: false
+component_n_hits:
+  description: Number of hit table rows belonging to this component
+  dtype: int32
+  mandatory: false
+component_n_tones:
+  description: Total tones/teeth belonging to this component (sum of comb_n_teeth)
+  dtype: int32
+  mandatory: false
+component_f_min:
+  description: Lowest frequency spanned by this component (MHz)
+  dtype: float64
+  mandatory: false
+  units: MHz
+component_f_max:
+  description: Highest frequency spanned by this component (MHz)
+  dtype: float64
+  mandatory: false
+  units: MHz
+component_bw_hz:
+  description: Total frequency span of this component, |component_f_max - component_f_min| (Hz)
+  dtype: float64
+  mandatory: false
+  units: Hz
+component_spacing_hz:
+  description: Characteristic comb, subcarrier, or FSK tone spacing of this component (Hz; NaN if single tone)
+  dtype: float32
+  mandatory: false
+  units: Hz
+signal_class:
+  description: Physics-based Stokes-I morphology label (e.g. CW_TONE, CARRIER_SIDEBANDS, M_FSK, PRN_CDMA_COMB, CLOCK_COMB, FDMA_MULTICARRIER, TDMA_BURST, WIDEBAND_CONTINUUM)
+  dtype: str
+  mandatory: false
+rfi_source:
+  description: Likely RFI or known-carrier source identifier matched from carrier catalogs (empty if unmatched)
+  dtype: str
+  mandatory: false
+rfi_category:
+  description: Broad category of matched rfi_source (e.g. GNSS, GEO_MSS, LEO_MSS, SPACECRAFT; empty if unmatched)
+  dtype: str
+  mandatory: false
+rfi_source_confidence:
+  description: Multi-attribute match confidence for rfi_source in [0, 1] (0 when unmatched)
+  dtype: float32
+  mandatory: false
+
 # File metadata
 telescope_id:
   description: Sigproc telescope ID

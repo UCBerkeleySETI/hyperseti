@@ -285,7 +285,14 @@ def flow_summary(cfg: dict) -> list[str]:
     ib = hs.get('iterative_blanking', {})
     if ib.get('enabled'):
         hs_parts.append(f"blanking ×{ib.get('max_iter')}")
+        cb = hs.get('comb_blanking', {})
+        if cb.get('enabled') and int(ib.get('max_iter', 1)) > 1:
+            hs_parts.append('comb blanking')
     steps.append(f"hitsearch({', '.join(hs_parts)})")
+    cls = cfg.get('classification', {})
+    if cls.get('enabled'):
+        cats = cls.get('catalogs')
+        steps.append(f"classification({_plain(cats)})" if cats else 'classification(morphology)')
     if scr.get('enabled'):
         steps.append(f"screening({_plain(scr.get('rules'))})")
     extras = ', stamps' if out.get('stamps', {}).get('enabled') else ''

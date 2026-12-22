@@ -13,7 +13,9 @@ import pandas as pd
 
 from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags
 from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
+from .classify import classify_hits
 from .coarse_channel import check_gulp_size, get_nfpc
+from .comb import harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, config_warnings, is_auto, max_boxcar, merge_config,
                      none_if_auto, resolve_config)
@@ -46,6 +48,7 @@ log_blank_extrema = get_stage_logger('find_et', 'preprocess', 'blank_extrema')
 log_block_sk = get_stage_logger('find_et', 'preprocess', 'block_sk')
 log_dedoppler = get_stage_logger('find_et', 'dedoppler')
 log_hitsearch = get_stage_logger('find_et', 'hitsearch')
+log_classification = get_stage_logger('find_et', 'classification')
 log_screening = get_stage_logger('find_et', 'screening')
 log_out = get_stage_logger('find_et', 'output')
 
@@ -383,6 +386,13 @@ class GulpPipeline(object):
             n_blank = 1
             n_padding = 0
 
+        cb_conf = hs_conf.get('comb_blanking', {})
+        comb_enabled = bool(cb_conf.get('enabled', False)) and (n_blank > 1)
+        comb_padding = int(cb_conf.get('padding', 3))
+        comb_drift_history: dict[int, dict[int, int]] = {}
+        if comb_enabled:
+            init_comb_columns(self.peaks)
+
         self._skipped_beams: set[int] = set()
         max_flag_frac = self.config.get('preprocess', {}).get('flagging', {}).get('max_flag_frac', 0.6)
         if max_flag_frac is not None and self.mask is not None:
@@ -460,11 +470,55 @@ class GulpPipeline(object):
                     f_step_hz=f_step_hz,
                 )
 
+            if comb_enabled:
+                init_comb_columns(self.peaks)
+
+            iter_hits = (
+                self.peaks[self.peaks['blank_count'] == self._blank_count]
+                if len(self.peaks) > 0
+                else self.peaks
+            )
+            comb_teeth = None
+            if comb_enabled and len(iter_hits) > 0:
+                existing_peaks = self.peaks[self.peaks['blank_count'] < self._blank_count]
+                comb_res = harvest_comb_teeth(
+                    self.dedopp_raw,
+                    self.data_array,
+                    iter_hits,
+                    threshold=threshold,
+                    existing_peaks=existing_peaks,
+                    dedopp_sk=self.dedopp_sk,
+                    blank_mask=self._blank_mask,
+                    drift_history=comb_drift_history,
+                    mm_extent=self.kernel_managers.get('signal_extent'),
+                    min_cluster_hits=int(cb_conf.get('min_cluster_hits', 4)),
+                    drift_tol_steps=int(cb_conf.get('drift_tol_steps', 1)),
+                    padding=comb_padding,
+                    max_tooth_extent=int(cb_conf.get('max_tooth_extent', 48)),
+                    max_blank_frac=float(cb_conf.get('max_blank_frac', 0.35)),
+                    sk_gate=float(cb_conf.get('sk_gate', 4.0)),
+                    z_mod_gate=float(cb_conf.get('z_mod_gate', 3.0)),
+                )
+                for lbl, vals in comb_res.rep_updates.items():
+                    for col, val in vals.items():
+                        self.peaks.at[lbl, col] = val
+                for lbl, vals in comb_res.existing_updates.items():
+                    for col, val in vals.items():
+                        self.peaks.at[lbl, col] = val
+                if comb_res.suppressed_indices:
+                    self.peaks = self.peaks.drop(index=comb_res.suppressed_indices)
+                if len(comb_res.tooth_df) > 0:
+                    comb_teeth = comb_res.tooth_df
+                    log_hitsearch.info(
+                        f"iter {blank_count + 1}/{n_blank}: harvested {len(comb_teeth)} comb teeth "
+                        f"across {comb_res.n_combs} comb(s), collapsed {len(comb_res.suppressed_indices)} hits"
+                    )
+
             if n_blank > 1:
                 if n_hits_blanking_iter > 0:
                     if blank_count < n_blank - 1:
                         to_blank = (
-                            self.peaks[self.peaks['blank_count'] == self._blank_count]
+                            iter_hits
                             if merge
                             else pd.concat(new_peaks_this_blanking_iter, ignore_index=True)
                         )
@@ -483,6 +537,12 @@ class GulpPipeline(object):
                             mm=self.kernel_managers['blank_hits'],
                             blank_mask=self._blank_mask,
                         )
+                        if comb_teeth is not None and len(comb_teeth) > 0:
+                            self.data_array = blank_hits_gpu(
+                                self.data_array, comb_teeth, padding=comb_padding,
+                                mm=self.kernel_managers['blank_hits'],
+                                blank_mask=self._blank_mask,
+                            )
                 else:
                     log_hitsearch.info(
                         f"iter {blank_count + 1}/{n_blank}: no new hits, stopping"
@@ -942,6 +1002,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             threshold: float | None = None,
             plan: str | None = None,
             n_boxcar: int | None = None,
+            classification: str | dict | list | bool | None = _KEEP,
             screening: str | dict | None = _KEEP,
             verbose: bool = True,
             set_values: dict | None = None,
@@ -1000,6 +1061,8 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
     # None means "keep the config value" for these, so only pass the ones given
     named = {'max_dd': max_dd, 'threshold': threshold, 'plan': plan, 'n_boxcar': n_boxcar}
     overrides.update({k: v for k, v in named.items() if v is not None})
+    if classification is not _KEEP:
+        overrides['classification'] = classification
     if screening is not _KEEP:
         overrides['screening'] = screening
     config = resolve_config(pipeline_config, set_values=set_values, **overrides)
@@ -1106,9 +1169,36 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
 
         sk_col = (config.get('dedoppler', {}).get('kernel', 'dedoppler') == 'ddsk')
         dframe = pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=sk_col)
+        hs_final = config.get('hitsearch', {})
+        ib_final = hs_final.get('iterative_blanking', {})
+        comb_active = (
+            bool(hs_final.get('comb_blanking', {}).get('enabled', False))
+            and bool(ib_final.get('enabled', False))
+            and int(ib_final.get('max_iter', 1)) > 1
+        )
+        if comb_active:
+            init_comb_columns(dframe)
 
         if sort_hits:
             dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
+
+        cls_conf = config.get('classification', None)
+        if cls_conf and cls_conf.get('enabled', False):
+            tel_cls = none_if_auto(config['observation'].get('telescope'))
+            if tel_cls is None:
+                tel_cls = ds.attrs.get('telescope_id', None)
+            dframe = classify_hits(
+                dframe,
+                catalogs=cls_conf.get('catalogs', 'satellites'),
+                telescope=tel_cls,
+                drift_tol=float(cls_conf.get('drift_tol', 0.05)),
+                comb_gap_mhz=float(cls_conf.get('comb_gap_mhz', 1.0)),
+                sparse_gap_khz=float(cls_conf.get('sparse_gap_khz', 50.0)),
+                spacing_tol_hz=float(cls_conf.get('spacing_tol_hz', 15.0)),
+            ).reset_index(drop=True)
+            n_comp = int(dframe['component_id'].nunique()) if len(dframe) > 0 else 0
+            n_id = int((dframe['rfi_source'] != '').sum()) if len(dframe) > 0 else 0
+            log_classification.info(f"{len(dframe)} hits in {n_comp} components ({n_id} matched known carriers)")
 
         screen_conf = config.get('screening', None)
         if screen_conf and screen_conf.get('enabled', False) and screen_conf.get('rules'):

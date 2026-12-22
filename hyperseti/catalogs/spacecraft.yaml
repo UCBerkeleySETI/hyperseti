@@ -1,0 +1,16 @@
+# Optional deep-space spacecraft beacon catalog for hyperseti Stage 2 identification.
+# Include via classification.catalogs: [satellites, spacecraft].
+name: spacecraft
+telescope: null
+sources:
+  - id: VOYAGER_1_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8419.54
+    f_lo_mhz: 8418.0
+    f_hi_mhz: 8421.0
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    subcarrier_hz: 22500.0
+    subcarrier_tol_hz: 600.0
+    drift_abs_min: 0.05
+    drift_abs_max: 2.0
+    notes: "Voyager 1 X-band downlink carrier with ±22.5 kHz BPSK telemetry subcarrier"

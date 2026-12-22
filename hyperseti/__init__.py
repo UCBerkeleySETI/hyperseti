@@ -50,6 +50,14 @@ _LAZY = {
     'HDBSCANEventSearch': ('.cadence', 'HDBSCANEventSearch'),
     'DEFAULT_CONFIG': ('.config', 'DEFAULT_CONFIG'),
     'merge_config': ('.config', 'merge_config'),
+    'detect_comb_period': ('.comb', 'detect_comb_period'),
+    'harvest_comb_teeth': ('.comb', 'harvest_comb_teeth'),
+    'group_components': ('.classify', 'group_components'),
+    'classify_signals': ('.classify', 'classify_signals'),
+    'identify_rfi_sources': ('.classify', 'identify_rfi_sources'),
+    'classify_hits': ('.classify', 'classify_hits'),
+    'load_catalog': ('.classify', 'load_catalog'),
+    'SIGNAL_CLASSES': ('.classify', 'SIGNAL_CLASSES'),
 }
 _GPU_ONLY = {
     'find_et': ('.pipeline', 'find_et'),
