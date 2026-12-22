@@ -1,5 +1,7 @@
 # DDSK Kernel
 
+*Note ID: TN-07 · Published: 29 April 2022*
+
 Following on from [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md),
 drifting tones cross frequency bins, so each bin will register a high kurtosis value. If a
 tone had zero drift, in contrast, its constituent frequency bin would have a near-zero kurtosis value.

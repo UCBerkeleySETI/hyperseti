@@ -1,5 +1,7 @@
 # Doppler smearing
 
+*Note ID: TN-06 · Published: 27 April 2022*
+
 If a narrowband signal drifts too fast, its power will be smeared across frequency bins.
 
 For each time step, the amount of smearing expected (in number of channels) is given by:

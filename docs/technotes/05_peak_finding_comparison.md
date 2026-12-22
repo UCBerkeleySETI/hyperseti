@@ -1,5 +1,7 @@
 # Peak finding comparisons
 
+*Note ID: TN-05 · Published: 26 April 2022*
+
 This is a gist comparing several approaches to finding peaks.
 
 One of turboseti's limitations is that as maximum drift rate increases, the space 'blanked'
