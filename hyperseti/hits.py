@@ -53,8 +53,9 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
     Greedy merge in descending SNR order: the strongest remaining hit is kept, and
     every remaining hit in the same beam with::
 
-        |driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
-        |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1
+        (|driftrate_idx diff| <= max(boxcar_a, boxcar_b) + 1  and
+         |channel_idx diff|   <= max(boxcar_a, boxcar_b) + 1)
+        or channel_idx_a == channel_idx_b
 
     is dropped. When ``track_duration`` and ``f_step_hz`` are given, weaker
     wide-boxcar hits (``boxcar_b >= max(boxcar_a, track_overlap_min_boxcar)``)

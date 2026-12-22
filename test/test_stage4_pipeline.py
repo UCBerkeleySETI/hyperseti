@@ -61,12 +61,13 @@ def test_n_accumulations_rounds_and_clamps():
 
 
 def test_merge_hits_physical_drift_option():
-    # Two hits 1 index apart on a stepped plan, but 32 channels apart in physical drift
+    # Two hits 1 index apart on a stepped plan and 1 channel apart (not identical),
+    # but widely separated in physical drift.
     df = pd.DataFrame({
         "snr": [50.0, 40.0],
         "driftrate_idx": [10, 11],
         "drift_rate": [1.0, 3.0],
-        "channel_idx": [500, 500],
+        "channel_idx": [500, 501],
         "boxcar_size": [1, 1],
         "beam_idx": [0, 0],
     })

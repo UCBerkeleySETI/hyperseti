@@ -186,9 +186,9 @@ def _merge_hits_reference(hitlist: pd.DataFrame) -> list:
     while len(p) > 0:
         p0 = p.iloc[0]
         tol = np.maximum(p['boxcar_size'], p0['boxcar_size']) + 1
-        m = ((np.abs(p['driftrate_idx'] - p0['driftrate_idx']) <= tol) &
-             (np.abs(p['channel_idx'] - p0['channel_idx']) <= tol) &
-             (p['beam_idx'] == p0['beam_idx']))
+        m = (((np.abs(p['driftrate_idx'] - p0['driftrate_idx']) <= tol) &
+              (np.abs(p['channel_idx'] - p0['channel_idx']) <= tol)) |
+             (p['channel_idx'] == p0['channel_idx'])) & (p['beam_idx'] == p0['beam_idx'])
         keep.append(p.index[0])
         p = p[~m]
     return keep
