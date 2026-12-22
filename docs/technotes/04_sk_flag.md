@@ -1,5 +1,7 @@
 # Spectral Kurtosis flagging
 
+*Note ID: TN-04 · Published: 19 April 2022*
+
 [Kurtosis](https://en.wikipedia.org/wiki/Kurtosis) is essentially a statistical measure of how un-noiselike data is.
 
 In the context of radio astronomy, 'spectral kurtosis' (or SK) is applying kurtosis ideas to waterfall plots,

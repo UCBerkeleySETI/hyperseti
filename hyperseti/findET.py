@@ -10,8 +10,10 @@ import logbook
 
 from .config import CONFIG_PRESETS, parse_set_values, resolve_config
 from .gpu import require_cupy
-from .log import update_levels
+from .log import get_logger, update_levels
 from .version import HYPERSETI_VERSION
+
+logger = get_logger('find_et')
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -211,6 +213,111 @@ def cmd_tool(args: list[str] | None = None) -> None:
     run(args)
 
 
+def format_hit_summary(hits: pd.DataFrame, max_rows: int = 10, out: str | None = None) -> str:
+    """Format a compact, fixed-width terminal summary of the top hits.
+
+    Args:
+        hits (pd.DataFrame): Hit table (assumed sorted by descending S/N).
+        max_rows (int): Maximum number of hits to display (default 10).
+        out (str or None): Optional output path shown in the header line.
+
+    Returns:
+        str: Multi-line formatted summary table fitting cleanly in ~80 columns.
+    """
+    n_total = len(hits)
+    dest = f" -> {out}" if out else ""
+    if n_total == 0:
+        return f"No hits found{dest}"
+
+    n_show = min(n_total, max_rows)
+    shown = hits.head(n_show)
+
+    def _fmt_float(val, spec: str) -> str:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return "-"
+        return "-" if (f != f) else format(f, spec)
+
+    def _fmt_int(val) -> str:
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return "-"
+        return "-" if (f != f) else str(int(f))
+
+    # Compact summary statistics block
+    cc_note = ""
+    if 'coarse_channel' in hits.columns:
+        valid_cc = hits['coarse_channel'][hits['coarse_channel'] >= 0]
+        if len(valid_cc) > 0:
+            n_cc = int(valid_cc.nunique())
+            cc_note = f"  ({n_cc:,} coarse {'channel' if n_cc == 1 else 'channels'})"
+    summary_lines = [
+        f"Hits summary{dest}",
+        f"  Total hits : {n_total:,}{cc_note}",
+    ]
+    if 'snr' in hits.columns:
+        snr_vals = hits['snr'].dropna()
+        if len(snr_vals) > 0:
+            summary_lines.append(
+                f"  S/N        : max {float(snr_vals.max()):.1f}, median {float(snr_vals.median()):.1f}"
+            )
+    if 'f_start' in hits.columns:
+        f_vals = hits['f_start'].dropna()
+        if len(f_vals) > 0:
+            summary_lines.append(
+                f"  Frequency  : {float(f_vals.min()):.6f} - {float(f_vals.max()):.6f} MHz"
+            )
+    if 'drift_rate' in hits.columns:
+        d_vals = hits['drift_rate'].dropna()
+        if len(d_vals) > 0:
+            summary_lines.append(
+                f"  Drift rate : {float(d_vals.min()):+.4f} to {float(d_vals.max()):+.4f} Hz/s"
+            )
+    if 'screen_pass' in hits.columns:
+        n_pass = int(hits['screen_pass'].astype(bool).sum())
+        pct = 100.0 * n_pass / n_total
+        summary_lines.append(f"  Screening  : {n_pass:,} / {n_total:,} passed ({pct:.1f}%)")
+
+    # Build (header, values) columns dynamically from what is present
+    cols: list[tuple[str, list[str]]] = [
+        ("#", [str(i + 1) for i in range(n_show)]),
+    ]
+    if 'f_start' in shown.columns:
+        cols.append(("f_start (MHz)", [_fmt_float(v, ".6f") for v in shown['f_start']]))
+    if 'drift_rate' in shown.columns:
+        cols.append(("drift (Hz/s)", [_fmt_float(v, "+.4f") for v in shown['drift_rate']]))
+    if 'snr' in shown.columns:
+        cols.append(("S/N", [_fmt_float(v, ".1f") for v in shown['snr']]))
+    if 'signal_extent' in shown.columns:
+        cols.append(("width (Hz)", [_fmt_float(v, ".1f") for v in shown['signal_extent']]))
+    sk_col = 'hit_sk' if 'hit_sk' in shown.columns else ('ddsk' if 'ddsk' in shown.columns else None)
+    if sk_col is not None:
+        cols.append((sk_col, [_fmt_float(v, ".2f") for v in shown[sk_col]]))
+    if 'boxcar_size' in shown.columns and (shown['boxcar_size'] > 1).any():
+        cols.append(("box", [_fmt_int(v) for v in shown['boxcar_size']]))
+    if 'beam_idx' in shown.columns and shown['beam_idx'].nunique() > 1:
+        cols.append(("beam", [_fmt_int(v) for v in shown['beam_idx']]))
+    if 'coarse_channel' in shown.columns and (shown['coarse_channel'] >= 0).any():
+        cols.append(("cc", [_fmt_int(v) for v in shown['coarse_channel']]))
+    if 'screen_pass' in shown.columns:
+        cols.append(("screen", ["pass" if bool(v) else "FAIL" for v in shown['screen_pass']]))
+
+    widths = [max(len(h), *(len(v) for v in vals)) for h, vals in cols]
+    table_title = f"Top {n_show} {'hit' if n_show == 1 else 'hits'} by S/N:"
+    lines = [
+        *summary_lines,
+        "",
+        table_title,
+        "  ".join(h.rjust(w) for (h, _), w in zip(cols, widths)),
+        "  ".join("-" * w for w in widths),
+    ]
+    for r in range(n_show):
+        lines.append("  ".join(vals[r].rjust(w) for (_, vals), w in zip(cols, widths)))
+    return "\n".join(lines)
+
+
 def run(args: list[str] | None = None) -> pd.DataFrame:
     """Parse args and run the search; returns the hit table, survey summary or events table.
 
@@ -233,7 +340,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         sys.exit(0)
 
     if not args.input_path:
-        print("*** At least one input file must be supplied !", file=sys.stderr)
+        logger.error("At least one input file must be supplied")
         sys.exit(1)
 
     level_map = {"debug": logbook.DEBUG, "info": logbook.INFO, "warning": logbook.WARNING}
@@ -262,7 +369,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
             events_out=events_out, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
         )
         n_events = events['event_id'].nunique() if len(events) else 0
-        print(f"findET: {n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
+        logger.info(f"{n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")
         return events
 
     if len(inputs) > 1:
@@ -277,8 +384,9 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
             per_file_type=args.per_file_type if args.out_dir else None,
             overwrite_obs=args.overwrite_obs, **find_et_kwargs,
         )
-        print(f"findET: searched {len(summary)} files; hits -> {out}")
-        print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
+        logger.info(f"Searched {len(summary)} files; hits -> {out}")
+        if not args.quiet:
+            print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
         return summary
 
     from .pipeline import find_et
@@ -288,9 +396,9 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         gpu_id=args.gpu_id, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
     )
     try:
-        print(f"findET: {len(hit_browser.hit_table)} hits -> {out}")
+        logger.info(f"{len(hit_browser.hit_table)} hits -> {out}")
         if not args.quiet:
-            print(hit_browser.hit_table.head(20).to_string())
+            print(format_hit_summary(hit_browser.hit_table, max_rows=10, out=out))
     finally:
         hit_browser.close()
     return hit_browser.hit_table

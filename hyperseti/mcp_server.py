@@ -1,4 +1,4 @@
-""" MCP server that exposes hyperseti to AI agents
+"""MCP server that exposes hyperseti to AI agents
 
 Run it with ``hyperseti-mcp`` (stdio, for agents that launch it as a subprocess) or
 ``hyperseti-mcp --transport streamable-http --port 8765``. It needs the ``mcp`` extra
@@ -22,23 +22,37 @@ import io
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-# Plots are rendered to PNG in a server process with no display
+# Plots are rendered to PNG in a server process with no display.
 os.environ.setdefault('MPLBACKEND', 'Agg')
 
-import anyio
-import yaml
-from mcp.server.mcpserver import Image, MCPServer
-from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
-from mcp.types import ToolAnnotations
 
-import hyperseti
-from hyperseti.log import get_logger
+def _ensure_writable_caches() -> None:
+    """Redirect CuPy / Matplotlib caches to temp if $HOME is read-only (e.g. sandboxes)."""
+    home = Path.home()
+    if not os.access(home, os.W_OK):
+        uid = getattr(os, 'getuid', lambda: 0)()
+        base = Path(tempfile.gettempdir()) / f'hyperseti-mcp-{uid}'
+        os.environ.setdefault('CUPY_CACHE_DIR', str(base / 'cupy'))
+        os.environ.setdefault('MPLCONFIGDIR', str(base / 'matplotlib'))
+
+
+_ensure_writable_caches()
+
+import anyio  # noqa: E402
+import yaml  # noqa: E402
+from mcp.server.mcpserver import Context, Image, MCPServer  # noqa: E402
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError  # noqa: E402
+from mcp.types import ToolAnnotations  # noqa: E402
+
+import hyperseti  # noqa: E402
+from hyperseti.log import get_logger  # noqa: E402
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -46,9 +60,10 @@ if TYPE_CHECKING:
 logger = get_logger('hyperseti.mcp_server')
 
 # Columns returned by default when a tool lists hits (those missing from a table are skipped)
-DEFAULT_HIT_COLUMNS = ['hit_index', 'f_start', 'drift_rate', 'snr', 'boxcar_size', 'channel_idx',
-                       'beam_idx', 'ddsk', 'hit_sk', 'coarse_channel', 't_start',
-                       'screen_pass', 'screen_flags']
+DEFAULT_HIT_COLUMNS = ['hit_index', 'f_start', 'f_corrected', 'drift_rate', 'snr', 'boxcar_size',
+                       'channel_idx', 'beam_idx', 'ddsk', 'hit_sk', 'coarse_channel', 't_start',
+                       'comb_n_teeth', 'comb_spacing_hz', 'component_id', 'signal_class',
+                       'rfi_source', 'rfi_category', 'screen_pass', 'screen_flags']
 
 # One search at a time: a search can fill the GPU, and two at once would run out of memory
 _gpu_lock = threading.Lock()
@@ -57,18 +72,26 @@ INSTRUCTIONS = """\
 hyperseti searches radio spectrometer data (.h5 or .fil filterbank files) for narrowband
 signals drifting in frequency (SETI technosignature searches), and analyses the hits.
 
-Suggested order: hyperseti_status (is a GPU available?), inspect_file (what is in the
-data?), get_config (check the search settings), run_search (GPU; writes hits to a file),
-then read_hits, screen_hits and plot_hit to look at the results. search_cadence runs an
-ON/OFF cadence search over several files. Only run_search and search_cadence need a GPU.
+Suggested order:
+1. hyperseti_status (is a GPU available? what presets/rules/catalogs/flagging/roots exist?)
+2. list_files (discover .h5/.fil data files and .hitdb databases), inspect_file (read header),
+   and plot_spectrum (inspect bandpass and RFI environment)
+3. get_config / explain_config (check pipeline flow or look up search settings without loading the full schema)
+4. run_search, run_batch_search, or search_cadence (GPU; writes hits to a file or .hitdb;
+   comb-aware blanking and Stage 2 morphology/RFI classification are enabled by default)
+5. list_observations, inspect_observation, read_hits, query_database, classify_hits, screen_hits,
+   find_cadence_events (CPU), plot_hit, plot_event, plot_summary, convert_hits.
 
-hit_index is a hit's row in the stored table (sorted by descending snr); pass it to
-plot_hit. S/N values are hyperseti's own and are not comparable with turboSETI or seticore.
+Only run_search, run_batch_search, and search_cadence need a GPU.
+hit_index is a hit's row in the stored table (sorted by descending snr); pass it to plot_hit.
+S/N values are hyperseti's own and are not comparable with turboSETI or seticore.
 Common options have flat overrides (max_dd, threshold, ...); set_values reaches any option
 by dotted key, e.g. {"preprocess.flagging.sk.n_sigma_upper": 8}. Values derived from the data
 are 'auto'. A hit database (.hitdb) is a directory of Parquet files, one per observation.
-The resource hyperseti://config/schema documents every config option, and
-hyperseti://hit-table/columns every hit-table column.
+Resources: hyperseti://config/schema, hyperseti://config/preset/{name},
+hyperseti://hit-table/columns, hyperseti://screening/rules, hyperseti://screening/rules/{name},
+hyperseti://preflag/files, hyperseti://preflag/files/{name},
+hyperseti://catalogs, hyperseti://catalogs/{name}.
 """
 
 mcp = MCPServer(
@@ -112,6 +135,8 @@ _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempo
                              open_world_hint=False)
 _WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False,
                           open_world_hint=False)
+_DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False,
+                               open_world_hint=False)
 
 
 # ---------------------------------------------------------------- helpers
@@ -129,7 +154,7 @@ def _route_logs_to_stderr() -> None:
         log.log_to_screen.pop_application()
     except AssertionError:   # another handler was pushed on top; leave the stack alone
         pass
-    handler = logbook.StreamHandler(sys.stderr, bubble=True)
+    handler = logbook.StreamHandler(sys.stderr, bubble=False)
     handler.format_string = log.log_to_screen.format_string
     handler.push_application()
 
@@ -164,12 +189,21 @@ def _is_hit_database(path: Path) -> bool:
 
 
 def _is_existing_hit_database(path: Path) -> bool:
-    """True if ``path`` already holds a hit database: a Parquet directory or an HDF5 file."""
-    from hyperseti.io.hit_db import is_parquet_hit_database
+    """True if ``path`` already holds a hit database: a Parquet directory or an HDF5 hitdb."""
+    from hyperseti.io.hit_db import DB_CLASS, is_parquet_hit_database
     if path.is_dir():
         return is_parquet_hit_database(path)
     import h5py
-    return path.is_file() and h5py.is_hdf5(path)
+    if not (path.is_file() and h5py.is_hdf5(path)):
+        return False
+    try:
+        with h5py.File(path, 'r') as h5:
+            cls = h5.attrs.get('CLASS')
+            if isinstance(cls, bytes):
+                cls = cls.decode(errors='ignore')
+            return cls == DB_CLASS
+    except OSError:
+        return False
 
 
 def _check_output(path: str, overwrite: bool) -> Path:
@@ -190,12 +224,31 @@ def _check_output(path: str, overwrite: bool) -> Path:
     return p
 
 
-def _records(df: pd.DataFrame, columns: list[str] | None = None, limit: int = 20) -> list[dict]:
-    """Convert the first ``limit`` rows of a DataFrame to JSON-safe dicts (NaN becomes null)."""
-    cols = [c for c in (columns or DEFAULT_HIT_COLUMNS) if c in df.columns]
-    if not cols:
-        cols = list(df.columns)
-    return json.loads(df[cols].head(max(limit, 0)).to_json(orient='records', double_precision=10))
+def _check_flat_output(path: str, overwrite: bool) -> Path:
+    """Resolve a flat file output path (e.g. PNG or CSV); refuse to overwrite unless allowed."""
+    p = _check_path(path, must_exist=False)
+    if p.exists() and not overwrite:
+        raise FileExistsError(f"{p} exists; pass overwrite=true to replace it")
+    if not p.parent.is_dir():
+        raise FileNotFoundError(f"Output directory {p.parent} does not exist")
+    return p
+
+
+def _records(df: pd.DataFrame, columns: list[str] | None = None, limit: int = 20,
+             offset: int = 0) -> list[dict]:
+    """Convert a slice of a DataFrame to JSON-safe dicts (NaN becomes null)."""
+    if columns is not None:
+        missing = [c for c in columns if c not in df.columns]
+        if missing:
+            raise ValueError(f"Unknown column(s): {missing}. Available: {list(df.columns)}")
+        cols = list(columns)
+    else:
+        cols = [c for c in DEFAULT_HIT_COLUMNS if c in df.columns]
+        if not cols:
+            cols = list(df.columns)
+    start = max(offset, 0)
+    end = start + max(limit, 0)
+    return json.loads(df[cols].iloc[start:end].to_json(orient='records', double_precision=10))
 
 
 def _with_hit_index(df: pd.DataFrame) -> pd.DataFrame:
@@ -208,7 +261,13 @@ def _with_hit_index(df: pd.DataFrame) -> pd.DataFrame:
 
 def _load_hits(hits_path: str, obs_id: str | None) -> pd.DataFrame:
     from hyperseti.convert import load_hit_table
-    return _with_hit_index(load_hit_table(_check_path(hits_path), obs_id=obs_id))
+    p = _check_path(hits_path)
+    try:
+        df = load_hit_table(p, obs_id=obs_id)
+    except ValueError as err:
+        msg = str(err).replace('--obs-id', 'obs_id')
+        raise ValueError(msg) from err
+    return _with_hit_index(df)
 
 
 def _to_float(x: Any) -> float:
@@ -240,13 +299,242 @@ def _pipeline_config(preset: str, config_path: str | None) -> str:
     return str(_check_path(config_path)) if config_path else preset
 
 
+def _telescope_name(tel_id: Any) -> str | None:
+    """Reverse lookup of a sigproc telescope_id to a human-readable name."""
+    from hyperseti.coarse_channel import TELESCOPE_IDS
+    if tel_id is None:
+        return None
+    try:
+        tid = int(tel_id)
+    except (TypeError, ValueError):
+        return None
+    for name, val in TELESCOPE_IDS.items():
+        if val == tid:
+            return name.upper() if len(name) <= 4 else name.title()
+    return None
+
+
+def _bundled_rules() -> list[str]:
+    from hyperseti.screening import RULES_DIR
+    return sorted(f[:-5] for f in os.listdir(RULES_DIR) if f.endswith('.yaml'))
+
+
+def _bundled_flags() -> list[str]:
+    from hyperseti.preflag import bundled_flag_files
+    return sorted(bundled_flag_files())
+
+
+def _bundled_catalogs() -> list[str]:
+    from hyperseti.classify import CATALOGS_DIR
+    return sorted(f[:-5] for f in os.listdir(CATALOGS_DIR) if f.endswith('.yaml'))
+
+
+def _resolve_catalog_arg(catalogs: str | list[str] | None) -> str | list[str] | None:
+    """Validate any file-path entries in ``catalogs`` against HYPERSETI_MCP_ROOTS."""
+    if catalogs is None:
+        return None
+    bundled = set(_bundled_catalogs())
+    items = [catalogs] if isinstance(catalogs, str) else list(catalogs)
+    resolved = [item if item in bundled else str(_check_path(item)) for item in items]
+    return resolved[0] if isinstance(catalogs, str) else resolved
+
+
+def _resolve_data_path(hits_path: str, data_path: str | None, obs_id: str | None) -> Path:
+    """Resolve ``data_path``, falling back to stored ``input_filepath`` in a hit database."""
+    if data_path is not None:
+        return _check_path(data_path)
+    hp = _check_path(hits_path)
+    if not _is_existing_hit_database(hp):
+        raise ValueError("data_path is required when hits_path is not a hit database")
+    from hyperseti.io import HitDatabase
+    with HitDatabase(str(hp), mode='r') as db:
+        obs_list = db.list_obs()
+        if obs_id is None:
+            if len(obs_list) == 1:
+                oid = obs_list[0]
+            else:
+                raise ValueError(
+                    f"obs_id is required to resolve data_path from {hp} "
+                    f"(observations: {obs_list})"
+                )
+        else:
+            if obs_id not in obs_list:
+                raise KeyError(f"Observation {obs_id!r} not in {hp}. Available: {obs_list}")
+            oid = obs_id
+        md = db.get_obs_metadata(oid)
+    in_dir = md.get('input_filepath')
+    in_name = md.get('input_filename')
+    if in_dir and in_name:
+        return _check_path(os.path.join(str(in_dir), str(in_name)))
+    raise FileNotFoundError(
+        f"Observation {oid!r} in {hp} does not record input_filepath/input_filename; "
+        "pass data_path explicitly"
+    )
+
+
+def _save_hit_table(df: pd.DataFrame, output_path: str, overwrite: bool,
+                    source_hits_path: str | None = None, obs_id: str | None = None) -> str:
+    """Save an annotated hit DataFrame to a .csv file or a hit database (.hitdb / .h5)."""
+    out_p = Path(output_path).expanduser().resolve()
+    if _is_hit_database(out_p):
+        out = _check_output(output_path, overwrite)
+        from hyperseti.io import HitDatabase
+        cfg = None
+        in_file = None
+        target_obs = obs_id
+        if source_hits_path is not None:
+            src_p = _check_path(source_hits_path)
+            if _is_existing_hit_database(src_p):
+                with HitDatabase(str(src_p), mode='r') as src_db:
+                    obs_list = src_db.list_obs()
+                    oid = obs_id if obs_id is not None else (obs_list[0] if len(obs_list) == 1 else None)
+                    if oid is not None and oid in obs_list:
+                        target_obs = oid
+                        cfg = src_db.get_obs_config(oid)
+                        md = src_db.get_obs_metadata(oid)
+                        if md.get('input_filepath') and md.get('input_filename'):
+                            in_file = os.path.join(str(md['input_filepath']), str(md['input_filename']))
+                        elif md.get('input_filename'):
+                            in_file = str(md['input_filename'])
+            elif target_obs is None:
+                target_obs = src_p.stem
+        if not target_obs:
+            target_obs = out.stem
+        save_df = df.drop(columns=['hit_index'], errors='ignore')
+        with HitDatabase(str(out), mode='a') as db:
+            db.add_obs(target_obs, save_df, config=cfg, input_filename=in_file, overwrite=overwrite)
+        return str(out)
+
+    out = _check_flat_output(output_path, overwrite)
+    df.to_csv(out, index=False)
+    return str(out)
+
+
+def _summarize_hits(df: pd.DataFrame) -> dict[str, Any]:
+    """Compute compact aggregate statistics for a hit DataFrame."""
+    n = len(df)
+    if n == 0:
+        return {'n_hits': 0}
+    out: dict[str, Any] = {'n_hits': n}
+    for col, key in [('snr', 'snr'), ('drift_rate', 'drift_rate_hz_s'), ('f_start', 'f_start_mhz')]:
+        if col in df.columns:
+            s = df[col].dropna()
+            if len(s):
+                out[key] = {
+                    'min': round(float(s.min()), 6),
+                    'median': round(float(s.median()), 6),
+                    'p95': round(float(s.quantile(0.95)), 6),
+                    'max': round(float(s.max()), 6),
+                }
+    if 'drift_rate' in df.columns:
+        out['zero_drift_hits'] = int((df['drift_rate'].abs() < 1e-6).sum())
+    if 'comb_n_teeth' in df.columns:
+        teeth = df['comb_n_teeth'].fillna(1).astype(int)
+        comb_mask = teeth > 1
+        if comb_mask.any():
+            out['combs'] = {
+                'n_combs': int(comb_mask.sum()),
+                'total_teeth': int(teeth[comb_mask].sum()),
+            }
+    if 'component_id' in df.columns:
+        out['n_components'] = int(df['component_id'].nunique())
+    if 'signal_class' in df.columns:
+        counts = df['signal_class'].astype(str).value_counts()
+        out['signal_classes'] = {str(k): int(v) for k, v in counts.items()}
+    if 'rfi_source' in df.columns:
+        matched = df['rfi_source'].fillna('').astype(str)
+        matched = matched[matched != '']
+        if len(matched):
+            out['rfi_sources'] = {str(k): int(v) for k, v in matched.value_counts().head(10).items()}
+    if 'rfi_category' in df.columns:
+        cats = df['rfi_category'].fillna('').astype(str)
+        cats = cats[cats != '']
+        if len(cats):
+            out['rfi_categories'] = {str(k): int(v) for k, v in cats.value_counts().items()}
+    if 'screen_pass' in df.columns:
+        out['screen_pass'] = {
+            'pass': int(df['screen_pass'].astype(bool).sum()),
+            'fail': int((~df['screen_pass'].astype(bool)).sum()),
+        }
+    if 'coarse_channel' in df.columns:
+        counts = df['coarse_channel'].value_counts().head(10)
+        out['top_coarse_channels'] = {str(k): int(v) for k, v in counts.items()}
+    if 'obs_id' in df.columns:
+        counts = df['obs_id'].value_counts()
+        out['hits_by_obs'] = {str(k): int(v) for k, v in counts.items()}
+    return out
+
+
+def _annotate_screen_flags(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach human-readable ``screen_flag_names`` alongside integer ``screen_flags``."""
+    from hyperseti.screening import describe_flags
+    for rec in records:
+        if 'screen_flags' in rec and rec['screen_flags'] is not None:
+            rec['screen_flag_names'] = describe_flags(int(rec['screen_flags']))
+    return records
+
+
+def _classify_path(p: Path) -> str | None:
+    """Return a short category for SETI-relevant files/directories, or None to ignore."""
+    if p.is_dir():
+        return 'hitdb' if _is_existing_hit_database(p) else None
+    name = p.name.lower()
+    if name.endswith('.stamps.h5'):
+        return 'stamps'
+    if name.endswith(('.h5', '.hdf5')):
+        return 'hitdb' if _is_existing_hit_database(p) else 'data'
+    if name.endswith('.fil'):
+        return 'data'
+    if name.endswith(('.csv', '.dat', '.hits')):
+        return 'hits'
+    if name.endswith(('.yaml', '.yml')):
+        return 'config'
+    return None
+
+
+def _dir_size_bytes(p: Path) -> int:
+    if p.is_file():
+        return p.stat().st_size
+    return sum(f.stat().st_size for f in p.rglob('*') if f.is_file())
+
+
+async def _report_progress(ctx: Context | None, progress: float, total: float | None = None,
+                           message: str | None = None) -> None:
+    if ctx is not None:
+        try:
+            await ctx.report_progress(progress, total, message)
+        except Exception:
+            pass
+
+
+def _finalize_figure(fig: Any, dpi: int, save_path: str | None, overwrite: bool) -> Image | dict[str, Any]:
+    """Render a matplotlib figure to PNG bytes (or save to disk) and close it."""
+    from matplotlib import pyplot as plt
+    try:
+        buf = io.BytesIO()
+        fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight')
+        data = buf.getvalue()
+    finally:
+        plt.close(fig)
+
+    if save_path is not None:
+        out = _check_flat_output(save_path, overwrite)
+        out.write_bytes(data)
+        return {'saved_path': str(out), 'bytes': len(data), 'dpi': dpi}
+    return Image(data=data, format='png')
+
+
 # ---------------------------------------------------------------- tools
 
 @_tool(annotations=_READ_ONLY)
 def hyperseti_status() -> dict[str, Any]:
     """Report the hyperseti version, whether a GPU search is possible, the GPUs and their
-    free memory, the config presets, and the directories this server may access."""
+    free memory, config presets, bundled screening rules, preflag files, carrier catalogs,
+    signal classes, flagging methods, rest frames, and the directories this server may access."""
+    from hyperseti.barycentric import REST_FRAMES
+    from hyperseti.classify import SIGNAL_CLASSES
     from hyperseti.config import CONFIG_PRESETS
+    from hyperseti.flagging import FLAGGING_METHODS
     gpus = []
     if hyperseti.HAS_CUPY:
         import cupy as cp
@@ -262,20 +550,86 @@ def hyperseti_status() -> dict[str, Any]:
         'gpu_search_available': bool(hyperseti.HAS_CUPY and gpus),
         'gpus': gpus,
         'presets': sorted(CONFIG_PRESETS),
+        'screening_rules': _bundled_rules(),
+        'preflag_files': _bundled_flags(),
+        'carrier_catalogs': _bundled_catalogs(),
+        'signal_classes': list(SIGNAL_CLASSES),
+        'flagging_methods': sorted(FLAGGING_METHODS),
+        'rest_frames': sorted(REST_FRAMES),
         'allowed_roots': [str(r) for r in roots] or 'unrestricted',
     }
 
 
 @_tool(annotations=_READ_ONLY)
-def inspect_file(path: str) -> dict[str, Any]:
+def list_files(directory: str | None = None, pattern: str = '*', recursive: bool = False,
+               limit: int = 100) -> dict[str, Any]:
+    """List spectrometer data files (.h5, .fil), hit databases (.hitdb), hit tables (.csv, .dat,
+    .hits, .stamps.h5) and YAML configs in a directory or across HYPERSETI_MCP_ROOTS.
+
+    Args:
+        directory: Directory to scan. When omitted, scans every directory in HYPERSETI_MCP_ROOTS
+            (or the current working directory if unrestricted).
+        pattern: Glob pattern applied to names (default '*').
+        recursive: Recurse into subdirectories (does not descend into .hitdb directories).
+        limit: Maximum number of entries to return.
+    """
+    if directory is not None:
+        dirs = [_check_path(directory)]
+        if not dirs[0].is_dir():
+            raise ValueError(f"{dirs[0]} is not a directory")
+    else:
+        roots = _allowed_roots()
+        dirs = roots if roots else [Path.cwd().resolve()]
+
+    entries: list[dict[str, Any]] = []
+    total_found = 0
+
+    def _scan(root_dir: Path) -> None:
+        nonlocal total_found
+        try:
+            children = sorted(root_dir.iterdir(), key=lambda x: x.name)
+        except PermissionError:
+            return
+        for child in children:
+            kind = _classify_path(child)
+            if kind is not None:
+                if child.match(pattern):
+                    total_found += 1
+                    if len(entries) < max(limit, 0):
+                        entries.append({
+                            'path': str(child),
+                            'name': child.name,
+                            'kind': kind,
+                            'size_mb': round(_dir_size_bytes(child) / 2**20, 2),
+                        })
+                # Do not descend into Parquet hitdb directories
+                continue
+            if recursive and child.is_dir() and not child.name.startswith('.'):
+                _scan(child)
+
+    for d in dirs:
+        _scan(d)
+
+    return {
+        'searched': [str(d) for d in dirs],
+        'n_total': total_found,
+        'files': entries,
+    }
+
+
+@_tool(annotations=_READ_ONLY)
+def inspect_file(path: str, max_dd: float = 10.0) -> dict[str, Any]:
     """Read the header of a .h5 or .fil spectrometer file without loading the spectra.
 
-    Returns the array shape, frequency range and channel width, time resolution, number of
-    coarse channels, source name, and the drift-rate resolution of a search.
+    Returns array shape, frequency range, channel width, time resolution, inferred coarse
+    channels, telescope name, file size, drift-rate resolution, and a GPU memory estimate
+    for planning gulp_size.
 
     Args:
         path: Path to the data file.
+        max_dd: Reference max drift rate (Hz/s) used for the GPU memory estimate (default 10.0).
     """
+    from hyperseti.coarse_channel import infer_nfpc
     from hyperseti.io import load_data
     p = _check_path(path)
     ds = load_data(p)
@@ -285,23 +639,38 @@ def inspect_file(path: str) -> dict[str, Any]:
         fch1, foff = _to_float(f.val_start), _to_float(f.val_step)
         tsamp = float(t.time_delta.to_value('s'))
         f_edges = sorted([fch1, fch1 + foff * (n_chan - 1)])
-        nfpc = ds.attrs.get('nfpc')
-        info = {
+        foff_hz = foff * 1e6
+        nfpc, nfpc_source = infer_nfpc(n_chan, foff_hz, tsamp, nfpc=ds.attrs.get('nfpc'))
+        drift_res = abs(foff_hz) / (tsamp * max(n_time - 1, 1))
+        tel_id = ds.attrs.get('telescope_id')
+
+        # Estimate dedoppler plane size (N_drift * gulp_size * 4 bytes) for planning gulp_size
+        n_drift = max(1, int(2 * abs(max_dd) / drift_res) + 1)
+        default_gulp = min(n_chan, nfpc if nfpc else 2**20, 2**20)
+        dedopp_mb = round((n_drift * default_gulp * 4) / 2**20, 1)
+
+        info: dict[str, Any] = {
             'path': str(p),
+            'file_size_mb': round(p.stat().st_size / 2**20, 2),
             'source': ds.attrs.get('source', ''),
             'dims': list(ds.dims),
             'n_time': n_time, 'n_beam': n_beam, 'n_chan': n_chan,
             'fch1_mhz': fch1,
-            'channel_width_hz': foff * 1e6,
+            'channel_width_hz': foff_hz,
             'f_min_mhz': f_edges[0], 'f_max_mhz': f_edges[1],
             'tsamp_s': tsamp,
             'tstart_mjd': float(t.time_start.mjd),
             'duration_s': tsamp * n_time,
             # Smallest drift step of the dedoppler: one channel over the observation
-            'drift_resolution_hz_s': abs(foff) * 1e6 / (tsamp * max(n_time - 1, 1)),
+            'drift_resolution_hz_s': drift_res,
             'nfpc': nfpc,
+            'nfpc_source': nfpc_source,
             'n_coarse_channels': (n_chan // nfpc) if nfpc else None,
-            'telescope_id': ds.attrs.get('telescope_id'),
+            'telescope_id': tel_id,
+            'telescope_name': _telescope_name(tel_id),
+            'n_drift_trials_est': n_drift,
+            'recommended_gulp_size': default_gulp,
+            'dedoppler_mem_estimate_mb': dedopp_mb,
         }
         if 'sky_coord' in ds.attrs:
             info['sky_coord'] = ds.attrs['sky_coord'].to_string('hmsdms')
@@ -313,7 +682,7 @@ def inspect_file(path: str) -> dict[str, Any]:
 @_tool(annotations=_READ_ONLY)
 def get_config(preset: str = 'standard', config_path: str | None = None,
                overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
-               changed_only: bool = True) -> dict[str, Any]:
+               changed_only: bool = True, template: bool = False) -> dict[str, Any]:
     """Build and validate a search config from a preset or YAML file plus overrides.
 
     Use this before run_search to check settings. Presets: standard, cadence, gbt, wideband.
@@ -324,28 +693,74 @@ def get_config(preset: str = 'standard', config_path: str | None = None,
         overrides: Flat overrides, e.g. {"max_dd": 4.0, "threshold": 15, "n_boxcar": 4}.
         set_values: Any option by dotted key, applied after overrides, e.g.
             {"dedoppler.plan": "optimal", "preprocess.flagging.sk.n_sigma_upper": 8}.
-        changed_only: Return only the settings that differ from the 'standard' defaults.
+        changed_only: Return only the settings that differ from the 'standard' defaults
+            (ignored when template=True).
+        template: Return a commented starter YAML config covering all options.
 
     Returns:
-        valid (bool), errors (str, when invalid), config_yaml (the resolved config) and
-        warnings (settings that would have no effect).
+        valid (bool), errors (str, when invalid), flow (active pipeline stages),
+        config_yaml (the resolved config) and warnings (settings that would have no effect).
     """
+    from hyperseti.check_config import flow_summary, render_template
     from hyperseti.config import DEFAULT_CONFIG, config_warnings, resolve_config
+    # Validate explicit config_path against allowed roots first (PermissionError should surface as ToolError)
+    cfg_arg = str(_check_path(config_path)) if config_path else preset
     try:
-        cfg = resolve_config(_pipeline_config(preset, config_path), set_values=set_values,
-                             **(overrides or {}))
-    except ValueError as err:
+        cfg = resolve_config(cfg_arg, set_values=set_values, **(overrides or {}))
+    except (ValueError, FileNotFoundError) as err:
         return {'valid': False, 'errors': str(err)}
-    shown = _changed(cfg, DEFAULT_CONFIG) if changed_only else cfg
-    return {'valid': True, 'config_yaml': yaml.safe_dump(shown, sort_keys=False) if shown else '{}\n',
+    if template:
+        cfg_yaml = render_template(cfg, source=cfg_arg)
+    else:
+        shown = _changed(cfg, DEFAULT_CONFIG) if changed_only else cfg
+        cfg_yaml = yaml.safe_dump(shown, sort_keys=False) if shown else '{}\n'
+    return {'valid': True, 'flow': flow_summary(cfg), 'config_yaml': cfg_yaml,
             'warnings': config_warnings(cfg)}
+
+
+@_tool(annotations=_READ_ONLY)
+def explain_config(key: str, preset: str = 'standard') -> dict[str, Any]:
+    """Explain one config option or section by dotted key without loading the full 19 KB schema.
+
+    Examples: "dedoppler.plan", "preprocess.flagging", "hitsearch.threshold", "screening".
+
+    Args:
+        key: Dotted config key or section name.
+        preset: Preset whose current value to show (default 'standard').
+    """
+    from hyperseti.check_config import Style, explain
+    from hyperseti.config import CONFIG_PRESETS, field_types, is_schema_node, node_children, resolve_config, schema_node
+
+    if preset not in CONFIG_PRESETS:
+        raise ValueError(f"Unknown preset {preset!r}; choose from {sorted(CONFIG_PRESETS)}")
+    cfg = resolve_config(preset)
+    spec = schema_node(key)
+    rendered = explain(key, cfg, Style(enabled=False))
+
+    out: dict[str, Any] = {
+        'key': key,
+        'description': spec.get('description', ''),
+        'is_section': is_schema_node(spec),
+        'text': rendered,
+    }
+    if is_schema_node(spec):
+        out['children'] = sorted(node_children(spec))
+        if spec.get('methods'):
+            out['methods'] = sorted(spec['methods'])
+    else:
+        out['types'] = list(field_types(spec))
+        out['default'] = spec.get('default')
+        if 'allowed' in spec:
+            out['allowed'] = spec['allowed']
+    return out
 
 
 @_tool(annotations=_WRITES)
 async def run_search(path: str, preset: str = 'standard', config_path: str | None = None,
                      overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
                      output_path: str | None = None, obs_id: str | None = None,
-                     overwrite: bool = False, max_hits: int = 20, gpu_id: int = 0) -> dict[str, Any]:
+                     overwrite: bool = False, max_hits: int = 20, gpu_id: int = 0,
+                     ctx: Context | None = None) -> dict[str, Any]:
     """Search one data file for drifting narrowband signals (needs a GPU).
 
     Searches can take from seconds to many minutes, depending on file size and max_dd.
@@ -374,6 +789,8 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
     out = _check_output(output_path, overwrite) if output_path else None
     pipeline_config = _pipeline_config(preset, config_path)
 
+    await _report_progress(ctx, 0, 1, f"Starting search on {data.name}")
+
     def _search() -> dict[str, Any]:
         t0 = time.perf_counter()
         with _gpu_lock, hyperseti.find_et(str(data), pipeline_config,
@@ -390,35 +807,191 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
                 'elapsed_s': round(time.perf_counter() - t0, 2),
             }
 
-    return await anyio.to_thread.run_sync(_search)
+    result = await anyio.to_thread.run_sync(_search)
+    await _report_progress(ctx, 1, 1, f"Finished {data.name}: {result['n_hits']} hits in {result['elapsed_s']}s")
+    return result
+
+
+@_tool(annotations=_WRITES)
+async def run_batch_search(paths: list[str], preset: str = 'standard',
+                           config_path: str | None = None,
+                           overrides: dict[str, Any] | None = None,
+                           set_values: dict[str, Any] | None = None,
+                           output_path: str | None = None, overwrite: bool = False,
+                           gpu_id: int | str = 0, on_error: Literal['raise', 'skip'] = 'skip',
+                           ctx: Context | None = None) -> dict[str, Any]:
+    """Search multiple spectrometer files in one call and collect hits into a hit database (needs a GPU).
+
+    Supports multi-GPU execution when gpu_id is a comma-separated string like "0,1".
+
+    Args:
+        paths: List of .h5 or .fil data files.
+        preset: Config preset: standard, cadence, gbt or wideband.
+        config_path: Optional YAML config (replaces the preset).
+        overrides: Flat config overrides, e.g. {"max_dd": 4.0, "threshold": 15}.
+        set_values: Any config option by dotted key.
+        output_path: Hit database path (e.g. survey.hitdb) to append each file's hits to.
+        overwrite: Replace observations already present in output_path.
+        gpu_id: GPU index (e.g. 0) or comma-separated list (e.g. "0,1").
+        on_error: 'skip' (default) logs and reports failed files; 'raise' stops on first error.
+
+    Returns:
+        Per-file summary rows, counts of succeeded/failed files, output_path, and elapsed_s.
+    """
+    _require_gpu()
+    if not paths:
+        raise ValueError("paths must contain at least one file")
+    files = [str(_check_path(p)) for p in paths]
+    out = _check_output(output_path, overwrite) if output_path else None
+    pipeline_config = _pipeline_config(preset, config_path)
+
+    total = len(files)
+    await _report_progress(ctx, 0, total, f"Starting batch search of {total} files")
+
+    def _batch() -> dict[str, Any]:
+        from hyperseti.io.hit_db import HitDatabase
+        from hyperseti.survey import _check_existing_obs, iter_find_et
+
+        t0 = time.perf_counter()
+        if out is not None:
+            _check_existing_obs(str(out), files, overwrite_obs=overwrite)
+
+        rows: list[dict[str, Any]] = []
+        done = 0
+        with _gpu_lock:
+            db = HitDatabase(str(out), mode='a') if out is not None else None
+            try:
+                for res in iter_find_et(files, pipeline_config, gpu_id=gpu_id, on_error=on_error,
+                                        verbose=False, set_values=set_values, **(overrides or {})):
+                    fn = res['filename']
+                    obs_id = os.path.basename(fn)
+                    hits = res['hits']
+                    if hits is not None and db is not None:
+                        db.add_obs(obs_id, hits, config=res.get('config'),
+                                   input_filename=fn, overwrite=overwrite)
+                    rows.append({
+                        'filename': fn,
+                        'obs_id': obs_id,
+                        'n_hits': int(len(hits)) if hits is not None else None,
+                        'max_snr': round(float(hits['snr'].max()), 4) if hits is not None and len(hits) else None,
+                        'elapsed_s': round(float(res['elapsed']), 2) if res['elapsed'] == res['elapsed'] else None,
+                        'gpu': res['gpu'],
+                        'error': res['error'],
+                    })
+                    done += 1
+                    if ctx is not None:
+                        try:
+                            anyio.from_thread.run(
+                                ctx.report_progress, done, total,
+                                f"Searched {done}/{total}: {obs_id}",
+                            )
+                        except Exception:
+                            pass
+            finally:
+                if db is not None:
+                    db.close()
+
+        n_failed = sum(1 for r in rows if r['error'] is not None)
+        return {
+            'n_files': total,
+            'n_succeeded': total - n_failed,
+            'n_failed': n_failed,
+            'files': rows,
+            'output_path': str(out) if out else None,
+            'elapsed_s': round(time.perf_counter() - t0, 2),
+        }
+
+    return await anyio.to_thread.run_sync(_batch)
 
 
 @_tool(annotations=_READ_ONLY)
 def read_hits(hits_path: str, obs_id: str | None = None, query: str | None = None,
-              sort_by: str = 'snr', ascending: bool = False, limit: int = 20,
-              columns: list[str] | None = None) -> dict[str, Any]:
-    """Read hits from a .csv hit table or a hit database (a .hitdb directory, or an HDF5 file).
+              sort_by: str = 'snr', ascending: bool = False, offset: int = 0, limit: int = 20,
+              columns: list[str] | None = None, summary_only: bool = False) -> dict[str, Any]:
+    """Read, filter, paginate, or summarize hits from a .csv hit table or a hit database.
 
     Args:
-        hits_path: Hit table: a .csv file or a hit database.
+        hits_path: Hit table: a .csv file or a hit database (.hitdb directory or HDF5 file).
         obs_id: Observation in a hit database (needed when it holds more than one).
         query: Optional pandas query, e.g. "snr > 30 and abs(drift_rate) > 0.05".
-        sort_by: Column to sort by.
+        sort_by: Column to sort by (pass '' to keep stored order).
         ascending: Sort order.
-        limit: Maximum number of rows to return.
-        columns: Columns to return (default: the main ones; all names are listed in
-            columns_available).
+        offset: Row offset for pagination (default 0).
+        limit: Maximum number of rows to return (default 20).
+        columns: Columns to return (default: the main ones; unknown names raise ValueError).
+        summary_only: When true, return aggregate statistics instead of individual hit rows.
     """
     hits = _load_hits(hits_path, obs_id)
     selected = hits.query(query) if query else hits
     if sort_by:
         selected = selected.sort_values(sort_by, ascending=ascending)
-    return {
+
+    out: dict[str, Any] = {
         'n_total': len(hits),
         'n_selected': len(selected),
-        'columns_available': list(hits.columns),
-        'hits': _records(selected, columns, limit),
     }
+    if columns is None:
+        out['columns_available'] = list(hits.columns)
+    if summary_only:
+        out['summary'] = _summarize_hits(selected)
+        return out
+
+    start = max(offset, 0)
+    lim = max(limit, 0)
+    rows = _records(selected, columns, limit=lim, offset=start)
+    out.update({
+        'offset': start,
+        'limit': lim,
+        'has_more': (start + len(rows)) < len(selected),
+        'hits': rows,
+    })
+    return out
+
+
+@_tool(annotations=_READ_ONLY)
+def query_database(db_path: str, query: str | None = None, obs_ids: list[str] | None = None,
+                   sort_by: str = 'snr', ascending: bool = False, offset: int = 0, limit: int = 20,
+                   columns: list[str] | None = None, summary_only: bool = False) -> dict[str, Any]:
+    """Query hits across multiple (or all) observations in a hit database.
+
+    Args:
+        db_path: Path to a hit database (.hitdb Parquet directory or HDF5 file).
+        query: Optional pandas query expression, e.g. "snr > 25 and abs(drift_rate) > 0.05".
+        obs_ids: Optional subset of observation IDs to query (default: all observations).
+        sort_by: Column to sort results by (default 'snr').
+        ascending: Sort order.
+        offset: Row offset for pagination.
+        limit: Maximum number of rows to return.
+        columns: Columns to return (default: obs_id plus the main hit columns).
+        summary_only: Return aggregate statistics (including per-observation counts) instead of rows.
+    """
+    from hyperseti.io import HitDatabase
+    p = _check_path(db_path)
+    with HitDatabase(str(p), mode='r') as db:
+        df = db.query(query, obs_ids=obs_ids) if query else db.to_dataframe(obs_ids=obs_ids)
+
+    if sort_by and len(df):
+        df = df.sort_values(sort_by, ascending=ascending)
+
+    out: dict[str, Any] = {'n_selected': len(df)}
+    if columns is None:
+        out['columns_available'] = list(df.columns)
+    if summary_only:
+        out['summary'] = _summarize_hits(df)
+        return out
+
+    default_cols = ['obs_id', *[c for c in DEFAULT_HIT_COLUMNS if c != 'hit_index']]
+    use_cols = columns if columns is not None else [c for c in default_cols if c in df.columns]
+    start = max(offset, 0)
+    lim = max(limit, 0)
+    rows = _records(df, use_cols, limit=lim, offset=start)
+    out.update({
+        'offset': start,
+        'limit': lim,
+        'has_more': (start + len(rows)) < len(df),
+        'hits': rows,
+    })
+    return out
 
 
 @_tool(annotations=_READ_ONLY)
@@ -433,20 +1006,91 @@ def list_observations(db_path: str) -> dict[str, Any]:
     return {'format': fmt, 'observations': json.loads(summary.to_json(orient='records', double_precision=10))}
 
 
-@_tool(name='screen_hits', annotations=_READ_ONLY)
+@_tool(annotations=_READ_ONLY)
+def inspect_observation(db_path: str, obs_id: str) -> dict[str, Any]:
+    """Inspect the stored pipeline config and provenance metadata of one observation in a hit database.
+
+    Args:
+        db_path: Path to a hit database (.hitdb directory or HDF5 file).
+        obs_id: Observation ID inside the database.
+    """
+    from hyperseti.io import HitDatabase
+    with HitDatabase(str(_check_path(db_path)), mode='r') as db:
+        if obs_id not in db.list_obs():
+            raise KeyError(f"Observation {obs_id!r} not in {db_path}. Available: {db.list_obs()}")
+        cfg = db.get_obs_config(obs_id)
+        meta = db.get_obs_metadata(obs_id)
+        n_hits = len(db.get_obs(obs_id))
+        fmt = db.format
+    return {
+        'obs_id': obs_id,
+        'format': fmt,
+        'n_hits': n_hits,
+        'metadata': meta,
+        'config_yaml': yaml.safe_dump(cfg, sort_keys=False) if cfg else None,
+    }
+
+
+@_tool(annotations=_DESTRUCTIVE)
+def manage_database(db_path: str, action: Literal['remove_obs', 'convert'],
+                    obs_id: str | None = None, output_path: str | None = None,
+                    format: Literal['parquet', 'hdf5'] = 'parquet',
+                    overwrite: bool = False) -> dict[str, Any]:
+    """Manage a hit database: remove an observation or convert between Parquet and HDF5 layouts.
+
+    Args:
+        db_path: Path to the source hit database.
+        action: 'remove_obs' deletes obs_id from db_path; 'convert' copies db_path to output_path
+            in the chosen format.
+        obs_id: Observation ID to remove (required for action='remove_obs').
+        output_path: Destination path (required for action='convert').
+        format: Target format for action='convert': 'parquet' (default) or 'hdf5'.
+        overwrite: Allow replacing existing observations in output_path when converting.
+    """
+    from hyperseti.io.hit_db import HitDatabase, convert_hit_database
+    src = _check_path(db_path)
+    if action == 'remove_obs':
+        if not obs_id:
+            raise ValueError("obs_id is required for action='remove_obs'")
+        with HitDatabase(str(src), mode='a') as db:
+            if obs_id not in db.list_obs():
+                raise KeyError(f"Observation {obs_id!r} not in {src}. Available: {db.list_obs()}")
+            db.remove_obs(obs_id)
+            remaining = db.list_obs()
+        return {'action': 'remove_obs', 'removed': obs_id, 'remaining_observations': remaining}
+
+    if not output_path:
+        raise ValueError("output_path is required for action='convert'")
+    dst = _check_output(output_path, overwrite)
+    n_obs = convert_hit_database(str(src), str(dst), format=format, overwrite_obs=overwrite)
+    return {'action': 'convert', 'source': str(src), 'output_path': str(dst),
+            'format': format, 'n_observations': n_obs}
+
+
+@_tool(name='screen_hits', annotations=_WRITES)
 def screen_hits_tool(hits_path: str, rules: str = 'gbt_seticore2', telescope: str | None = None,
-                     obs_id: str | None = None, limit: int = 20) -> dict[str, Any]:
-    """Apply RFI screening rules to a hit table and report what passes (does not change the file).
+                     obs_id: str | None = None, limit: int = 20, offset: int = 0,
+                     include_failing: bool = False, output_path: str | None = None,
+                     overwrite: bool = False) -> dict[str, Any]:
+    """Apply RFI screening rules to a hit table and report what passes.
+
+    Adds human-readable ``screen_flag_names`` on returned hits and optionally saves the
+    screened table to a .csv file or hit database (.hitdb).
 
     Args:
         hits_path: Hit table (.csv or hit database).
         rules: Bundled rule set ('gbt_seticore2', 'multibeam') or a YAML rules file.
         telescope: Telescope name or sigproc id; default is the telescope_id column.
         obs_id: Observation in a hit database.
-        limit: Number of passing hits to return.
+        limit: Number of passing (or failing) hits to return.
+        offset: Row offset for pagination.
+        include_failing: Also return the top failing hits with their decoded flag names.
+        output_path: Optional .csv or .hitdb path to save the full screened hit table (with
+            screen_pass and screen_flags columns).
+        overwrite: Replace an existing output_path or observation in a hit database.
 
     Returns:
-        n_hits, n_pass, the number of hits failing each rule, and the top passing hits.
+        n_hits, n_pass, n_failing_by_rule, passing_hits (and optionally failing_hits, output_path).
     """
     from hyperseti.screening import SCREEN_FLAGS, screen_hits
     hits = _load_hits(hits_path, obs_id)
@@ -454,65 +1098,324 @@ def screen_hits_tool(hits_path: str, rules: str = 'gbt_seticore2', telescope: st
     screened = screen_hits(hits, rule_arg, telescope=telescope)
     flags = screened['screen_flags'].astype(int)
     passing = screened[screened['screen_pass']].sort_values('snr', ascending=False)
-    return {
+
+    saved_path = None
+    if output_path is not None:
+        saved_path = _save_hit_table(screened, output_path, overwrite,
+                                     source_hits_path=hits_path, obs_id=obs_id)
+
+    res: dict[str, Any] = {
         'n_hits': len(screened),
         'n_pass': len(passing),
         'n_failing_by_rule': {name: int(((flags & bit) > 0).sum()) for name, bit in SCREEN_FLAGS.items()},
-        'passing_hits': _records(passing, limit=limit),
+        'passing_hits': _annotate_screen_flags(_records(passing, limit=limit, offset=offset)),
     }
+    if include_failing:
+        failing = screened[~screened['screen_pass']].sort_values('snr', ascending=False)
+        res['failing_hits'] = _annotate_screen_flags(_records(failing, limit=limit, offset=offset))
+    if saved_path is not None:
+        res['output_path'] = saved_path
+    return res
+
+
+@_tool(name='classify_hits', annotations=_WRITES)
+def classify_hits_tool(hits_path: str, catalogs: str | list[str] | None = 'satellites',
+                       telescope: str | None = None, obs_id: str | None = None,
+                       drift_tol: float = 0.05, comb_gap_mhz: float = 1.0,
+                       sparse_gap_khz: float = 50.0, spacing_tol_hz: float = 15.0,
+                       limit: int = 20, offset: int = 0, output_path: str | None = None,
+                       overwrite: bool = False) -> dict[str, Any]:
+    """Run Stage 2 component grouping, Stokes-I morphology classification, and RFI source ID (CPU only).
+
+    Non-destructively annotates a hit table with component_id, signal_class, rfi_source,
+    rfi_category, and rfi_source_confidence. Use this to re-classify existing hit tables or
+    match against additional catalogs (e.g. ['satellites', 'spacecraft'] or a custom YAML/CSV).
+
+    Args:
+        hits_path: Hit table (.csv or hit database).
+        catalogs: Bundled catalog name ('satellites', 'spacecraft'), YAML/CSV path, list of
+            these, or None to skip RFI source matching.
+        telescope: Telescope name or sigproc id; default is the telescope_id column.
+        obs_id: Observation in a hit database.
+        drift_tol: Base drift-rate tolerance (Hz/s) for component grouping.
+        comb_gap_mhz: Max frequency gap (MHz) for cross-gulp comb stitching.
+        sparse_gap_khz: Max separation (kHz) for sparse same-drift multi-tone groups.
+        spacing_tol_hz: Comb-spacing tolerance (Hz) for cross-gulp comb stitching.
+        limit: Number of top hits (by descending S/N) to return.
+        offset: Row offset for pagination.
+        output_path: Optional .csv or .hitdb path to save the classified hit table.
+        overwrite: Replace an existing output_path or observation in a hit database.
+
+    Returns:
+        n_hits, n_components, signal_classes, rfi_sources, rfi_categories, paginated hits,
+        and output_path when saved.
+    """
+    from hyperseti.classify import classify_hits
+    hits = _load_hits(hits_path, obs_id)
+    cat_arg = _resolve_catalog_arg(catalogs)
+    classified = classify_hits(
+        hits,
+        catalogs=cat_arg,
+        telescope=telescope,
+        drift_tol=drift_tol,
+        comb_gap_mhz=comb_gap_mhz,
+        sparse_gap_khz=sparse_gap_khz,
+        spacing_tol_hz=spacing_tol_hz,
+    )
+    ordered = classified.sort_values('snr', ascending=False) if 'snr' in classified.columns else classified
+
+    saved_path = None
+    if output_path is not None:
+        saved_path = _save_hit_table(classified, output_path, overwrite,
+                                     source_hits_path=hits_path, obs_id=obs_id)
+
+    start = max(offset, 0)
+    lim = max(limit, 0)
+    rows = _records(ordered, limit=lim, offset=start)
+    src_series = classified['rfi_source'].fillna('').astype(str)
+    cat_series = classified['rfi_category'].fillna('').astype(str)
+    matched_src = src_series[src_series != '']
+    matched_cat = cat_series[cat_series != '']
+
+    res: dict[str, Any] = {
+        'n_hits': len(classified),
+        'n_components': int(classified['component_id'].nunique()) if len(classified) else 0,
+        'signal_classes': {str(k): int(v) for k, v in classified['signal_class'].astype(str).value_counts().items()},
+        'rfi_sources': {str(k): int(v) for k, v in matched_src.value_counts().items()},
+        'rfi_categories': {str(k): int(v) for k, v in matched_cat.value_counts().items()},
+        'offset': start,
+        'limit': lim,
+        'has_more': (start + len(rows)) < len(ordered),
+        'hits': rows,
+    }
+    if saved_path is not None:
+        res['output_path'] = saved_path
+    return res
 
 
 @_tool(annotations=_READ_ONLY)
-async def plot_hit(data_path: str, hits_path: str, hit_index: int = 0, obs_id: str | None = None,
+async def plot_hit(hits_path: str, data_path: str | None = None, hit_index: int | None = None,
+                   f_start_mhz: float | None = None, obs_id: str | None = None,
                    plot: Literal['waterfall', 'dedoppler', 'ddsk', 'dual', 'triple'] = 'dual',
-                   padding: int = 128) -> Image:
+                   padding: int = 128, dpi: int = 100, save_path: str | None = None,
+                   overwrite: bool = False) -> Image | dict[str, Any]:
     """Plot a postage stamp of one hit as a PNG image (works without a GPU).
 
+    Target a hit by ``hit_index`` (default 0) or by nearest frequency ``f_start_mhz``.
+    If ``data_path`` is omitted and ``hits_path`` is a hit database, resolves the stored
+    input file path automatically. If ``save_path`` is given, writes the PNG to disk and
+    returns its path, byte size, and plotted hit metadata instead of base64 image tokens.
+
     Args:
-        data_path: The .h5 or .fil file the hits were found in.
         hits_path: Hit table (.csv or hit database).
+        data_path: The .h5 or .fil file the hits were found in (optional for hit databases
+            that record input_filepath).
         hit_index: The hit's hit_index (row in the stored table, as read_hits reports it).
+        f_start_mhz: Optional frequency (MHz) to pick the nearest hit instead of hit_index.
         obs_id: Observation in a hit database.
         plot: 'waterfall', 'dedoppler', 'ddsk', 'dual' (waterfall + dedoppler) or 'triple'.
         padding: Channels shown on each side of the hit.
+        dpi: PNG resolution (lower dpi reduces image payload size; default 100).
+        save_path: Optional PNG path on disk (avoids returning base64 image tokens).
+        overwrite: Replace an existing save_path.
     """
     from hyperseti.hit_browser import HitBrowser
     from hyperseti.io import load_data
-    from matplotlib import pyplot as plt
 
     hits = _load_hits(hits_path, obs_id)
-    if not 0 <= hit_index < len(hits):
-        raise IndexError(f"hit_index {hit_index} is out of range: the table has {len(hits)} hits")
-    data = _check_path(data_path)
+    if len(hits) == 0:
+        raise IndexError("Cannot plot: the hit table is empty (0 hits)")
+    if f_start_mhz is not None:
+        idx = int((hits['f_start'] - f_start_mhz).abs().idxmin())
+    else:
+        idx = 0 if hit_index is None else hit_index
+    if not 0 <= idx < len(hits):
+        raise IndexError(f"hit_index {idx} is out of range: the table has {len(hits)} hits")
+    data = _resolve_data_path(hits_path, data_path, obs_id)
+    if save_path is not None:
+        _check_flat_output(save_path, overwrite)
 
-    def _plot() -> bytes:
+    def _plot() -> Image | dict[str, Any]:
         with HitBrowser(load_data(data), hits) as hb:
-            fig, _ = hb.view_hit(hit_index, padding=padding, plot=plot, overlay_hit=True)
-            buf = io.BytesIO()
-            fig.savefig(buf, format='png', dpi=100, bbox_inches='tight')
-            plt.close(fig)
-            return buf.getvalue()
+            fig, _ = hb.view_hit(idx, padding=padding, plot=plot, overlay_hit=True)
+            out = _finalize_figure(fig, dpi=dpi, save_path=save_path, overwrite=overwrite)
+            if isinstance(out, dict):
+                row = hits.iloc[idx]
+                out['hit_index'] = int(idx)
+                if 'f_start' in hits.columns:
+                    out['f_start'] = float(row['f_start'])
+            return out
 
-    return Image(data=await anyio.to_thread.run_sync(_plot), format='png')
+    return await anyio.to_thread.run_sync(_plot)
 
 
-@_tool(annotations=_WRITES)
-def convert_hits(hits_path: str, data_path: str, to: Literal['dat', 'hits', 'stamps'],
-                 output_path: str | None = None, obs_id: str | None = None,
-                 overwrite: bool = False) -> dict[str, Any]:
-    """Convert a hit table to turboSETI .dat, seticore .hits or hyperseti stamps (.stamps.h5).
+@_tool(annotations=_READ_ONLY)
+async def plot_spectrum(data_path: str, f_min_mhz: float | None = None,
+                        f_max_mhz: float | None = None,
+                        reduce: Literal['mean', 'max', 'std'] = 'mean',
+                        beam_id: int = 0, log: bool = False,
+                        hits_path: str | None = None, obs_id: str | None = None,
+                        dpi: int = 100, save_path: str | None = None,
+                        overwrite: bool = False) -> Image | dict[str, Any]:
+    """Plot a 1D bandpass / time-reduced spectrum of a .h5 or .fil file (works without a GPU).
+
+    Useful for inspecting bandpass shape, coarse-channel rolloff, DC spikes, and RFI bands
+    before running a search, or overlaying hits on a frequency sub-band.
+
+    Args:
+        data_path: Path to the .h5 or .fil spectrometer file.
+        f_min_mhz: Optional lower frequency bound (MHz) to slice before plotting.
+        f_max_mhz: Optional upper frequency bound (MHz) to slice before plotting.
+        reduce: Time reduction: 'mean' (default), 'max', or 'std'.
+        beam_id: Beam index to plot (default 0).
+        log: Use a log y-axis scale.
+        hits_path: Optional hit table (.csv or hit database) to overlay as vertical lines.
+        obs_id: Observation in a hit database (when hits_path is a multi-obs database).
+        dpi: PNG resolution (default 100).
+        save_path: Optional PNG path on disk (avoids returning base64 image tokens).
+        overwrite: Replace an existing save_path.
+    """
+    from hyperseti.io import load_data
+    from hyperseti.plotting import overlay_hits, plot_spectrum as _plot_spectrum
+
+    data = _check_path(data_path)
+    hits = _load_hits(hits_path, obs_id) if hits_path is not None else None
+    if save_path is not None:
+        _check_flat_output(save_path, overwrite)
+
+    def _render() -> Image | dict[str, Any]:
+        ds = load_data(data)
+        try:
+            if f_min_mhz is not None or f_max_mhz is not None:
+                f = ds.scales['frequency']
+                fch1, foff = _to_float(f.val_start), _to_float(f.val_step)
+                n_chan = int(ds.data.shape[ds.dims.index('frequency')])
+                f_edges = sorted([fch1, fch1 + foff * (n_chan - 1)])
+                lo = f_edges[0] if f_min_mhz is None else f_min_mhz
+                hi = f_edges[1] if f_max_mhz is None else f_max_mhz
+                sub = ds.sel_freq(lo, hi, space='cpu')
+            else:
+                sub = ds
+            fig, ax = _plot_spectrum(sub, xaxis='frequency', beam_id=beam_id,
+                                     reduce=reduce, fbin='auto', log=log)
+            if hits is not None and len(hits):
+                f = sub.scales['frequency']
+                fch1, foff = _to_float(f.val_start), _to_float(f.val_step)
+                n_chan = int(sub.shape[sub.dims.index('frequency')])
+                lo_f, hi_f = sorted([fch1, fch1 + foff * max(n_chan - 1, 0)])
+                in_band = hits[(hits['f_start'] >= lo_f) & (hits['f_start'] <= hi_f)]
+                if len(in_band):
+                    overlay_hits(in_band, ax=ax)
+            return _finalize_figure(fig, dpi=dpi, save_path=save_path, overwrite=overwrite)
+        finally:
+            ds.close()
+
+    return await anyio.to_thread.run_sync(_render)
+
+
+@_tool(annotations=_READ_ONLY)
+async def plot_event(events_path: str, data_paths: list[str], pattern: str = 'ABACAD',
+                     event_id: int = 0, padding: int = 128, dpi: int = 100,
+                     save_path: str | None = None, overwrite: bool = False) -> Image | dict[str, Any]:
+    """Plot a stacked ON/OFF cadence waterfall for one candidate event (works without a GPU).
+
+    Args:
+        events_path: Path to an events .csv file (written by search_cadence or find_cadence_events).
+        data_paths: The cadence .h5 or .fil files in observing order.
+        pattern: Cadence pattern, one letter per file; 'A' marks ON scans.
+        event_id: Event ID to plot (default 0).
+        padding: Channels shown on each side of the event.
+        dpi: PNG resolution (default 100).
+        save_path: Optional PNG path on disk (avoids returning base64 image tokens).
+        overwrite: Replace an existing save_path.
+    """
+    import pandas as pd
+    from hyperseti.cadence import Scan
+    from hyperseti.io import load_data
+    from hyperseti.plotting import plot_event as _plot_event
+
+    ev_path = _check_path(events_path)
+    files = [_check_path(p) for p in data_paths]
+    if len(pattern) != len(files):
+        raise ValueError(f"Cadence pattern {pattern!r} has {len(pattern)} entries for {len(files)} files")
+    if save_path is not None:
+        _check_flat_output(save_path, overwrite)
+
+    def _render() -> Image | dict[str, Any]:
+        events = pd.read_csv(ev_path)
+        if len(events) == 0:
+            raise ValueError(f"{ev_path} contains 0 events")
+        if event_id not in set(events['event_id']):
+            avail = sorted(int(x) for x in events['event_id'].unique())
+            raise IndexError(f"event_id {event_id} not found; available: {avail}")
+        scans: list[Scan] = []
+        for fpath, letter in zip(files, pattern):
+            ds = load_data(fpath)
+            try:
+                scans.append(Scan.from_data_array(pd.DataFrame(), ds, is_on=(letter == 'A')))
+            finally:
+                ds.close()
+        fig, _ = _plot_event(events, scans, event_id=event_id, padding=padding)
+        return _finalize_figure(fig, dpi=dpi, save_path=save_path, overwrite=overwrite)
+
+    return await anyio.to_thread.run_sync(_render)
+
+
+@_tool(annotations=_READ_ONLY)
+async def plot_summary(hits_path: str, kind: Literal['hits', 'screening'] = 'hits',
+                       obs_id: str | None = None, dpi: int = 100,
+                       save_path: str | None = None, overwrite: bool = False) -> Image | dict[str, Any]:
+    """Plot a summary diagnostic figure for a hit table (works without a GPU).
 
     Args:
         hits_path: Hit table (.csv or hit database).
-        data_path: The .h5 or .fil file the hits were found in.
+        kind: 'hits' (S/N, drift-rate, frequency distributions) or 'screening' (pass/fail by rule).
+        obs_id: Observation in a hit database.
+        dpi: PNG resolution (default 100).
+        save_path: Optional PNG path on disk.
+        overwrite: Replace an existing save_path.
+    """
+    from hyperseti.plotting import plot_hit_summary, plot_screening_summary
+
+    hits = _load_hits(hits_path, obs_id)
+    if len(hits) == 0:
+        raise ValueError("Cannot plot summary: the hit table is empty (0 hits)")
+    if save_path is not None:
+        _check_flat_output(save_path, overwrite)
+
+    def _render() -> Image | dict[str, Any]:
+        if kind == 'screening':
+            if 'screen_flags' not in hits.columns:
+                raise ValueError("Hit table has no 'screen_flags' column; run screen_hits first")
+            fig, _ = plot_screening_summary(hits)
+        else:
+            fig, _ = plot_hit_summary(hits)
+        return _finalize_figure(fig, dpi=dpi, save_path=save_path, overwrite=overwrite)
+
+    return await anyio.to_thread.run_sync(_render)
+
+
+@_tool(annotations=_WRITES)
+def convert_hits(hits_path: str, to: Literal['dat', 'hits', 'stamps'],
+                 data_path: str | None = None, output_path: str | None = None,
+                 obs_id: str | None = None, overwrite: bool = False) -> dict[str, Any]:
+    """Convert a hit table to turboSETI .dat, seticore .hits or hyperseti stamps (.stamps.h5).
+
+    If ``data_path`` is omitted and ``hits_path`` is a hit database, resolves the stored
+    input file path automatically.
+
+    Args:
+        hits_path: Hit table (.csv or hit database).
         to: Output format.
+        data_path: The .h5 or .fil file the hits were found in (optional for hit databases
+            that record input_filepath).
         output_path: Output file; default is the data file name with the new extension,
             next to the data file.
         obs_id: Observation in a hit database.
         overwrite: Replace an existing output file.
     """
     from hyperseti.convert import convert
-    data = _check_path(data_path)
+    data = _resolve_data_path(hits_path, data_path, obs_id)
     if output_path is None:
         stem = data.name.rsplit('.', 1)[0]
         output_path = str(data.parent / (stem + {'dat': '.dat', 'hits': '.hits', 'stamps': '.stamps.h5'}[to]))
@@ -524,48 +1427,159 @@ def convert_hits(hits_path: str, data_path: str, to: Literal['dat', 'hits', 'sta
 
 
 @_tool(annotations=_WRITES)
-async def search_cadence(paths: list[str], preset: str = 'cadence', pattern: str = 'ABACAD',
+async def find_cadence_events(data_paths: list[str], db_path: str | None = None,
+                              obs_ids: list[str] | None = None,
+                              hits_paths: list[str] | None = None,
+                              pattern: str = 'ABACAD',
+                              method: Literal['seticore', 'hdbscan'] = 'seticore',
+                              method_kwargs: dict[str, Any] | None = None,
+                              events_out: str | None = None, overwrite: bool = False,
+                              max_events: int = 20) -> dict[str, Any]:
+    """Run ON/OFF cadence event search on existing hit tables or a hit database (CPU only, no GPU).
+
+    Use this to compare cadence methods ('seticore' vs 'hdbscan') or tune method_kwargs
+    without re-running the GPU dedoppler search.
+
+    Args:
+        data_paths: Spectrometer .h5 or .fil files in observing order (headers only are read).
+        db_path: Hit database holding the scans' hit tables (mutually exclusive with hits_paths).
+        obs_ids: Observation IDs in db_path matching data_paths (default: basenames of data_paths).
+        hits_paths: Per-scan .csv hit tables matching data_paths (mutually exclusive with db_path).
+        pattern: Cadence pattern, one letter per file; 'A' marks ON scans.
+        method: Event search: 'seticore' or 'hdbscan'.
+        method_kwargs: Optional keyword arguments for the chosen event search class.
+        events_out: Optional .csv path to save all found events (useful for plot_event).
+        overwrite: Replace an existing events_out file.
+        max_events: Maximum number of event rows to return.
+
+    Returns:
+        n_events, event rows, per-scan hit counts, and events_out.
+    """
+    from hyperseti.cadence import Scan, find_events
+    from hyperseti.io import HitDatabase, load_data
+
+    if (db_path is None) == (hits_paths is None):
+        raise ValueError("Provide exactly one of db_path or hits_paths")
+    files = [_check_path(p) for p in data_paths]
+    if len(pattern) != len(files):
+        raise ValueError(f"Cadence pattern {pattern!r} has {len(pattern)} entries for {len(files)} files")
+    if hits_paths is not None and len(hits_paths) != len(files):
+        raise ValueError(f"hits_paths has {len(hits_paths)} entries for {len(files)} data_paths")
+    if obs_ids is not None and len(obs_ids) != len(files):
+        raise ValueError(f"obs_ids has {len(obs_ids)} entries for {len(files)} data_paths")
+
+    db_p = _check_path(db_path) if db_path else None
+    hp_list = [_check_path(h) for h in hits_paths] if hits_paths else None
+    ev_out = _check_flat_output(events_out, overwrite) if events_out else None
+
+    def _run() -> dict[str, Any]:
+        scans: list[Scan] = []
+        scan_rows: list[dict[str, Any]] = []
+        if db_p is not None:
+            with HitDatabase(str(db_p), mode='r') as db:
+                ids = obs_ids or [f.name for f in files]
+                tables = [db.get_obs(oid) for oid in ids]
+        else:
+            tables = [_load_hits(str(h), obs_id=None) for h in hp_list]
+
+        for idx, (fpath, letter, table) in enumerate(zip(files, pattern, tables)):
+            ds = load_data(fpath)
+            try:
+                scans.append(Scan.from_data_array(table, ds, is_on=(letter == 'A')))
+            finally:
+                ds.close()
+            scan_rows.append({
+                'scan_idx': idx,
+                'role': 'ON' if letter == 'A' else 'OFF',
+                'filename': fpath.name,
+                'n_hits': len(table),
+            })
+
+        events = find_events(scans, method=method, **(method_kwargs or {}))
+        if ev_out is not None:
+            events.to_csv(ev_out, index=False)
+        n_events = int(events['event_id'].nunique()) if len(events) else 0
+        cols = [c for c in ['event_id', 'scan_idx', 'filename', *DEFAULT_HIT_COLUMNS[1:]] if c in events.columns]
+        return {
+            'method': method,
+            'scans': scan_rows,
+            'n_events': n_events,
+            'events': _records(events, cols, limit=max_events) if len(events) else [],
+            'events_out': str(ev_out) if ev_out else None,
+        }
+
+    return await anyio.to_thread.run_sync(_run)
+
+
+@_tool(annotations=_WRITES)
+async def search_cadence(paths: list[str], preset: str = 'cadence', config_path: str | None = None,
+                         pattern: str = 'ABACAD',
                          method: Literal['seticore', 'hdbscan'] = 'seticore',
+                         method_kwargs: dict[str, Any] | None = None,
+                         off_threshold: float | None = None,
                          overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
-                         db_out: str | None = None, max_events: int = 20, gpu_id: int = 0) -> dict[str, Any]:
+                         db_out: str | None = None, events_out: str | None = None,
+                         overwrite: bool = False, max_events: int = 20, gpu_id: int = 0,
+                         ctx: Context | None = None) -> dict[str, Any]:
     """Search an ON/OFF cadence of files and find events seen in ON scans only (needs a GPU).
 
     Args:
         paths: Data files in observing order.
         preset: Config preset; 'cadence' or 'gbt' (adds Green Bank RFI screening).
+        config_path: Optional YAML config (replaces the preset).
         pattern: Cadence pattern, one letter per file; 'A' marks ON scans.
         method: Event search: 'seticore' (per-hit ON/OFF windows) or 'hdbscan' (clustering).
+        method_kwargs: Optional keyword arguments for the chosen event search class.
+        off_threshold: Optional lower S/N threshold for OFF scans to veto weak RFI.
         overrides: Flat config overrides, e.g. {"max_dd": 4.0}.
         set_values: Any config option by dotted key, e.g. {"hitsearch.threshold": 15}.
         db_out: Optional hit database (e.g. cadence.hitdb) to save every scan's hits to.
+        events_out: Optional .csv path to save all found events (can be passed to plot_event).
+        overwrite: Replace existing observations in db_out or an existing events_out file.
         max_events: Number of event rows to return.
         gpu_id: GPU to use.
 
     Returns:
-        A per-scan summary, n_events and the event rows (one row per event and ON scan).
+        A per-scan summary, n_events, the event rows, db_out, events_out, and elapsed_s.
     """
     _require_gpu()
     files = [str(_check_path(p)) for p in paths]
-    out = str(_check_output(db_out, overwrite=False)) if db_out else None
+    pipeline_config = _pipeline_config(preset, config_path)
+    out = str(_check_output(db_out, overwrite=overwrite)) if db_out else None
+    ev_out = _check_flat_output(events_out, overwrite=overwrite) if events_out else None
+    if out is not None and not overwrite:
+        from hyperseti.survey import _check_existing_obs
+        _check_existing_obs(out, files, overwrite_obs=False)
+
+    await _report_progress(ctx, 0, len(files), f"Starting {pattern} cadence search ({len(files)} scans)")
 
     def _search() -> dict[str, Any]:
         t0 = time.perf_counter()
         with _gpu_lock:
-            res = hyperseti.find_et_cadence(files, preset, pattern=pattern, method=method,
-                                            db_out=out, gpu_id=gpu_id, verbose=False,
+            res = hyperseti.find_et_cadence(files, pipeline_config, pattern=pattern, method=method,
+                                            method_kwargs=method_kwargs,
+                                            off_threshold=off_threshold,
+                                            db_out=out, overwrite_obs=overwrite,
+                                            gpu_id=gpu_id, verbose=False,
                                             set_values=set_values, **(overrides or {}))
         events, _ = res
+        if ev_out is not None:
+            events.to_csv(ev_out, index=False)
         n_events = int(events['event_id'].nunique()) if len(events) else 0
+        cols = [c for c in ['event_id', 'scan_idx', 'filename', *DEFAULT_HIT_COLUMNS[1:]] if c in events.columns]
         return {
             'scans': json.loads(res.summary().to_json(orient='records', double_precision=10)),
             'n_events': n_events,
-            'events': _records(events, ['event_id', 'scan_idx', 'filename', *DEFAULT_HIT_COLUMNS[1:]],
-                               max_events),
+            'events': _records(events, cols, limit=max_events) if len(events) else [],
             'db_out': out,
+            'events_out': str(ev_out) if ev_out else None,
             'elapsed_s': round(time.perf_counter() - t0, 2),
         }
 
-    return await anyio.to_thread.run_sync(_search)
+    result = await anyio.to_thread.run_sync(_search)
+    await _report_progress(ctx, len(files), len(files),
+                           f"Cadence done: {result['n_events']} events in {result['elapsed_s']}s")
+    return result
 
 
 # ---------------------------------------------------------------- resources
@@ -591,11 +1605,115 @@ def hit_table_columns() -> str:
     return resources.files('hyperseti').joinpath('io', 'hit_db_schema.yml').read_text()
 
 
+@mcp.resource('hyperseti://screening/rules', mime_type='application/yaml',
+              description='List of bundled RFI screening rule sets')
+def screening_rules_list() -> str:
+    return yaml.safe_dump({'bundled_rules': _bundled_rules()}, sort_keys=False)
+
+
+@mcp.resource('hyperseti://screening/rules/{name}', mime_type='application/yaml',
+              description='Full YAML definition of a bundled screening rule set')
+def screening_rule_detail(name: str) -> str:
+    from hyperseti.screening import RULES_DIR
+    avail = _bundled_rules()
+    if name not in avail:
+        raise ResourceNotFoundError(f"Unknown rule set {name!r}; choose from {avail}")
+    return (Path(RULES_DIR) / f'{name}.yaml').read_text()
+
+
+@mcp.resource('hyperseti://preflag/files', mime_type='application/yaml',
+              description='List of bundled preflag frequency-mask files')
+def preflag_files_list() -> str:
+    return yaml.safe_dump({'bundled_preflag_files': _bundled_flags()}, sort_keys=False)
+
+
+@mcp.resource('hyperseti://preflag/files/{name}', mime_type='application/yaml',
+              description='Full YAML definition of a bundled preflag file')
+def preflag_file_detail(name: str) -> str:
+    from hyperseti.preflag import FLAGS_DIR
+    avail = _bundled_flags()
+    if name not in avail:
+        raise ResourceNotFoundError(f"Unknown preflag file {name!r}; choose from {avail}")
+    return (Path(FLAGS_DIR) / f'{name}.yaml').read_text()
+
+
+@mcp.resource('hyperseti://catalogs', mime_type='application/yaml',
+              description='List of bundled known-carrier RFI/spacecraft catalogs and morphology signal classes')
+def catalogs_list() -> str:
+    from hyperseti.classify import SIGNAL_CLASSES
+    return yaml.safe_dump({
+        'bundled_catalogs': _bundled_catalogs(),
+        'signal_classes': list(SIGNAL_CLASSES),
+    }, sort_keys=False)
+
+
+@mcp.resource('hyperseti://catalogs/{name}', mime_type='application/yaml',
+              description='Full YAML definition of a bundled known-carrier catalog')
+def catalog_detail(name: str) -> str:
+    from hyperseti.classify import CATALOGS_DIR
+    avail = _bundled_catalogs()
+    if name not in avail:
+        raise ResourceNotFoundError(f"Unknown catalog {name!r}; choose from {avail}")
+    return (Path(CATALOGS_DIR) / f'{name}.yaml').read_text()
+
+
+# ---------------------------------------------------------------- prompts
+
+@mcp.prompt(name='search_single_file',
+            description='Guided workflow to inspect, search, classify, screen, and plot hits in one file')
+def prompt_search_single_file(path: str, max_dd: float = 4.0, threshold: float = 20.0) -> str:
+    return (
+        f"Search the radio spectrometer file {path} for narrowband drifting signals:\n"
+        f"1. Call hyperseti_status to verify GPU availability and free memory.\n"
+        f"2. Call inspect_file on {path} (with max_dd={max_dd}) to check shape, channel width, "
+        f"telescope, coarse channels, and GPU memory estimate (optionally call plot_spectrum to inspect bandpass/RFI).\n"
+        f"3. Call get_config (preset='gbt' for Green Bank, otherwise 'standard') with "
+        f"overrides={{'max_dd': {max_dd}, 'threshold': {threshold}}} to validate settings and review the pipeline flow.\n"
+        f"4. Call run_search and save results to a .hitdb database (comb blanking and Stage 2 "
+        f"morphology/RFI classification run by default).\n"
+        f"5. Summarize the hits with read_hits(summary_only=True) to review signal_classes and rfi_sources, "
+        f"optionally run classify_hits(catalogs=['satellites', 'spacecraft']) or screen_hits, "
+        f"and inspect the highest-S/N passing hit with plot_hit."
+    )
+
+
+@mcp.prompt(name='search_cadence',
+            description='Guided ON/OFF cadence workflow (ABACAD) with event plotting')
+def prompt_search_cadence(directory: str, pattern: str = 'ABACAD') -> str:
+    return (
+        f"Run an ON/OFF ({pattern}) cadence SETI search on the files in {directory}:\n"
+        f"1. Call hyperseti_status and list_files(directory={directory!r}) to locate the cadence scans.\n"
+        f"2. Call inspect_file on the first scan to verify observing parameters and telescope.\n"
+        f"3. Order the scans by observing time and call search_cadence with preset='gbt' (for GBT) "
+        f"or 'cadence', saving both db_out and events_out.\n"
+        f"4. If events are found, call plot_event for the top candidate(s). "
+        f"To compare seticore vs hdbscan or tune tolerances without re-running GPU search, "
+        f"call find_cadence_events on db_out."
+    )
+
+
+@mcp.prompt(name='triage_hits',
+            description='CPU-only workflow to classify, filter, screen, and visually inspect existing hits')
+def prompt_triage_hits(hits_path: str, data_path: str | None = None) -> str:
+    data_note = f" (from {data_path})" if data_path else ""
+    return (
+        f"Triage existing hits in {hits_path}{data_note} without using a GPU:\n"
+        f"1. If {hits_path} is a hit database, call list_observations first.\n"
+        f"2. Call read_hits(summary_only=True) to understand the hit count, S/N, drift, comb, "
+        f"and signal_class / rfi_source distributions.\n"
+        f"3. Call classify_hits (e.g. catalogs=['satellites', 'spacecraft']) if morphology or RFI "
+        f"source ID columns are missing or you want to test additional catalogs.\n"
+        f"4. Call screen_hits with include_failing=True to see which RFI rules reject hits.\n"
+        f"5. Use read_hits with query/offset/limit to inspect top non-zero-drift candidates, "
+        f"and plot_hit (or plot_summary / plot_spectrum) to visually verify the strongest candidates."
+    )
+
+
 # ---------------------------------------------------------------- entry point
 
 def main(argv: list[str] | None = None) -> None:
     """Command-line entry point (``hyperseti-mcp``)."""
-    parser = argparse.ArgumentParser(prog='hyperseti-mcp', description=__doc__.splitlines()[1])
+    parser = argparse.ArgumentParser(prog='hyperseti-mcp', description=__doc__.splitlines()[0].strip())
     parser.add_argument('--transport', choices=['stdio', 'streamable-http'], default='stdio',
                         help='stdio (default) for agents that launch the server; '
                              'streamable-http to serve on a port')

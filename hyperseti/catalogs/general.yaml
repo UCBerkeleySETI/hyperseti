@@ -1,0 +1,226 @@
+# General terrestrial, consumer wireless, cellular, aviation, and broadcast RFI catalog
+# for hyperseti Stage 2 RFI source identification.
+# Include via classification.catalogs: [satellites, general].
+#
+# Physical constraints (morphology, drift bounds, and/or spectral kurtosis) are enforced on every
+# entry so that steady narrowband drifting CW technosignatures inside terrestrial RFI bands are
+# not falsely tagged as Wi-Fi, Bluetooth, cellular, or broadcast RFI.
+#
+# Primary reference sources:
+#   - IEEE 802.11-2020 / 802.11ax / 802.11be (Wi-Fi 2.4, 5, and 6 GHz)
+#   - Bluetooth SIG Core Specification v5.4 / IEEE 802.15.1 (Bluetooth Classic & BLE)
+#   - ITU-R Radio Regulations Article 5 (ISM 5.138/5.150, ARNS, Broadcasting) & FCC 47 CFR Parts 15/18/73
+#   - 3GPP TS 36.101 (E-UTRA LTE) & TS 38.101-1 (5G NR FR1)
+#   - ICAO Annex 10 (ADS-B, SSR, DME, Radio Altimeters), RTCA DO-260C, FAA/NOAA NEXRAD, ITU-R M.1463/M.1464/M.2059
+#   - ETSI EN 300 175 (DECT), EN 300 220 (SRD/ISM), EN 300 401 (DAB), ITU-R BS.450 & GE06
+name: general
+telescope: null
+sources:
+  # ------------------------------------------------------------------ Consumer Wireless & ISM
+  - id: WIFI_24GHZ
+    category: ISM_WLAN
+    f_lo_mhz: 2400.0
+    f_hi_mhz: 2483.5
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "IEEE 802.11-2020 (2.4 GHz ISM); ITU-R RR 5.150"
+    notes: "Wi-Fi 2.4 GHz (IEEE 802.11b/g/n/ax, channels 1-13: 2412-2472 MHz, ch. 14: 2484 MHz) OFDM/DSSS"
+
+  - id: WIFI_5GHZ
+    category: ISM_WLAN
+    f_lo_mhz: 5150.0
+    f_hi_mhz: 5850.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "IEEE 802.11-2020 (5 GHz U-NII); FCC 47 CFR 15.407"
+    notes: "Wi-Fi 5 GHz (IEEE 802.11a/n/ac/ax U-NII-1 through U-NII-3) OFDM"
+
+  - id: WIFI_6GHZ
+    category: ISM_WLAN
+    f_lo_mhz: 5925.0
+    f_hi_mhz: 7125.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "IEEE 802.11ax/be (Wi-Fi 6E/7); FCC ET Docket 18-295"
+    notes: "Wi-Fi 6 GHz (Wi-Fi 6E / Wi-Fi 7, U-NII-5 through U-NII-8) wideband OFDM"
+
+  - id: BLUETOOTH_24GHZ
+    category: ISM_WPAN
+    f_lo_mhz: 2402.0
+    f_hi_mhz: 2480.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND, M_FSK]
+    drift_abs_max: 0.05
+    sk_min: 5.0
+    source: "Bluetooth SIG Core Specification v5.4; IEEE 802.15.1; ITU-R RR 5.150"
+    notes: "Bluetooth Classic (79 x 1 MHz FHSS channels) and BLE (40 x 2 MHz channels) GFSK bursts"
+
+  - id: MICROWAVE_OVEN_ISM
+    category: ISM_APPLIANCE
+    f_center_mhz: 2450.0
+    f_lo_mhz: 2400.0
+    f_hi_mhz: 2500.0
+    morphology: [WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_max: 0.05
+    sk_min: 3.0
+    source: "ITU-R RR 5.150 (2.45 GHz ISM); FCC 47 CFR Part 18"
+    notes: "Microwave oven magnetron leakage centered near 2450 MHz (50/60 Hz AC duty-cycled bursts)"
+
+  - id: ISM_433MHZ
+    category: ISM_SRD
+    f_lo_mhz: 433.05
+    f_hi_mhz: 434.79
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND, M_FSK]
+    drift_abs_max: 0.05
+    source: "ITU-R RR 5.138 (Region 1 ISM); ETSI EN 300 220"
+    notes: "433 MHz ISM / LPD433 short-range telemetry, sensors, and remote controls"
+
+  - id: ISM_915MHZ
+    category: ISM_SRD
+    f_lo_mhz: 902.0
+    f_hi_mhz: 928.0
+    morphology: [TDMA_BURST, FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, M_FSK]
+    drift_abs_max: 0.05
+    source: "ITU-R RR 5.150 (Region 2 ISM); FCC 47 CFR 15.247"
+    notes: "915 MHz ISM band (LoRa, RFID, FHSS telemetry, smart meters)"
+
+  - id: DECT_CORDLESS
+    category: CORDLESS
+    f_lo_mhz: 1880.0
+    f_hi_mhz: 1930.0
+    morphology: [TDMA_BURST, FDMA_MULTICARRIER]
+    drift_abs_max: 0.05
+    source: "ETSI EN 300 175 (DECT 1880-1900 MHz); FCC 47 CFR Part 15 Subpart D (DECT 6.0 1920-1930 MHz)"
+    notes: "DECT / DECT 6.0 digital cordless telephony TDMA/FDMA"
+
+  # ------------------------------------------------------------------ Cellular / Mobile Networks (3GPP)
+  - id: CELLULAR_LOWBAND
+    category: CELLULAR
+    f_lo_mhz: 698.0
+    f_hi_mhz: 960.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "3GPP TS 36.101 (LTE) & TS 38.101-1 (5G NR FR1)"
+    notes: "Cellular low-band GSM/LTE/5G (700/800/850/900 MHz bands)"
+
+  - id: CELLULAR_PCS_DCS
+    category: CELLULAR
+    f_lo_mhz: 1710.0
+    f_hi_mhz: 1990.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "3GPP TS 36.101 (LTE Bands 2/3/25) & TS 38.101-1 (5G NR n2/n3/n25)"
+    notes: "Cellular DCS 1800 / PCS 1900 GSM/UMTS/LTE/5G bands"
+
+  - id: CELLULAR_AWS_IMT
+    category: CELLULAR
+    f_lo_mhz: 2110.0
+    f_hi_mhz: 2170.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.05
+    source: "3GPP TS 36.101 (LTE Bands 1/4/66) & TS 38.101-1 (5G NR n1/n66)"
+    notes: "Cellular 2100 MHz AWS / IMT downlink"
+
+  - id: CELLULAR_2600MHZ
+    category: CELLULAR
+    f_lo_mhz: 2500.0
+    f_hi_mhz: 2690.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "3GPP TS 36.101 (LTE Bands 7/38/41) & TS 38.101-1 (5G NR n7/n38/n41)"
+    notes: "Cellular 2.5-2.6 GHz BRS/EBS LTE/5G TDD/FDD bands"
+
+  - id: CELLULAR_5G_CBAND
+    category: CELLULAR
+    f_lo_mhz: 3300.0
+    f_hi_mhz: 3980.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_max: 0.05
+    source: "3GPP TS 38.101-1 (5G NR FR1 n77/n78)"
+    notes: "5G NR C-band mid-band TDD allocations (3.3-3.98 GHz)"
+
+  # ------------------------------------------------------------------ Aviation & Radar
+  - id: ADSB_1090MHZ
+    category: AVIATION
+    f_center_mhz: 1090.0
+    f_lo_mhz: 1088.0
+    f_hi_mhz: 1092.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND]
+    sk_min: 10.0
+    source: "ICAO Annex 10 Vol. IV; RTCA DO-260C (1090ES ADS-B)"
+    notes: "Aircraft ADS-B and Mode A/C/S transponder replies at 1090 MHz (high-SK short PPM bursts)"
+
+  - id: SSR_INTERROGATOR_1030MHZ
+    category: AVIATION
+    f_center_mhz: 1030.0
+    f_lo_mhz: 1028.0
+    f_hi_mhz: 1032.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND]
+    drift_abs_max: 0.05
+    sk_min: 10.0
+    source: "ICAO Annex 10 Vol. IV (Secondary Surveillance Radar)"
+    notes: "Ground Secondary Surveillance Radar (SSR) Mode A/C/S interrogations at 1030 MHz"
+
+  - id: DME_TACAN
+    category: AVIATION
+    f_lo_mhz: 960.0
+    f_hi_mhz: 1215.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND]
+    sk_min: 10.0
+    source: "ICAO Annex 10 Vol. I; ITU-R RR Article 5 (ARNS)"
+    notes: "Aeronautical Distance Measuring Equipment (DME) and TACAN pulsed navigation beacons"
+
+  - id: ARSR_LBAND_RADAR
+    category: RADAR
+    f_lo_mhz: 1215.0
+    f_hi_mhz: 1400.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.05
+    sk_min: 5.0
+    source: "FAA / NTIA Red Book; ITU-R M.1463 (L-band radiodetermination radar)"
+    notes: "L-band Air Route Surveillance Radar (ARSR) pulsed sweep emissions (typically 1250-1350 MHz)"
+
+  - id: ASR_NEXRAD_SBAND_RADAR
+    category: RADAR
+    f_lo_mhz: 2700.0
+    f_hi_mhz: 3000.0
+    morphology: [TDMA_BURST, IMPULSIVE_NARROWBAND, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.05
+    sk_min: 5.0
+    source: "FAA ASR-11; NOAA NWS NEXRAD (WSR-88D); ITU-R M.1464"
+    notes: "S-band Airport Surveillance Radar (2700-2900 MHz) and NEXRAD Doppler weather radar (2700-3000 MHz)"
+
+  - id: RADIO_ALTIMETER
+    category: AVIATION
+    f_lo_mhz: 4200.0
+    f_hi_mhz: 4400.0
+    morphology: [WIDEBAND_CONTINUUM, TDMA_BURST]
+    source: "ITU-R M.2059; ICAO Annex 10 (Aeronautical Radionavigation)"
+    notes: "Aircraft FMCW radar altimeters (4.2-4.4 GHz)"
+
+  # ------------------------------------------------------------------ Broadcast (FM / DAB / TV)
+  - id: FM_BROADCAST
+    category: BROADCAST
+    f_lo_mhz: 87.5
+    f_hi_mhz: 108.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER]
+    drift_abs_max: 0.05
+    source: "ITU-R BS.450 (VHF Band II FM Sound Broadcasting)"
+    notes: "VHF FM radio broadcasting (87.5-108 MHz)"
+
+  - id: DAB_VHF
+    category: BROADCAST
+    f_lo_mhz: 174.0
+    f_hi_mhz: 240.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER]
+    drift_abs_max: 0.05
+    source: "ETSI EN 300 401 (DAB); ITU-R GE06 (VHF Band III)"
+    notes: "VHF Band III Digital Audio Broadcasting (DAB/DAB+) and VHF digital television"
+
+  - id: UHF_DTV
+    category: BROADCAST
+    f_lo_mhz: 470.0
+    f_hi_mhz: 698.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER]
+    drift_abs_max: 0.05
+    source: "ITU-R GE06; FCC 47 CFR Part 73 (ATSC/DVB-T/ISDB-T)"
+    notes: "UHF terrestrial digital television broadcasting (470-698 MHz)"

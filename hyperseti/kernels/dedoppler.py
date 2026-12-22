@@ -38,13 +38,15 @@ _DEDOPP_SRC = r'''
 extern "C" __global__
 void {name}(const float* __restrict__ data,
             const float* __restrict__ sk_offset,
+            const float* __restrict__ time_offset,
             const unsigned char* __restrict__ blank_mask,
             float* __restrict__ out_a,
             float* __restrict__ out_b,
             const int* __restrict__ shift,
             const int F, const int T, const int B, const int D,
             const float n_acc, const int min_valid,
-            const int has_sk_offset, const int has_blank_mask)
+            const int has_sk_offset, const int has_time_offset,
+            const int has_blank_mask)
 {{
     const int f = blockIdx.x * blockDim.x + threadIdx.x;   // frequency channel
     const int b = blockIdx.z;                              // beam
@@ -53,6 +55,7 @@ void {name}(const float* __restrict__ data,
     const long long t_stride = (long long)B * F;
     const float* __restrict__ d_beam = data + (long long)b * F;
     const float* __restrict__ sk_b = has_sk_offset ? (sk_offset + (long long)b * F) : 0;
+    const float* __restrict__ t_off_b = has_time_offset ? (time_offset + (long long)b * T) : 0;
     const bool valid0 = (!has_blank_mask || blank_mask[(long long)b * F + f] == 0);
     // At t = 0 every trial samples channel f, so load once and reuse across trials
     const float v0 = valid0 ? d_beam[f] : 0.0f;
@@ -94,6 +97,7 @@ void {name}(const float* __restrict__ data,
             const float* __restrict__ d_t = d_beam + (long long)t * t_stride;
             const unsigned char* __restrict__ bm_t =
                 has_blank_mask ? (blank_mask + (long long)t * t_stride + (long long)b * F) : 0;
+            {load_t_off}
             #pragma unroll
             for (int k = 0; k < 4; k++) {{
                 if (k < n_rem) {{
@@ -145,33 +149,34 @@ _STORE_DDSK = (
     '                }'
 )
 
-_INIT_SK_V0 = 'const float v0s = valid0 ? (has_sk_offset ? (v0 + sk_b[f]) : v0) : 0.0f;'
+_INIT_SK_V0 = 'const float v0s = valid0 ? (v0 + (has_sk_offset ? sk_b[f] : 0.0f) + (has_time_offset ? t_off_b[0] : 0.0f)) : 0.0f;'
+_LOAD_T_OFF = 'const float t_off_t = has_time_offset ? t_off_b[t] : 0.0f;'
 _DECL_SK = 'float S1_sk[4], S2[4];'
 _INIT_SK_K = 'S1_sk[k] = v0s; S2[k] = v0s * v0s;'
 _ACCUM_SK = (
-    'const float vs = has_sk_offset ? (v + sk_b[chan]) : v;\n'
+    'const float vs = v + (has_sk_offset ? sk_b[chan] : 0.0f) + t_off_t;\n'
     '                        S1_sk[k] += vs;\n'
     '                        S2[k] += vs * vs;'
 )
 
 dedoppler_kernel = cp.RawKernel(
     _DEDOPP_SRC.format(
-        name='dedopplerKernel', init_sk_v0='', decl_sk='', init_sk_k='',
+        name='dedopplerKernel', init_sk_v0='', load_t_off='', decl_sk='', init_sk_k='',
         accum_s2='', store=_STORE_DD,
     ),
     'dedopplerKernel')
 
 dedoppler_kurtosis_kernel = cp.RawKernel(
     _DEDOPP_SRC.format(
-        name='dedopplerKurtosisKernel', init_sk_v0=_INIT_SK_V0, decl_sk=_DECL_SK,
-        init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_SK,
+        name='dedopplerKurtosisKernel', init_sk_v0=_INIT_SK_V0, load_t_off=_LOAD_T_OFF,
+        decl_sk=_DECL_SK, init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_SK,
     ),
     'dedopplerKurtosisKernel')
 
 dedoppler_with_kurtosis_kernel = cp.RawKernel(
     _DEDOPP_SRC.format(
-        name='dedopplerWithKurtosisKernel', init_sk_v0=_INIT_SK_V0, decl_sk=_DECL_SK,
-        init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_DDSK,
+        name='dedopplerWithKurtosisKernel', init_sk_v0=_INIT_SK_V0, load_t_off=_LOAD_T_OFF,
+        decl_sk=_DECL_SK, init_sk_k=_INIT_SK_K, accum_s2=_ACCUM_SK, store=_STORE_DDSK,
     ),
     'dedopplerWithKurtosisKernel')
 
@@ -311,6 +316,8 @@ class DedopplerMan(KernelManager):
 
         sk_off_gpu = ws['_dummy_f32']
         has_sk_offset = 0
+        t_off_gpu = ws['_dummy_f32']
+        has_time_offset = 0
         if self.kernel in ('kurtosis', 'ddsk'):
             N_acc = n_accumulations(data_array) * max(1, int(boxcar_size))
             sk_off = sk_offset(data_array, xp=cp)
@@ -324,6 +331,13 @@ class DedopplerMan(KernelManager):
                     sk_off = apply_boxcar(sk_off, boxcar_size=boxcar_size, axis=1, mode='gaussian')
                 sk_off_gpu = cp.ascontiguousarray(sk_off, dtype=cp.float32)
                 has_sk_offset = 1
+            pp = data_array.attrs.get('preprocess', None)
+            t_off = pp.get('time_offset') if isinstance(pp, dict) else None
+            if t_off is not None:
+                t_off_arr = cp.ascontiguousarray(cp.asarray(t_off, dtype=cp.float32))
+                if t_off_arr.shape == (self.N_beam, T):
+                    t_off_gpu = t_off_arr
+                    has_time_offset = 1
             logger.debug(f'dedoppler {self.kernel}: rescaling SK by N_acc={N_acc}')
         else:
             N_acc = 1
@@ -348,6 +362,7 @@ class DedopplerMan(KernelManager):
             (
                 d_gpu,
                 sk_off_gpu,
+                t_off_gpu,
                 bm_gpu,
                 out_a,
                 out_b,
@@ -359,6 +374,7 @@ class DedopplerMan(KernelManager):
                 np.float32(N_acc),
                 np.int32(min_valid_eff),
                 np.int32(has_sk_offset),
+                np.int32(has_time_offset),
                 np.int32(has_blank_mask),
             ),
         )

@@ -27,16 +27,18 @@ The two hitsearch settings are:
 
 ```python
 config['hitsearch'] = {
-    'threshold': 20,          # S/N above which a peak is a hit
-    'min_fdistance': None     # minimum channel spacing between hits (None: computed)
+    'threshold': 20,           # S/N above which a peak is a hit
+    'min_fdistance': 'auto',   # minimum channel spacing between hits ('auto': computed)
 }
 ```
 
 The dedoppler kernel divides each sum by √N_time, so `threshold` is in the same S/N units as the
-normalized data. When `min_fdistance` is `None`, the pipeline sets it to the number of channels that a signal
-at the maximum drift rate crosses between the first and last samples, `|(N_time - 1) × t × max_dd / Δf|`, for `N_time` samples of
-length `t` and channel width `Δf`. For example, the Voyager file has 16 samples of 18.25 s and 2.79 Hz
-channels, so a 10 Hz/s search gives `min_fdistance = 980` and `K = 512`.
+normalized data. When `min_fdistance` is `'auto'` (or `None`), the pipeline sets it to
+`ceil(1.25 × |(N_time - 1) × t × max_dd / Δf|)`, that is 1.25× the number of channels that a signal at the
+maximum drift rate crosses between the first and last samples, for `N_time` samples of length `t` and
+channel width `Δf`. The 25% margin keeps the outer butterfly wings of a bright signal inside the exclusion
+zone. For example, the Voyager file has 16 samples of 18.25 s and 2.79 Hz channels, so a 10 Hz/s search
+gives `min_fdistance = 1225` and `K = 1024`.
 
 The minimum spacing is what separates one hit from its own butterfly wings, but it also hides any weaker,
 genuine hit within `min_fdistance` channels of a brighter one. [Iterative blanking](#iterative-blanking)

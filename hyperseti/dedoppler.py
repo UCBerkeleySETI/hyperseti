@@ -342,7 +342,7 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_units = data_array.units
     output_scales = {
-        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd, 'Hz/s'),
+        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd + 0.0, 'Hz/s'),
         'beam_id': data_array.beam_id,
         'frequency': data_array.frequency,
     }
@@ -438,6 +438,11 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
     n_acc = n_accumulations(data_array) if compute_sk else 1
     min_valid = max(1, (n_time + 1) // 2)
     sk_off = sk_offset(data_array, xp=np) if compute_sk else None
+    pp = data_array.attrs.get('preprocess', None)
+    t_off_raw = pp.get('time_offset') if (compute_sk and isinstance(pp, dict)) else None
+    t_off = np.asarray(t_off_raw, dtype='float64') if (
+        t_off_raw is not None and np.asarray(t_off_raw).shape == (n_beam, n_time)
+    ) else None
 
     t = np.arange(n_time, dtype='int64')[:, None]
     f = np.arange(n_chan, dtype='int64')[None, :]
@@ -453,8 +458,13 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
             s1 = vals.sum(axis=0, dtype='float64')
             dedopp[d_idx, b] = np.where(n_valid >= min_valid, s1 / denom_sn, 0.0).astype('float32')
             if compute_sk:
-                if sk_off is not None:
-                    vals_sk = np.where(valid, data_np[:, b, :][t, chan_c] + sk_off[b, :][chan_c], 0.0)
+                if sk_off is not None or t_off is not None:
+                    base_sk = data_np[:, b, :][t, chan_c].astype('float64')
+                    if sk_off is not None:
+                        base_sk = base_sk + sk_off[b, :][chan_c]
+                    if t_off is not None:
+                        base_sk = base_sk + t_off[b, :, None]
+                    vals_sk = np.where(valid, base_sk, 0.0)
                     s1_sk = vals_sk.sum(axis=0, dtype='float64')
                     s2 = (vals_sk * vals_sk).sum(axis=0, dtype='float64')
                 else:
@@ -471,7 +481,7 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
 
     output_dims = ('drift_rate', 'beam_id', 'frequency')
     output_scales = {
-        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd, 'Hz/s'),
+        'drift_rate': ArrayBasedDimensionScale('drift_rate', dd_shifts * delta_dd + 0.0, 'Hz/s'),
         'beam_id': data_array.beam_id,
         'frequency': data_array.frequency,
     }

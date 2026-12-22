@@ -125,12 +125,17 @@ def test_flagging_padding_and_method_list():
 
 
 def test_observation_nfpc_sets_gulps_and_dc_spike():
+    from hyperseti.pipeline import plan_gulps
     _, cfg = _hits(_frame(), {}, max_dd=1.0)
     assert cfg['observation']['nfpc'] == 'auto' and cfg['preprocess']['dc_spike']['enabled'] is False
     _, cfg = _hits(_frame(), {'observation': {'nfpc': 2**14}}, max_dd=1.0)
     assert cfg['observation']['nfpc'] == 2**14
     assert cfg['preprocess']['dc_spike']['enabled'] is True
-    assert cfg['pipeline']['gulp_size'] == 2**12             # nfpc // 4
+    gs = cfg['pipeline']['gulp_size']
+    ov = cfg['pipeline']['n_overlap']
+    # Auto gulp_size nudges nfpc // 4 up for overlap so exactly 4 gulps cover each coarse channel
+    assert 2**12 <= gs <= int(2**12 * 1.15)
+    assert len(plan_gulps(2**14, gs, ov, nfpc=2**14)) == 4
 
 
 def test_stamps_enabled_writes_stamps_next_to_output(tmp_path):

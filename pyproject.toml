@@ -90,8 +90,10 @@ exclude = ["docs/_build", "test/test_data"]
 
 [tool.uv]
 default-groups = ["test"]
-# blimpy pins pyparsing==2.4.7, which breaks recent matplotlib; blimpy never imports it
-override-dependencies = ["pyparsing>=3.1"]
+# blimpy pins pyparsing==2.4.7, which breaks recent matplotlib; blimpy never imports it.
+# sphinx <9.2 (Python 3.11-3.12) caps docutils<0.23, though Sphinx PR #14767 only relaxed the cap;
+# force docutils>=0.23.1 to fix CVE-2026-144963 and CVE-2026-144966 across all Python versions.
+override-dependencies = ["pyparsing>=3.1", "docutils>=0.23.1"]
 
 # ---------------------------------------------------------------- pixi
 # `pixi run test` (CPU), `pixi run -e gpu test` (needs an NVIDIA GPU, CUDA 12 driver),
@@ -121,7 +123,7 @@ matplotlib = ">=3.8"
 hyperseti = { path = ".", editable = true }
 
 [tool.pixi.pypi-options]
-dependency-overrides = { pyparsing = ">=3.1" }   # as [tool.uv] override-dependencies
+dependency-overrides = { pyparsing = ">=3.1", docutils = ">=0.23.1" }   # as [tool.uv] override-dependencies
 
 [tool.pixi.feature.gpu]
 platforms = ["linux-64-cuda12"]

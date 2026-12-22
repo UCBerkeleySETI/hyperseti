@@ -1,0 +1,163 @@
+# Optional deep-space and lunar spacecraft beacon catalog for hyperseti Stage 2 identification.
+# Include via classification.catalogs: [satellites, spacecraft].
+#
+# Specific spacecraft entries (narrower frequency windows and/or subcarrier constraints) outrank
+# the broader ITU/DSN deep-space and near-Earth band allocations when both match.
+#
+# Primary reference sources:
+#   - NASA Deep Space Network (DSN) Telecommunications Link Design Handbook 810-005, Module 201
+#     (Frequency and Channel Assignments)
+#   - ITU-R Radio Regulations Article 5 (Space Research: Category A Near-Earth & Category B Deep Space)
+#   - JPL Voyager Telecommunications / Breakthrough Listen GBT archival analyses (destevez.net)
+#   - NASA LRO / MRO / Juno / JWST mission telecom documentation & Amateur DSN tracking (vgnet.nl, destevez.net)
+name: spacecraft
+telescope: null
+sources:
+  # ------------------------------------------------------------------ Specific Spacecraft Beacons
+  - id: VOYAGER_1_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8419.54
+    f_lo_mhz: 8418.0
+    f_hi_mhz: 8421.0
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    subcarrier_hz: 22500.0
+    subcarrier_tol_hz: 600.0
+    drift_abs_min: 0.05
+    drift_abs_max: 2.0
+    source: "NASA DSN 810-005 Module 201; JPL Voyager Telecom; Breakthrough Listen GBT / destevez.net"
+    notes: "Voyager 1 X-band downlink (8420.432 MHz coherent rest, ~8419.5 MHz Doppler-shifted) with +/-22.5 kHz BPSK telemetry subcarrier"
+
+  - id: VOYAGER_1_SBAND
+    category: SPACECRAFT
+    f_center_mhz: 2296.48
+    f_lo_mhz: 2294.5
+    f_hi_mhz: 2297.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.01
+    drift_abs_max: 1.0
+    source: "NASA DSN 810-005 Module 201; JPL Voyager Telecom"
+    notes: "Voyager 1 S-band downlink (2296.481 MHz coherent / 2295.000 MHz non-coherent; rarely active)"
+
+  - id: VOYAGER_2_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8415.0
+    f_lo_mhz: 8413.5
+    f_hi_mhz: 8416.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    subcarrier_hz: 22500.0
+    subcarrier_tol_hz: 600.0
+    drift_abs_min: 0.05
+    drift_abs_max: 2.0
+    source: "NASA DSN 810-005 Module 201; JPL Voyager Telecom"
+    notes: "Voyager 2 X-band downlink (8415.000 MHz coherent) with +/-22.5 kHz BPSK telemetry subcarrier"
+
+  - id: VOYAGER_2_SBAND
+    category: SPACECRAFT
+    f_center_mhz: 2295.0
+    f_lo_mhz: 2293.5
+    f_hi_mhz: 2296.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.01
+    drift_abs_max: 1.0
+    source: "NASA DSN 810-005 Module 201; JPL Voyager Telecom"
+    notes: "Voyager 2 S-band downlink (2295.000 MHz coherent)"
+
+  - id: LRO_SBAND
+    category: SPACECRAFT
+    f_center_mhz: 2271.2
+    f_lo_mhz: 2270.0
+    f_hi_mhz: 2272.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.01
+    drift_abs_max: 5.0
+    source: "NASA LRO Mission Telecom / DSN Near-Earth Tracking; eoPortal"
+    notes: "Lunar Reconnaissance Orbiter (LRO) S-band TT&C and bistatic radar downlink (~2271.2 MHz)"
+
+  - id: JUNO_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8403.2
+    f_lo_mhz: 8402.0
+    f_hi_mhz: 8404.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.05
+    drift_abs_max: 3.0
+    source: "NASA DSN 810-005; AIAA Juno Telecom; Amateur DSN tracking (vgnet.nl)"
+    notes: "Juno (Jupiter orbiter) X-band telemetry and gravity-science downlink (~8403.2 MHz)"
+
+  - id: MARS_EXPRESS_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8420.6
+    f_lo_mhz: 8420.0
+    f_hi_mhz: 8421.2
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.05
+    drift_abs_max: 3.0
+    source: "ESA ESTRACK; Amateur DSN tracking (vgnet.nl)"
+    notes: "ESA Mars Express X-band downlink (~8420.6 MHz)"
+
+  - id: MRO_XBAND
+    category: SPACECRAFT
+    f_center_mhz: 8439.0
+    f_lo_mhz: 8438.0
+    f_hi_mhz: 8440.5
+    morphology: [CARRIER_SIDEBANDS, CW_TONE]
+    drift_abs_min: 0.05
+    drift_abs_max: 3.0
+    source: "NASA JPL Mars Reconnaissance Orbiter Telecom; DSN 810-005; Amateur DSN (vgnet.nl)"
+    notes: "Mars Reconnaissance Orbiter (MRO) X-band downlink (~8439 MHz)"
+
+  - id: JWST_KBAND
+    category: SPACECRAFT
+    f_lo_mhz: 25900.0
+    f_hi_mhz: 26500.0
+    morphology: [CARRIER_SIDEBANDS, WIDEBAND_CONTINUUM]
+    drift_abs_min: 0.01
+    drift_abs_max: 2.0
+    source: "NASA DSN 810-005 Module 201; NASA JWST Telecommunications"
+    notes: "James Webb Space Telescope (Sun-Earth L2) K-band high-rate science downlink (25.9-26.5 GHz)"
+
+  # ------------------------------------------------------------------ ITU / DSN Standard Space Research Allocations
+  - id: DSN_NEAR_EARTH_SBAND
+    category: SPACECRAFT
+    f_lo_mhz: 2200.0
+    f_hi_mhz: 2290.0
+    morphology: [CARRIER_SIDEBANDS]
+    drift_abs_min: 0.01
+    source: "NASA DSN 810-005 Module 201; ITU-R RR Article 5 (Space Research Cat. A)"
+    notes: "Near-Earth (<2e6 km), lunar, and L1/L2 spacecraft S-band downlink allocation (2200-2290 MHz)"
+
+  - id: DSN_DEEP_SPACE_SBAND
+    category: SPACECRAFT
+    f_lo_mhz: 2290.0
+    f_hi_mhz: 2300.0
+    morphology: [CARRIER_SIDEBANDS]
+    drift_abs_min: 0.01
+    source: "NASA DSN 810-005 Module 201; ITU-R RR Article 5 (Space Research Cat. B)"
+    notes: "Deep-space (>2e6 km) S-band downlink allocation (2290-2300 MHz)"
+
+  - id: DSN_DEEP_SPACE_XBAND
+    category: SPACECRAFT
+    f_lo_mhz: 8400.0
+    f_hi_mhz: 8450.0
+    morphology: [CARRIER_SIDEBANDS]
+    drift_abs_min: 0.05
+    source: "NASA DSN 810-005 Module 201; ITU-R RR Article 5 (Space Research Cat. B)"
+    notes: "Deep-space X-band downlink allocation (8400-8450 MHz: New Horizons, MAVEN, Psyche, Europa Clipper, Parker Solar Probe, STEREO-A, etc.)"
+
+  - id: DSN_NEAR_EARTH_XBAND
+    category: SPACECRAFT
+    f_lo_mhz: 8450.0
+    f_hi_mhz: 8500.0
+    morphology: [CARRIER_SIDEBANDS]
+    drift_abs_min: 0.01
+    source: "NASA DSN 810-005 Module 201; ITU-R RR Article 5 (Space Research Cat. A)"
+    notes: "Near-Earth (<2e6 km) X-band downlink allocation (8450-8500 MHz)"
+
+  - id: DSN_DEEP_SPACE_KABAND
+    category: SPACECRAFT
+    f_lo_mhz: 31800.0
+    f_hi_mhz: 32300.0
+    morphology: [CARRIER_SIDEBANDS]
+    drift_abs_min: 0.05
+    source: "NASA DSN 810-005 Module 201; ITU-R RR Article 5 (Space Research Cat. B)"
+    notes: "Deep-space Ka-band downlink allocation (31.8-32.3 GHz: Juno, Psyche, Europa Clipper gravity science & high-rate telemetry)"

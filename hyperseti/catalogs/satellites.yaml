@@ -1,0 +1,302 @@
+# Global satellite and navigation carrier catalog for hyperseti Stage 2 RFI source identification.
+#
+# Each entry matches a grouped signal component when its frequency span overlaps [f_lo_mhz, f_hi_mhz]
+# AND every physical constraint specified on the entry agrees with the component's measured
+# morphology, comb spacing, drift rate, or spectral kurtosis. Because physical constraints are
+# enforced alongside frequency, a steady narrowband CW signal inside a GNSS or satellite band is not
+# tagged as satellite RFI.
+#
+# Custom site or spacecraft catalogs use the exact same YAML schema (set telescope: GBT, Parkes, etc.
+# to restrict a catalog or individual entry to a specific telescope).
+#
+# Primary reference sources:
+#   - GPS Interface Specifications: IS-GPS-200N (L1/L2), IS-GPS-705J (L5)
+#   - Galileo Open Service SIS ICD v2.1 & ESA Navipedia (gssc.esa.int/navipedia)
+#   - GLONASS ICD L1/L2 v5.1 & GLONASS CDMA L3 ICD
+#   - BeiDou Navigation Satellite System SIS ICD (B1I v3.0, B2I v2.0, B3I v1.0)
+#   - ISRO IRNSS/NavIC SIS ICD v1.1
+#   - ITU-R Radio Regulations Article 5, ITU-R M.1343-1, and FCC 47 CFR Part 25 / NGSO & SCS filings
+#   - NOAA NESDIS / EUMETSAT weather satellite specifications & ESA Copernicus Sentinel-1 User Handbook
+#   - SatNOGS Database (db.satnogs.org)
+name: satellites
+telescope: null
+sources:
+  # ------------------------------------------------------------------ GNSS
+  - id: GPS_L1_CA
+    category: GNSS
+    f_center_mhz: 1575.42
+    f_lo_mhz: 1573.37
+    f_hi_mhz: 1577.47
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.8
+    source: "IS-GPS-200N (GPS L1 C/A ICD); ESA Navipedia"
+    notes: "GPS L1 C/A (and QZSS L1 C/A) 1023-chip Gold code, 1 ms period (1 kHz comb), MEO Doppler drift"
+
+  - id: GALILEO_E1_OS
+    category: GNSS
+    f_center_mhz: 1575.42
+    f_lo_mhz: 1571.32
+    f_hi_mhz: 1579.52
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [250.0, 500.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.8
+    source: "Galileo OS SIS ICD v2.1; ESA Navipedia"
+    notes: "Galileo E1 OS CBOC(6,1,1/11) 4092-chip, 4 ms primary code (250 Hz comb)"
+
+  - id: GPS_L2C
+    category: GNSS
+    f_center_mhz: 1227.60
+    f_lo_mhz: 1225.55
+    f_hi_mhz: 1229.65
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0, 50.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.5
+    source: "IS-GPS-200N (GPS L2C / L2 P(Y) ICD); ESA Navipedia"
+    notes: "GPS L2C (20 ms CM code -> 50 Hz comb) / L2 P(Y) and QZSS L2C"
+
+  - id: GPS_L5
+    category: GNSS
+    f_center_mhz: 1176.45
+    f_lo_mhz: 1166.20
+    f_hi_mhz: 1186.70
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.5
+    source: "IS-GPS-705J (GPS L5 ICD); Galileo OS SIS ICD v2.1; BDS-SIS-ICD-B2a"
+    notes: "GPS L5 / Galileo E5a / BeiDou B2a / QZSS L5 / NavIC L5 1 ms primary code (1 kHz comb)"
+
+  - id: GALILEO_E6
+    category: GNSS
+    f_center_mhz: 1278.75
+    f_lo_mhz: 1268.50
+    f_hi_mhz: 1289.00
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.5
+    source: "Galileo HAS / E6-B/C SIS ICD; QZSS IS-QZSS-L6; ESA Navipedia"
+    notes: "Galileo E6 (5.115 Mcps, 1 ms primary code -> 1 kHz comb) and QZSS L6 CLAS"
+
+  - id: GLONASS_L1_OF
+    category: GNSS
+    f_lo_mhz: 1597.5
+    f_hi_mhz: 1609.5
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 2.0
+    source: "GLONASS ICD L1/L2 v5.1; ESA Navipedia"
+    notes: "GLONASS L1 FDMA (1598.0625-1605.375 MHz) 511-chip m-sequence, 1 ms period (1 kHz comb + 100 Hz meander)"
+
+  - id: GLONASS_L2_OF
+    category: GNSS
+    f_lo_mhz: 1242.0
+    f_hi_mhz: 1250.0
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.6
+    source: "GLONASS ICD L1/L2 v5.1; ESA Navipedia"
+    notes: "GLONASS L2 FDMA (1242.9375-1248.625 MHz) 1 ms period (1 kHz comb)"
+
+  - id: GLONASS_L3_OC
+    category: GNSS
+    f_center_mhz: 1202.025
+    f_lo_mhz: 1191.80
+    f_hi_mhz: 1212.25
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.04
+    drift_abs_max: 1.6
+    source: "GLONASS ICD CDMA L3; ESA Navipedia"
+    notes: "GLONASS L3 OC CDMA 10.23 Mcps, 1 ms primary code (1 kHz comb)"
+
+  - id: BEIDOU_B1I
+    category: GNSS
+    f_center_mhz: 1561.098
+    f_lo_mhz: 1559.05
+    f_hi_mhz: 1563.15
+    morphology: [PRN_CDMA_COMB, FDMA_MULTICARRIER]
+    comb_spacing_hz: [1000.0, 500.0]
+    spacing_tol_hz: 10.0
+    require_spacing: false
+    drift_abs_min: 0.0
+    drift_abs_max: 1.8
+    source: "BDS-SIS-ICD-B1I-3.0 (China Satellite Navigation Office); ESA Navipedia"
+    notes: "BeiDou B1I 2046-chip PRN (1 ms / 2 ms NH code; includes GEO, IGSO, and MEO)"
+
+  - id: BEIDOU_B2I
+    category: GNSS
+    f_center_mhz: 1207.14
+    f_lo_mhz: 1196.90
+    f_hi_mhz: 1217.40
+    morphology: [PRN_CDMA_COMB, FDMA_MULTICARRIER]
+    comb_spacing_hz: [1000.0, 500.0]
+    spacing_tol_hz: 10.0
+    require_spacing: false
+    drift_abs_min: 0.0
+    drift_abs_max: 1.6
+    source: "BDS-SIS-ICD-B2I-2.0; Galileo OS SIS ICD v2.1 (E5b)"
+    notes: "BeiDou B2I / B2b and Galileo E5b (1207.14 MHz, 1 ms primary code)"
+
+  - id: BEIDOU_B3I
+    category: GNSS
+    f_center_mhz: 1268.52
+    f_lo_mhz: 1258.29
+    f_hi_mhz: 1278.75
+    morphology: [PRN_CDMA_COMB, FDMA_MULTICARRIER]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    require_spacing: false
+    drift_abs_min: 0.0
+    drift_abs_max: 1.6
+    source: "BDS-SIS-ICD-B3I-1.0 (China Satellite Navigation Office); ESA Navipedia"
+    notes: "BeiDou B3I 10.23 Mcps, 1 ms primary code (1 kHz comb; GEO, IGSO, and MEO)"
+
+  - id: NAVIC_S
+    category: GNSS
+    f_center_mhz: 2492.028
+    f_lo_mhz: 2483.78
+    f_hi_mhz: 2500.28
+    morphology: [PRN_CDMA_COMB]
+    comb_spacing_hz: [1000.0]
+    spacing_tol_hz: 10.0
+    drift_abs_min: 0.0
+    drift_abs_max: 0.5
+    source: "ISRO IRNSS/NavIC SIS ICD v1.1; ESA Navipedia"
+    notes: "NavIC (IRNSS) S-band SPS 1023-chip, 1 ms code (1 kHz comb; GEO and IGSO satellites)"
+
+  # ------------------------------------------------------------------ Mobile Satellite Service (MSS) & SDARS
+  - id: INMARSAT_L
+    category: GEO_MSS
+    f_lo_mhz: 1525.0
+    f_hi_mhz: 1559.0
+    morphology: [FDMA_MULTICARRIER, PRN_CDMA_COMB, CLOCK_COMB]
+    drift_abs_max: 0.05
+    sk_min: 3.0
+    source: "ITU-R RR Article 5 (L-band MSS); FCC 47 CFR Part 25"
+    notes: "Geostationary L-band mobile satellite service (Inmarsat / Thuraya / Ligado) FDMA/TDMA packs"
+
+  - id: IRIDIUM
+    category: LEO_MSS
+    f_lo_mhz: 1616.0
+    f_hi_mhz: 1626.5
+    morphology: [TDMA_BURST]
+    sk_min: 10.0
+    source: "ITU-R M.1343-1; FCC 47 CFR Part 25 (Big LEO MSS)"
+    notes: "Iridium LEO TDMA/FDMA QPSK downlink bursts (primary allocation 1617.775-1626.5 MHz)"
+
+  - id: GLOBALSTAR_S
+    category: LEO_MSS
+    f_lo_mhz: 2483.5
+    f_hi_mhz: 2500.0
+    morphology: [PRN_CDMA_COMB, WIDEBAND_CONTINUUM]
+    drift_abs_min: 0.1
+    source: "FCC 47 CFR Part 25 (Big LEO MSS); ITU-R RR Article 5"
+    notes: "Globalstar S-band CDMA user downlink"
+
+  - id: XM_SIRIUS_SDARS
+    category: GEO_MSS
+    f_lo_mhz: 2320.0
+    f_hi_mhz: 2345.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.2
+    source: "FCC 47 CFR 25.202 (SDARS)"
+    notes: "SiriusXM S-band digital audio radio service (Sirius 2320-2332.5 MHz, XM 2332.5-2345 MHz) & terrestrial repeaters"
+
+  - id: ORBCOMM_VHF
+    category: LEO_MSS
+    f_lo_mhz: 137.0
+    f_hi_mhz: 138.0
+    morphology: [FDMA_MULTICARRIER, TDMA_BURST, M_FSK]
+    drift_abs_min: 0.05
+    source: "FCC 47 CFR Part 25 (Little LEO); ITU-R RR Article 5"
+    notes: "Orbcomm LEO VHF M2M/IoT satellite downlink"
+
+  # ------------------------------------------------------------------ Weather & Earth Observation Satellites
+  - id: GOES_METEOSAT_L
+    category: GEO_METSAT
+    f_lo_mhz: 1675.0
+    f_hi_mhz: 1700.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, CARRIER_SIDEBANDS]
+    drift_abs_max: 0.05
+    source: "NOAA GOES-R Series Product Definition & Users' Guide; EUMETSAT Meteosat HRIT/LRIT"
+    notes: "Geostationary meteorological satellite L-band downlinks (GOES HRIT/LRIT/EMWIN/DCP ~1691-1694.1 MHz, Meteosat ~1691 MHz)"
+
+  - id: NOAA_HRPT_L
+    category: LEO_METSAT
+    f_lo_mhz: 1698.0
+    f_hi_mhz: 1710.0
+    morphology: [WIDEBAND_CONTINUUM, FDMA_MULTICARRIER]
+    drift_abs_min: 0.1
+    source: "NOAA NESDIS POES / MetOp HRPT Specification; WMO OSCAR"
+    notes: "Polar-orbiting weather satellite L-band HRPT downlinks (NOAA 1698/1707 MHz, MetOp 1701.3 MHz)"
+
+  - id: SENTINEL1_C_SAR
+    category: LEO_EO_SAR
+    f_center_mhz: 5405.0
+    f_lo_mhz: 5355.0
+    f_hi_mhz: 5455.0
+    morphology: [TDMA_BURST, WIDEBAND_CONTINUUM, IMPULSIVE_NARROWBAND]
+    sk_min: 5.0
+    source: "ESA Copernicus Sentinel-1 User Handbook; ITU-R EESS (active)"
+    notes: "Sentinel-1 C-band Synthetic Aperture Radar (5.405 GHz) pulsed chirped emissions"
+
+  # ------------------------------------------------------------------ LEO Broadband, Direct-to-Cell & GEO FSS
+  - id: STARLINK_KU
+    category: LEO_MSS
+    f_lo_mhz: 10700.0
+    f_hi_mhz: 12700.0
+    morphology: [FDMA_MULTICARRIER, TDMA_BURST, WIDEBAND_CONTINUUM, PRN_CDMA_COMB]
+    source: "FCC NGSO FSS Authorizations (SpaceX Starlink / Eutelsat OneWeb); ITU MIFR"
+    notes: "Starlink and OneWeb LEO Ku-band user downlinks (eight 250 MHz channels across 10.7-12.7 GHz)"
+
+  - id: STARLINK_KU_BEACON
+    category: LEO_MSS
+    f_center_mhz: 11325.0
+    f_lo_mhz: 11323.0
+    f_hi_mhz: 11327.0
+    morphology: [CARRIER_SIDEBANDS, CLOCK_COMB, FDMA_MULTICARRIER]
+    drift_abs_min: 1.0
+    source: "SatNOGS DB (db.satnogs.org); Ku-band Starlink telemetry observations"
+    notes: "Starlink LEO Ku-band service/telemetry beacon near 11.325 GHz with high LEO Doppler drift"
+
+  - id: STARLINK_D2C_PCS
+    category: LEO_MSS
+    f_lo_mhz: 1990.0
+    f_hi_mhz: 1995.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM, TDMA_BURST]
+    drift_abs_min: 0.1
+    source: "FCC Supplemental Coverage from Space (SCS) Authorization (SpaceX Direct-to-Cell PCS G-Block)"
+    notes: "SpaceX Starlink Direct-to-Cell LEO downlink in PCS G-block (1990-1995 MHz)"
+
+  - id: GEO_CBAND_FSS
+    category: GEO_FSS
+    f_lo_mhz: 3700.0
+    f_hi_mhz: 4200.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.05
+    source: "ITU-R RR Article 5 (C-band FSS); FCC 47 CFR Part 25"
+    notes: "Geostationary C-band Fixed-Satellite Service (FSS) downlinks"
+
+  - id: GEO_KUBAND_DBS
+    category: GEO_FSS
+    f_lo_mhz: 11700.0
+    f_hi_mhz: 12750.0
+    morphology: [FDMA_MULTICARRIER, WIDEBAND_CONTINUUM]
+    drift_abs_max: 0.05
+    source: "ITU-R RR Appendix 30 (BSS/DBS); FCC 47 CFR Part 25"
+    notes: "Geostationary Ku-band Fixed-Satellite and Direct Broadcast Satellite (DBS) downlinks"

@@ -7,7 +7,7 @@ import importlib
 import sys
 import types
 
-from .log import update_levels, get_logger, set_log_level
+from .log import update_levels, get_logger, get_stage_logger, set_log_level
 from .gpu import HAS_CUPY
 from .version import HYPERSETI_VERSION
 
@@ -50,6 +50,14 @@ _LAZY = {
     'HDBSCANEventSearch': ('.cadence', 'HDBSCANEventSearch'),
     'DEFAULT_CONFIG': ('.config', 'DEFAULT_CONFIG'),
     'merge_config': ('.config', 'merge_config'),
+    'detect_comb_period': ('.comb', 'detect_comb_period'),
+    'harvest_comb_teeth': ('.comb', 'harvest_comb_teeth'),
+    'group_components': ('.classify', 'group_components'),
+    'classify_signals': ('.classify', 'classify_signals'),
+    'identify_rfi_sources': ('.classify', 'identify_rfi_sources'),
+    'classify_hits': ('.classify', 'classify_hits'),
+    'load_catalog': ('.classify', 'load_catalog'),
+    'SIGNAL_CLASSES': ('.classify', 'SIGNAL_CLASSES'),
 }
 _GPU_ONLY = {
     'find_et': ('.pipeline', 'find_et'),
@@ -58,7 +66,7 @@ _GPU_ONLY = {
     'findET': ('.findET', None),
 }
 
-__all__ = ['update_levels', 'get_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSETI_VERSION',
+__all__ = ['update_levels', 'get_logger', 'get_stage_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSETI_VERSION',
            *_LAZY, *_GPU_ONLY]
 
 

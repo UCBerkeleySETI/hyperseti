@@ -13,7 +13,7 @@ has an `enabled` key. A step with alternative algorithms (`preprocess.flagging`,
 after it; only the selected block is used.
 
 Values worked out from the data or file header are written `auto`; `null` is accepted for
-them as an alias. Elsewhere `null` means "none".
+them as an alias. Elsewhere `null` means 'none'.
 
 Ways to build a config:
 
@@ -37,7 +37,7 @@ work with a `DeprecationWarning` that names the new key.
 
 ## Flat overrides
 
-These names work as keyword arguments to `find_et`, `default_config` and `resolve_config`:
+These names work as keyword arguments to `find_et`, `default_config`, and `resolve_config`:
 `max_dd, min_dd, plan, kernel, apply_smearing_corr, threshold, min_fdistance, gulp_size,
 n_overlap, n_boxcar, merge_boxcar_trials, noise_model, rest_frame, telescope, nfpc`, plus the
 shorthands `bandpass, poly_fit, noise, dc_spike, sk_flag, flagging, normalize, block_sk,
@@ -59,7 +59,7 @@ for other names it keeps the configured value. To set any other option, pass
 | Key | Default | Meaning |
 |---|---|---|
 | `telescope` | `auto` | Telescope name or sigproc ID, for screening rules and the `.dat` barycentric correction |
-| `nfpc` | `auto` | Fine channels per coarse channel, for gulp planning, DC spike removal and edge preflags |
+| `nfpc` | `auto` | Fine channels per coarse channel, for gulp planning, DC spike removal, and edge preflags |
 
 ## preprocess (in this order)
 
@@ -83,9 +83,9 @@ for other names it keeps the configured value. To set any other option, pass
 | `flagging.sumthreshold.threshold`, `rho`, `window_sizes` | 6.0, 1.5, [1..32] | chi_M = threshold / rho ** log2(M), robust sigma |
 | `flagging.sumthreshold.window_size`, `max_frac_chan` | `auto`, 0.5 | Moving-median bandpass window; flag a channel above this fraction of flagged samples |
 | `normalize.enabled` | true | Convert to S/N units |
-| `normalize.method` | `mad` | Noise estimator: `mad` (median, 1.4826 x MAD) or `std` |
+| `normalize.method` | `mad` | Noise estimator: `mad` (median, 1.4826 × MAD) or `std` |
 | `normalize.bandpass.enabled` | true | Flatten the bandpass (false: a constant level per gulp) |
-| `normalize.bandpass.method` | `moving_median` | `moving_median`, `moving_average` or `poly` |
+| `normalize.bandpass.method` | `moving_median` | `moving_median`, `moving_average`, or `poly` |
 | `...bandpass.moving_median.n_points`, `window_size` | 10000, `auto` | Samples per window; window = ceil(n_points / n_time) channels |
 | `...bandpass.moving_average.n_points`, `window_size`, `n_iter`, `clip_sigma` | 10000, `auto`, 3, 5.0 | As above, plus sigma clipping |
 | `...bandpass.poly.order` | 0 | Polynomial degree |
@@ -107,7 +107,7 @@ for other names it keeps the configured value. To set any other option, pass
 | Key | Default | Meaning |
 |---|---|---|
 | `threshold` | 20.0 | Minimum S/N |
-| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means the channels spanned at `max_dd` |
+| `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means `ceil(1.25 × channels spanned at max_dd)` |
 | `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
 | `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
@@ -117,7 +117,7 @@ for other names it keeps the configured value. To set any other option, pass
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | false | Apply rules to the hits |
-| `rules` | null | `gbt_seticore2`, `multibeam`, a YAML path, a dict or a list of these |
+| `rules` | null | `gbt_seticore2`, `multibeam`, a YAML path, a dict, or a list of these |
 | `drop` | false | Drop failing hits instead of marking them (`screen_pass`, `screen_flags`) |
 | `reject_nan` | true | Treat NaN features as failing when a limit is set |
 
@@ -125,7 +125,7 @@ for other names it keeps the configured value. To set any other option, pass
 
 | Key | Default | Meaning |
 |---|---|---|
-| `rest_frame` | `barycentric` | Frame of the `f_corrected` hit column and `.dat` `Corrected_Frequency`: `barycentric`, `lsrk` or `topocentric` (CLI `--rest-frame`) |
+| `rest_frame` | `barycentric` | Frame of the `f_corrected` hit column and `.dat` `Corrected_Frequency`: `barycentric`, `lsrk`, or `topocentric` (CLI `--rest-frame`) |
 | `stamps.enabled` | false | Also write `<output stem>.stamps.h5` next to the main output |
 | `stamps.padding`, `normalized` | 40, false | Stamp cutout settings |
 | `hit_database.overwrite_obs` | true | Replace an observation already in a hit database (false raises) |

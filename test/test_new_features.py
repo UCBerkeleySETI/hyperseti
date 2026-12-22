@@ -73,6 +73,33 @@ def test_remove_dc_spike():
     assert np.array_equal(out[:, 0, 100], x[:, 0, 1124])     # elsewhere untouched
 
 
+def test_remove_dc_spike_adaptive_leakage():
+    """Adaptive DC blanking measures leakage wings via signal_extent and adds +/- padding."""
+    x = _noise(F=4096)
+    nfpc = 1024
+    dc = nfpc // 2
+    # Inject a strong DC spike with +/- 5-channel leakage wings in coarse channel 1 (at 1536)
+    offsets = np.arange(-5, 6)
+    wings = 100.0 / (1.0 + offsets**2)
+    x[:, :, nfpc + dc + offsets] += wings[None, None, :] * 100.0
+    # Leave coarse channel 2 (at 2560) with a narrow 1-bin spike only
+    x[:, :, 2 * nfpc + dc] *= 50
+
+    d = _make_array(x, attrs={'nfpc': nfpc})
+    g = d.sel({'frequency': slice(1024, 3072)})
+    g = remove_dc_spike(g, n_chan='auto', padding=2, n_avg=4)
+    out = cp.asnumpy(g.data)
+
+    # Coarse channel 1 (relative c=512): +/-5 wings + +/-2 padding -> [505, 519] replaced
+    med = np.median(out[:, 0, 200:400])
+    mad = np.median(np.abs(out[:, 0, 200:400] - med)) * 1.4826
+    assert np.max(np.abs(out[:, 0, 512 - 7:512 + 8].mean(axis=0) - med)) < 5 * mad
+    # Coarse channel 2 (relative c=1536): 1-bin spike + +/-2 padding -> 5 bins replaced, +/-3 untouched
+    assert np.all(out[:, 0, 1536] < 2 * 100)
+    assert np.array_equal(out[:, 0, 1536 - 3], x[:, 0, 1024 + 1536 - 3])
+    assert np.array_equal(out[:, 0, 1536 + 3], x[:, 0, 1024 + 1536 + 3])
+
+
 def test_remove_dc_spike_unknown_nfpc_skips():
     x = _noise(F=1000)
     d = remove_dc_spike(_make_array(x))

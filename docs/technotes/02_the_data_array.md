@@ -1,5 +1,7 @@
 # Getting to know `DataArray`
 
+*Note ID: TN-02 · Published: 23 July 2021*
+
 The central data structure used in hyperseti is the `DataArray`. It is returned when loading data (fil or h5), and internally. For example:
 
 ```python

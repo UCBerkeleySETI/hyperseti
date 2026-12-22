@@ -1,5 +1,7 @@
 # Logging
 
+*Note ID: TN-03 · Published: 19 November 2021*
+
 Add a logger for each file:
 ```python
 # Logging

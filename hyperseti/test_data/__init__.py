@@ -23,7 +23,10 @@ from astropy.coordinates import Angle
 from astropy.utils.data import conf, download_file
 from astropy.config.paths import get_cache_dir
 
+from hyperseti.log import get_logger
 from hyperseti.thirdparty import sigproc
+
+logger = get_logger('hyperseti.test_data', 'info')
 
 conf.remote_timeout = 60
 
@@ -110,7 +113,7 @@ def make_fil(h5_path: str) -> str:  # pragma: no cover
     """
     fil_path = os.path.join(CACHE_DIR, 'Voyager1_59046_80036.fil')
     if not os.path.exists(fil_path):
-        print("Generating filterbank (.fil) version of Voyager data...")
+        logger.info("Generating filterbank (.fil) version of Voyager data...")
         with h5py.File(h5_path, 'r') as h:
             data = h['data'][:].astype('float32')
             a = h['data'].attrs
@@ -143,7 +146,7 @@ def flip_data(h5_path: str) -> str:  # pragma: no cover
     """
     flipped = os.path.join(CACHE_DIR, 'Voyager1_59046_80036.flipped.h5')
     if not os.path.exists(flipped):
-        print("Generating frequency flipped version of Voyager data...")
+        logger.info("Generating frequency flipped version of Voyager data...")
         tmp_path = flipped + '.tmp'
         with h5py.File(h5_path, 'r') as h, h5py.File(tmp_path, 'w') as o:
             for k, v in h.attrs.items():

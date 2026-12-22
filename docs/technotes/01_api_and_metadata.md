@@ -1,5 +1,7 @@
 # API approach - DEPRECATED
 
+*Note ID: TN-01 · Published: 22 July 2021*
+
 ```
 DCP 2023/03/25: This approach had flaws, and we now use `DataArray` objects.
 ```
