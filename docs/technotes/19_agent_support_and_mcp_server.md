@@ -8,15 +8,15 @@ Operating a radio SETI pipeline interactively involves recurring multi-step work
 
 ## 2. Server surface and GPU/CPU separation
 
-`hyperseti-mcp` exposes 19 tools, 7 read-only `hyperseti://` resources, and 3 workflow prompts over `stdio` (default for subprocess clients) or `streamable-http` (`--transport streamable-http --port 8765`), requiring the optional `mcp` extra (`pip install "hyperseti[mcp]"`).
+`hyperseti-mcp` exposes 21 tools, 9 read-only `hyperseti://` resources, and 3 workflow prompts over `stdio` (default for subprocess clients) or `streamable-http` (`--transport streamable-http --port 8765`), requiring the optional `mcp` extra (`pip install "hyperseti[mcp]"`).
 
 The tool surface deliberately separates GPU-bound search execution from CPU-only inspection and analysis:
 
-- Discovery and configuration (CPU): `hyperseti_status`, `list_files`, `inspect_file`, `get_config`, and `explain_config` let an agent check presets, bundled screening/preflag rules, and individual schema keys without ingesting the full YAML schema into context.
+- Discovery and configuration (CPU): `hyperseti_status`, `list_files`, `inspect_file`, `get_config`, and `explain_config` let an agent check presets, bundled screening/preflag rules, carrier catalogs, flagging methods, rest frames, active pipeline flow, and individual schema keys without ingesting the full YAML schema into context.
 - Search execution (GPU): `run_search`, `run_batch_search`, and `search_cadence` require CuPy and acquire a process-wide `_gpu_lock` so concurrent agent tool calls cannot oversubscribe GPU memory and crash with out-of-memory errors.
-- Database, screening, cadence, and plotting (CPU): `list_observations`, `inspect_observation`, `read_hits`, `query_database`, `manage_database`, `screen_hits`, `find_cadence_events`, `plot_hit`, `plot_event`, `plot_summary`, and `convert_hits` operate directly on Parquet `.hitdb` directories, CSVs, and `.dat` files and return PNG images (with `MPLBACKEND=Agg`) or structured JSON summaries.
+- Database, classification, screening, cadence, and plotting (CPU): `list_observations`, `inspect_observation`, `read_hits`, `query_database`, `manage_database`, `classify_hits`, `screen_hits`, `find_cadence_events`, `plot_hit`, `plot_spectrum`, `plot_event`, `plot_summary`, and `convert_hits` operate directly on Parquet `.hitdb` directories, CSVs, and `.dat` files and return PNG images (with `MPLBACKEND=Agg`) or structured JSON summaries.
 
-Seven read-only resources (`hyperseti://config/schema`, `config/preset/{name}`, `hit-table/columns`, `screening/rules`, `screening/rules/{name}`, `preflag/files`, and `preflag/files/{name}`) expose static reference data on demand, keeping tool payloads compact.
+Nine read-only resources (`hyperseti://config/schema`, `config/preset/{name}`, `hit-table/columns`, `screening/rules`, `screening/rules/{name}`, `preflag/files`, `preflag/files/{name}`, `catalogs`, and `catalogs/{name}`) expose static reference data on demand, keeping tool payloads compact.
 
 ## 3. Safety, sandboxing, and error handling
 

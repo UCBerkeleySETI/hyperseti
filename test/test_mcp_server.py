@@ -58,8 +58,9 @@ def test_tools_listed():
     expected = {
         'hyperseti_status', 'list_files', 'inspect_file', 'get_config', 'explain_config',
         'run_search', 'run_batch_search', 'read_hits', 'query_database', 'list_observations',
-        'inspect_observation', 'manage_database', 'screen_hits', 'plot_hit', 'plot_event',
-        'plot_summary', 'convert_hits', 'search_cadence', 'find_cadence_events',
+        'inspect_observation', 'manage_database', 'screen_hits', 'classify_hits', 'plot_hit',
+        'plot_spectrum', 'plot_event', 'plot_summary', 'convert_hits', 'search_cadence',
+        'find_cadence_events',
     }
     assert set(tools) == expected
     assert tools['read_hits'].annotations.read_only_hint
@@ -76,6 +77,11 @@ def test_status():
     assert 'standard' in res['presets']
     assert 'gbt_seticore2' in res['screening_rules']
     assert 'gbt_known_rfi' in res['preflag_files']
+    assert 'satellites' in res['carrier_catalogs']
+    assert 'spacecraft' in res['carrier_catalogs']
+    assert 'CW_TONE' in res['signal_classes']
+    assert {'sk', 'iqrm', 'sumthreshold'}.issubset(set(res['flagging_methods']))
+    assert {'barycentric', 'lsrk', 'topocentric'}.issubset(set(res['rest_frames']))
     assert res['gpu_search_available'] in (True, False)
 
 
@@ -103,7 +109,11 @@ def test_get_config_valid_and_invalid():
     res = ok('get_config', preset='gbt', overrides={'max_dd': 4.0})
     assert res['valid']
     assert 'max_dd: 4.0' in res['config_yaml'] and 'gbt_seticore2' in res['config_yaml']
+    assert isinstance(res['flow'], list) and len(res['flow']) >= 1
     assert res['warnings'] == []
+
+    tmpl = ok('get_config', preset='standard', template=True)
+    assert tmpl['valid'] and '# ' in tmpl['config_yaml'] and 'comb_blanking' in tmpl['config_yaml']
 
     bad = ok('get_config', overrides={'max_dd': 1.0, 'min_dd': 3.0})
     assert not bad['valid'] and 'min_dd' in bad['errors']
@@ -180,6 +190,7 @@ def test_read_hits_query_sort_limit_pagination_summary():
     assert 'hits' not in summ
     assert summ['summary']['n_hits'] == 3
     assert summ['summary']['snr']['max'] > 900
+    assert 'zero_drift_hits' in summ['summary']
 
 
 def test_screen_hits_flags_and_save(tmp_path):
@@ -194,6 +205,39 @@ def test_screen_hits_flags_and_save(tmp_path):
     assert len(res['failing_hits']) == n_fail
     assert 'hit_sk' in res['failing_hits'][0]['screen_flag_names']
     assert out_csv.exists()
+
+    # Save screened hits into a .hitdb database
+    out_db = tmp_path / 'screened.hitdb'
+    res_db = ok('screen_hits', hits_path=VOYAGER_CSV, rules=str(strict),
+                output_path=str(out_db))
+    assert out_db.is_dir() and res_db['output_path'] == str(out_db)
+    obs = ok('list_observations', db_path=str(out_db))
+    assert len(obs['observations']) == 1 and obs['observations'][0]['n_hits'] == 3
+
+
+def test_classify_hits_and_save(tmp_path):
+    out_csv = tmp_path / 'classified.csv'
+    res = ok('classify_hits', hits_path=VOYAGER_CSV, catalogs=['satellites', 'spacecraft'],
+             output_path=str(out_csv))
+    assert res['n_hits'] == 3
+    assert res['n_components'] >= 1
+    assert 'signal_classes' in res and sum(res['signal_classes'].values()) == 3
+    assert 'VOYAGER_1_XBAND' in res['rfi_sources']
+    assert 'SPACECRAFT' in res['rfi_categories']
+    assert res['hits'][0]['rfi_source'] == 'VOYAGER_1_XBAND'
+    assert out_csv.exists()
+
+    # Read classified CSV back with summary_only=True to verify Stage 2 summary stats
+    summ = ok('read_hits', hits_path=str(out_csv), summary_only=True)
+    assert summ['summary']['n_components'] == res['n_components']
+    assert summ['summary']['rfi_sources']['VOYAGER_1_XBAND'] >= 1
+
+    # Save to .hitdb and verify it can be read back
+    out_db = tmp_path / 'classified.hitdb'
+    ok('classify_hits', hits_path=VOYAGER_CSV, catalogs=None, output_path=str(out_db))
+    assert out_db.is_dir()
+    read_back = ok('read_hits', hits_path=str(out_db))
+    assert read_back['n_total'] == 3 and 'signal_class' in read_back['hits'][0]
 
 
 def test_allowed_roots(tmp_path, monkeypatch):
@@ -231,18 +275,25 @@ def test_resources_and_prompts():
             rule = await client.read_resource('hyperseti://screening/rules/gbt_seticore2')
             flags_list = await client.read_resource('hyperseti://preflag/files')
             flag = await client.read_resource('hyperseti://preflag/files/gbt_known_rfi')
+            cats_list = await client.read_resource('hyperseti://catalogs')
+            sat_cat = await client.read_resource('hyperseti://catalogs/satellites')
+            spc_cat = await client.read_resource('hyperseti://catalogs/spacecraft')
             prompts = (await client.list_prompts()).prompts
             p_res = await client.get_prompt('search_single_file', {'path': '/data/obs.h5'})
             return (schema.contents[0].text, preset.contents[0].text,
                     rules_list.contents[0].text, rule.contents[0].text,
                     flags_list.contents[0].text, flag.contents[0].text,
+                    cats_list.contents[0].text, sat_cat.contents[0].text, spc_cat.contents[0].text,
                     [p.name for p in prompts], p_res.messages[0].content.text)
 
-    schema, preset, rules_list, rule, flags_list, flag, prompt_names, prompt_text = anyio.run(_run)
+    (schema, preset, rules_list, rule, flags_list, flag,
+     cats_list, sat_cat, spc_cat, prompt_names, prompt_text) = anyio.run(_run)
     assert 'dedoppler' in schema
     assert 'plan: optimal' in preset
     assert 'gbt_seticore2' in rules_list and 'hit_sk_limit' in rule
     assert 'gbt_known_rfi' in flags_list and 'ranges' in flag
+    assert 'satellites' in cats_list and 'CW_TONE' in cats_list
+    assert 'sources:' in sat_cat and 'VOYAGER_1_XBAND' in spc_cat
     assert set(prompt_names) == {'search_single_file', 'search_cadence', 'triage_hits'}
     assert '/data/obs.h5' in prompt_text
 
@@ -258,6 +309,13 @@ def test_plot_hit_and_summary_voyager(tmp_path):
     saved = ok('plot_hit', data_path=voyager_h5, hits_path=VOYAGER_CSV,
                f_start_mhz=8419.5427, plot='waterfall', dpi=72, save_path=str(png_out))
     assert png_out.exists() and saved['bytes'] > 1000
+    assert saved['hit_index'] == 0 and saved['f_start'] == pytest.approx(8419.5427, abs=1e-3)
+
+    # Spectrum plot (sub-band + hit overlay)
+    spec_png = tmp_path / 'spectrum.png'
+    spec_saved = ok('plot_spectrum', data_path=voyager_h5, f_min_mhz=8419.50, f_max_mhz=8419.60,
+                    hits_path=VOYAGER_CSV, dpi=72, save_path=str(spec_png))
+    assert spec_png.exists() and spec_saved['bytes'] > 1000
 
     # Summary plot
     summ_png = tmp_path / 'summary.png'
@@ -315,9 +373,15 @@ def test_run_search_and_batch_voyager(tmp_path):
     assert listing['format'] == 'parquet' and out.is_dir()
     obs = listing['observations']
     assert obs[0]['n_hits'] == res['n_hits']
-    dat = ok('convert_hits', hits_path=str(out), data_path=voyager_h5, to='dat',
+    dat = ok('convert_hits', hits_path=str(out), to='dat',
              output_path=str(tmp_path / 'voyager.dat'))
     assert os.path.exists(dat['output_path'])
+
+    # plot_hit auto-resolves data_path from the .hitdb observation metadata
+    auto_png = tmp_path / 'auto_hit.png'
+    auto_plot = ok('plot_hit', hits_path=str(out), hit_index=0, plot='waterfall',
+                   dpi=72, save_path=str(auto_png))
+    assert auto_png.exists() and auto_plot['hit_index'] == 0
 
     # Batch search
     batch_db = tmp_path / 'batch.hitdb'
