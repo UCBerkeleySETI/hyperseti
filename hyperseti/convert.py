@@ -10,12 +10,12 @@ from argparse import ArgumentParser
 
 import pandas as pd
 
+from .io.hit_db import HitDatabase
 from .io.hit_writers import add_rest_frame_args, write_dat, write_hits_capnp
 from .io.stamps import write_stamps
 from .log import get_logger
 
 logger = get_logger('hyperseti.convert')
-from .io.hit_db import HitDatabase
 
 
 def load_hit_table(filename: str | os.PathLike, obs_id: str | None = None) -> pd.DataFrame:
@@ -70,8 +70,8 @@ def convert(hits_file: str, input_file: str, to: str, output: str | None = None,
         normalized (bool): stamps only: store S/N-normalised cutouts instead of raw data.
         barycentric (bool): .dat only, legacy switch used when ``rest_frame`` is None:
             False means ``rest_frame='topocentric'``.
-        rest_frame (str): .dat only: 'barycentric' (default) or 'topocentric' frame for
-            Corrected_Frequency.
+        rest_frame (str): .dat only: 'barycentric' (default), 'lsrk' or 'topocentric' frame
+            for Corrected_Frequency.
 
     Returns:
         str: Output filename.

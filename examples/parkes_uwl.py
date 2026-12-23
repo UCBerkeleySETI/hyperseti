@@ -22,7 +22,7 @@ hires_suffix = '.0000.h5'                              # Suffix identifying hi-f
 hires_ext = f'*{hires_suffix}'
 gpu_id = 0                                             # GPU device to attach to
 gulp_size = 2**19                                      # ~1 MHz per gulp (2^19 = 524288, chan_bw ~ 2 Hz)
-n_overlap = 1024                                       # Overlap gulps by 1024 channels
+n_overlap = 'auto'                                     # Overlap wide enough for any drift up to max_dd
 
 folders_to_skip = {'blc00', 'blc01', 'blc02', 'blc03'}  # Skip low-band nodes
 
@@ -41,7 +41,7 @@ pprint.pprint(config)
 print("Subfolders:")
 pprint.pprint(blc_folders)
 
-# Open HitDatabase with append mode so partial runs can resume safely
+# Append mode keeps the observations already in the database (a repeated obs_id is replaced)
 with HitDatabase(hit_db, mode='a') as db:
     for ff, folder in enumerate(blc_folders):
         filelist = sorted(glob.glob(os.path.join(folder, hires_ext)))

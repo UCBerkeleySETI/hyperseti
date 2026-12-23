@@ -11,7 +11,8 @@
 #   type:     one or a list of bool | int | number | str | dict | list | null | auto
 #             ('auto' is the literal string 'auto': derived from the data or file header;
 #             null is accepted as an input alias for it and stored as 'auto')
-#   allowed:  allowed values (each item, for a list value); min / gt: numeric bounds
+#   allowed:  allowed values (each item, for a list value); min / gt / max: numeric bounds
+#   bundled:  names of files shipped with hyperseti that the value may give
 #   default, description: required
 
 # Sections run in pipeline order, and so do the steps inside each section. Every optional
@@ -138,7 +139,7 @@ sections:
             type: [number, 'null']
             min: 0
             default: 0.6
-            description: "Maximum allowed gulp flagged fraction (0-1); gulps (or beams) whose flagged fraction exceeds this skip dedoppler and hitsearch and record no hits (null disables)."
+            description: "Maximum allowed gulp flagged fraction (0-1), not counting preflagged channels; gulps (or beams) whose flagged fraction exceeds this skip dedoppler and hitsearch and record no hits (null disables)."
         methods:
           sk:
             description: Spectral kurtosis of each channel over time (Nita & Gary 2010); needs at least 2 time steps.

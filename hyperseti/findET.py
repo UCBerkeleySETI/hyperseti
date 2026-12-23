@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import os
 import sys
-from argparse import ArgumentParser, BooleanOptionalAction, Namespace, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from typing import TYPE_CHECKING
 
 import logbook
 
-from .config import CONFIG_PRESETS, parse_set_values, resolve_config
+from .config import (CONFIG_PRESETS, add_override_args, check_config_files, overrides_from_args,
+                     parse_set_values, resolve_config)
 from .gpu import require_cupy
 from .log import get_logger, update_levels
 from .version import HYPERSETI_VERSION
@@ -70,18 +71,7 @@ def build_parser() -> ArgumentParser:
                         "Default: standard (cadence with --cadence).")
 
     g = p.add_argument_group("search overrides (applied on top of the config)")
-    g.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE",
-                   help="Set any config option by dotted key, e.g. --set dedoppler.plan=optimal "
-                        "(repeatable; VALUE is parsed as YAML). Applied after the flags below.")
-    g.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
-    g.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
-    g.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
-                   help="S/N detection threshold.")
-    g.add_argument("--kernel", choices=["dedoppler", "ddsk"], default=None, help="Dedoppler kernel.")
-    g.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
-    g.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
-    g.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
-                   help="Apply (or with --no-smearing-corr, skip) the doppler smearing correction.")
+    add_override_args(g)
     g.add_argument("--screening", type=str, default=None,
                    help="Screening rule set: a bundled name (e.g. gbt_seticore2) or a YAML path.")
     g.add_argument("--screening-drop", action="store_true",
@@ -95,8 +85,9 @@ def build_parser() -> ArgumentParser:
     g.add_argument("--gulp_exponent", "-z", type=int, default=None,
                    help="Gulp size is 2^N fine channels. Default: auto (a quarter of a coarse "
                         "channel, at most 2^18).")
-    g.add_argument("--n-overlap", type=_overlap, default='auto',
-                   help="Channels of overlap between gulps, or 'auto' (default: enough for max-dd).")
+    g.add_argument("--n-overlap", type=_overlap, default=None,
+                   help="Channels of overlap between gulps, or 'auto' (enough for max-dd). "
+                        "Default: pipeline.n_overlap of the config (auto).")
     g.add_argument("--gpu_id", "-g", type=str, default="0",
                    help="GPU ID, or a comma-separated list (e.g. 0,1) to run one worker per GPU.")
     g.add_argument("--no-prefetch", dest="prefetch", action="store_false",
@@ -156,32 +147,17 @@ def build_config(args: Namespace) -> dict:
         dict: Complete pipeline config (missing keys filled from DEFAULT_CONFIG).
     """
     preset = args.preset or ('cadence' if getattr(args, 'cadence', None) else 'standard')
-    overrides = {}
-    for attr, key in (
-        ('max_dd', 'max_dd'),
-        ('min_dd', 'min_dd'),
-        ('kernel', 'kernel'),
-        ('plan', 'plan'),
-        ('smearing_corr', 'apply_smearing_corr'),
-        ('threshold', 'threshold'),
-        ('n_boxcar', 'n_boxcar'),
-        ('rest_frame', 'rest_frame'),
-    ):
-        val = getattr(args, attr, None)
-        if val is not None:
-            overrides[key] = val
-    set_values = parse_set_values(getattr(args, 'set_values', None))
-    config = resolve_config(args.config, preset=preset, set_values=set_values, **overrides)
+    overrides = overrides_from_args(args)
+    if getattr(args, 'rest_frame', None) is not None:
+        overrides['rest_frame'] = args.rest_frame
+    screening = {}
     if args.screening is not None:
-        config['screening'] = {
-            **config.get('screening', {}),
-            'enabled': True,
-            'rules': args.screening,
-            'drop': bool(args.screening_drop),
-        }
-    elif getattr(args, 'screening_drop', False) and isinstance(config.get('screening'), dict):
-        config['screening']['drop'] = True
-    return config
+        screening['rules'] = args.screening
+    if args.screening_drop:
+        screening['drop'] = True
+    if screening:
+        overrides['screening'] = screening
+    return resolve_config(args.config, preset=preset, set_values=parse_set_values(args.set_values), **overrides)
 
 
 def _default_output(inputs: list[str], output_type: str | None = None) -> str:
@@ -213,6 +189,67 @@ def cmd_tool(args: list[str] | None = None) -> None:
     run(args)
 
 
+def _format_cell(val: object, spec: str) -> str:
+    """Format a number, or ``-`` if it is missing. The spec ``'d'`` truncates to an integer."""
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return "-"
+    if num != num:
+        return "-"
+    return str(int(num)) if spec == 'd' else format(num, spec)
+
+
+def _summary_statistics(hits: pd.DataFrame, dest: str) -> list[str]:
+    """Header and one line per statistic of a non-empty hit table (see format_hit_summary)."""
+    def _finite(col: str) -> pd.Series | None:
+        vals = hits[col].dropna() if col in hits.columns else None
+        return vals if vals is not None and len(vals) > 0 else None
+
+    n_total = len(hits)
+    cc_note = ""
+    if 'coarse_channel' in hits.columns:
+        n_cc = int(hits['coarse_channel'][hits['coarse_channel'] >= 0].nunique())
+        if n_cc > 0:
+            cc_note = f"  ({n_cc:,} coarse {'channel' if n_cc == 1 else 'channels'})"
+    lines = [f"Hits summary{dest}", f"  Total hits : {n_total:,}{cc_note}"]
+    if (snr := _finite('snr')) is not None:
+        lines.append(f"  S/N        : max {float(snr.max()):.1f}, median {float(snr.median()):.1f}")
+    if (freq := _finite('f_start')) is not None:
+        lines.append(f"  Frequency  : {float(freq.min()):.6f} - {float(freq.max()):.6f} MHz")
+    if (drift := _finite('drift_rate')) is not None:
+        lines.append(f"  Drift rate : {float(drift.min()):+.4f} to {float(drift.max()):+.4f} Hz/s")
+    if 'screen_pass' in hits.columns:
+        n_pass = int(hits['screen_pass'].astype(bool).sum())
+        lines.append(f"  Screening  : {n_pass:,} / {n_total:,} passed ({100.0 * n_pass / n_total:.1f}%)")
+    return lines
+
+
+def _summary_columns(shown: pd.DataFrame) -> list[tuple[str, list[str]]]:
+    """(header, cells) of each summary table column, for the columns ``shown`` has."""
+    def _add(header: str, col: str, spec: str) -> None:
+        cols.append((header, [_format_cell(v, spec) for v in shown[col]]))
+
+    cols: list[tuple[str, list[str]]] = [("#", [str(i + 1) for i in range(len(shown))])]
+    for header, col, spec in (("f_start (MHz)", 'f_start', ".6f"), ("drift (Hz/s)", 'drift_rate', "+.4f"),
+                              ("S/N", 'snr', ".1f"), ("width (Hz)", 'signal_extent', ".1f")):
+        if col in shown.columns:
+            _add(header, col, spec)
+    sk_col = next((c for c in ('hit_sk', 'ddsk') if c in shown.columns), None)
+    if sk_col is not None:
+        _add(sk_col, sk_col, ".2f")
+    # These say nothing when every hit has the same (default) value
+    if 'boxcar_size' in shown.columns and (shown['boxcar_size'] > 1).any():
+        _add("box", 'boxcar_size', 'd')
+    if 'beam_idx' in shown.columns and shown['beam_idx'].nunique() > 1:
+        _add("beam", 'beam_idx', 'd')
+    if 'coarse_channel' in shown.columns and (shown['coarse_channel'] >= 0).any():
+        _add("cc", 'coarse_channel', 'd')
+    if 'screen_pass' in shown.columns:
+        cols.append(("screen", ["pass" if bool(v) else "FAIL" for v in shown['screen_pass']]))
+    return cols
+
+
 def format_hit_summary(hits: pd.DataFrame, max_rows: int = 10, out: str | None = None) -> str:
     """Format a compact, fixed-width terminal summary of the top hits.
 
@@ -224,97 +261,23 @@ def format_hit_summary(hits: pd.DataFrame, max_rows: int = 10, out: str | None =
     Returns:
         str: Multi-line formatted summary table fitting cleanly in ~80 columns.
     """
-    n_total = len(hits)
     dest = f" -> {out}" if out else ""
-    if n_total == 0:
+    if len(hits) == 0:
         return f"No hits found{dest}"
 
-    n_show = min(n_total, max_rows)
-    shown = hits.head(n_show)
-
-    def _fmt_float(val, spec: str) -> str:
-        try:
-            f = float(val)
-        except (TypeError, ValueError):
-            return "-"
-        return "-" if (f != f) else format(f, spec)
-
-    def _fmt_int(val) -> str:
-        try:
-            f = float(val)
-        except (TypeError, ValueError):
-            return "-"
-        return "-" if (f != f) else str(int(f))
-
-    # Compact summary statistics block
-    cc_note = ""
-    if 'coarse_channel' in hits.columns:
-        valid_cc = hits['coarse_channel'][hits['coarse_channel'] >= 0]
-        if len(valid_cc) > 0:
-            n_cc = int(valid_cc.nunique())
-            cc_note = f"  ({n_cc:,} coarse {'channel' if n_cc == 1 else 'channels'})"
-    summary_lines = [
-        f"Hits summary{dest}",
-        f"  Total hits : {n_total:,}{cc_note}",
-    ]
-    if 'snr' in hits.columns:
-        snr_vals = hits['snr'].dropna()
-        if len(snr_vals) > 0:
-            summary_lines.append(
-                f"  S/N        : max {float(snr_vals.max()):.1f}, median {float(snr_vals.median()):.1f}"
-            )
-    if 'f_start' in hits.columns:
-        f_vals = hits['f_start'].dropna()
-        if len(f_vals) > 0:
-            summary_lines.append(
-                f"  Frequency  : {float(f_vals.min()):.6f} - {float(f_vals.max()):.6f} MHz"
-            )
-    if 'drift_rate' in hits.columns:
-        d_vals = hits['drift_rate'].dropna()
-        if len(d_vals) > 0:
-            summary_lines.append(
-                f"  Drift rate : {float(d_vals.min()):+.4f} to {float(d_vals.max()):+.4f} Hz/s"
-            )
-    if 'screen_pass' in hits.columns:
-        n_pass = int(hits['screen_pass'].astype(bool).sum())
-        pct = 100.0 * n_pass / n_total
-        summary_lines.append(f"  Screening  : {n_pass:,} / {n_total:,} passed ({pct:.1f}%)")
-
-    # Build (header, values) columns dynamically from what is present
-    cols: list[tuple[str, list[str]]] = [
-        ("#", [str(i + 1) for i in range(n_show)]),
-    ]
-    if 'f_start' in shown.columns:
-        cols.append(("f_start (MHz)", [_fmt_float(v, ".6f") for v in shown['f_start']]))
-    if 'drift_rate' in shown.columns:
-        cols.append(("drift (Hz/s)", [_fmt_float(v, "+.4f") for v in shown['drift_rate']]))
-    if 'snr' in shown.columns:
-        cols.append(("S/N", [_fmt_float(v, ".1f") for v in shown['snr']]))
-    if 'signal_extent' in shown.columns:
-        cols.append(("width (Hz)", [_fmt_float(v, ".1f") for v in shown['signal_extent']]))
-    sk_col = 'hit_sk' if 'hit_sk' in shown.columns else ('ddsk' if 'ddsk' in shown.columns else None)
-    if sk_col is not None:
-        cols.append((sk_col, [_fmt_float(v, ".2f") for v in shown[sk_col]]))
-    if 'boxcar_size' in shown.columns and (shown['boxcar_size'] > 1).any():
-        cols.append(("box", [_fmt_int(v) for v in shown['boxcar_size']]))
-    if 'beam_idx' in shown.columns and shown['beam_idx'].nunique() > 1:
-        cols.append(("beam", [_fmt_int(v) for v in shown['beam_idx']]))
-    if 'coarse_channel' in shown.columns and (shown['coarse_channel'] >= 0).any():
-        cols.append(("cc", [_fmt_int(v) for v in shown['coarse_channel']]))
-    if 'screen_pass' in shown.columns:
-        cols.append(("screen", ["pass" if bool(v) else "FAIL" for v in shown['screen_pass']]))
-
-    widths = [max(len(h), *(len(v) for v in vals)) for h, vals in cols]
-    table_title = f"Top {n_show} {'hit' if n_show == 1 else 'hits'} by S/N:"
+    shown = hits.head(max_rows)
+    n_show = len(shown)
+    cols = _summary_columns(shown)
+    widths = [max(len(header), *(len(v) for v in cells)) for header, cells in cols]
     lines = [
-        *summary_lines,
+        *_summary_statistics(hits, dest),
         "",
-        table_title,
-        "  ".join(h.rjust(w) for (h, _), w in zip(cols, widths)),
+        f"Top {n_show} {'hit' if n_show == 1 else 'hits'} by S/N:",
+        "  ".join(header.rjust(w) for (header, _), w in zip(cols, widths)),
         "  ".join("-" * w for w in widths),
     ]
-    for r in range(n_show):
-        lines.append("  ".join(vals[r].rjust(w) for (_, vals), w in zip(cols, widths)))
+    for row in range(n_show):
+        lines.append("  ".join(cells[row].rjust(w) for (_, cells), w in zip(cols, widths)))
     return "\n".join(lines)
 
 
@@ -348,7 +311,10 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
 
     require_cupy("findET")
     config = build_config(args)
+    check_config_files(config)
     inputs = args.input_path
+    if args.out_dir and (len(inputs) == 1 or args.cadence is not None):
+        logger.warning("--out-dir is only used when several files are searched without --cadence: ignored")
     gulp_size = 2 ** args.gulp_exponent if args.gulp_exponent is not None else 'auto'
     out = args.output_path or _default_output(inputs, args.output_type)
     find_et_kwargs = dict(
