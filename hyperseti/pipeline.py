@@ -17,7 +17,7 @@ from .barycentric import add_rest_frame, check_rest_frame
 from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .classify import classify_hits
 from .coarse_channel import check_gulp_size, get_nfpc
-from .comb import harvest_comb_teeth, init_comb_columns
+from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_boxcar, merge_config,
                      none_if_auto, resolve_config)
@@ -386,8 +386,6 @@ class GulpPipeline(object):
 
         self._blank_mask = None
         self._comb_drift_history = {}
-        # The comb_* columns exist from the start, so comb results can be written with .at;
-        # rows added during the search leave them NaN until init_comb_columns fills them at the end.
         self.peaks = _empty_peaks_table(sk_col=_has_ddsk(self.config), comb_cols=comb_enabled)
 
         self.preprocess()
@@ -517,6 +515,10 @@ class GulpPipeline(object):
             sk_gate=float(conf.get('sk_gate', 4.0)),
             z_mod_gate=float(conf.get('z_mod_gate', 3.0)),
         )
+        # Combs are written to single rows below; init_comb_columns fills the others at the end
+        for col in COMB_COLUMNS:
+            if result.rep_updates and col not in self.peaks.columns:
+                self.peaks[col] = np.nan
         for updates in (result.rep_updates, result.existing_updates):
             for label, values in updates.items():
                 for col, val in values.items():

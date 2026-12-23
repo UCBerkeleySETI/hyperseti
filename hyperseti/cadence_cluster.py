@@ -26,12 +26,105 @@ logger = get_logger('hyperseti.cadence_cluster')
 if TYPE_CHECKING:
     from sklearn.cluster import HDBSCAN
 
+
 def _make_hdbscan(**kwargs) -> HDBSCAN:
     """ Instantiate sklearn HDBSCAN without triggering FutureWarning on sklearn >= 1.9 """
     from sklearn.cluster import HDBSCAN   # slow import, so only when clustering
     if 'copy' in inspect.signature(HDBSCAN).parameters:
         kwargs.setdefault('copy', True)
     return HDBSCAN(**kwargs)
+
+
+def _hdbscan_labels(X: np.ndarray, **kwargs) -> np.ndarray:
+    """ HDBSCAN cluster label of each sample (-1: noise)
+
+    scikit-learn (up to at least 1.10) applies cluster_selection_epsilon with code that
+    converts one-element arrays to scalars, which recent NumPy versions (seen with 2.4.6)
+    refuse with a TypeError. The cluster hierarchy is complete by then, so only the last
+    step is redone here.
+
+    Args:
+        X (np.ndarray): features, or a distance matrix with metric='precomputed'.
+        **kwargs: HDBSCAN arguments; must include min_cluster_size and
+            cluster_selection_epsilon, and allow_single_cluster=True.
+
+    Returns:
+        np.ndarray: label of each sample.
+    """
+    model = _make_hdbscan(**kwargs)
+    try:
+        return model.fit_predict(X)
+    except TypeError:
+        tree = getattr(model, '_single_linkage_tree_', None)
+        if tree is None:
+            raise
+        return _labels_from_tree(tree, model.min_cluster_size, model.cluster_selection_epsilon)
+
+
+def _labels_from_tree(linkage_tree: np.ndarray, min_cluster_size: int, epsilon: float) -> np.ndarray:
+    """ Cluster labels from an HDBSCAN hierarchy, as scikit-learn's tree_to_labels
+
+    Selects clusters by excess of mass with allow_single_cluster=True, then merges clusters
+    that split at a distance below epsilon.
+
+    Args:
+        linkage_tree (np.ndarray): single linkage tree of a fitted sklearn HDBSCAN.
+        min_cluster_size (int): smallest cluster.
+        epsilon (float): cluster_selection_epsilon.
+
+    Returns:
+        np.ndarray: label of each sample (-1: noise).
+    """
+    from sklearn.cluster._hdbscan._tree import _condense_tree, _do_labelling
+    tree = _condense_tree(linkage_tree, min_cluster_size)
+    root = int(tree['parent'].min())
+    # Clusters are numbered from the root down. 'value' is lambda = 1 / distance, at which
+    # a cluster splits from its parent.
+    splits = tree[tree['cluster_size'] > 1]
+    parent_of = {int(c): int(p) for c, p in zip(splits['child'], splits['parent'])}
+    birth = {root: 0.0, **{int(c): float(v) for c, v in zip(splits['child'], splits['value'])}}
+    children = {}
+    for child, parent in parent_of.items():
+        children.setdefault(parent, []).append(child)
+
+    def descendants(cluster: int) -> list[int]:
+        """All clusters below cluster in the hierarchy."""
+        found = []
+        queue = list(children.get(cluster, ()))
+        while queue:
+            child = queue.pop()
+            found.append(child)
+            queue.extend(children.get(child, ()))
+        return found
+
+    stability = dict.fromkeys(birth, 0.0)
+    for row in tree:
+        parent = int(row['parent'])
+        stability[parent] += (float(row['value']) - birth[parent]) * int(row['cluster_size'])
+
+    # Excess of mass: keep a cluster if it is at least as stable as the clusters below it
+    selected = set()
+    for cluster in sorted(stability, reverse=True):
+        below = sum(stability[c] for c in children.get(cluster, ()))
+        if below > stability[cluster]:
+            stability[cluster] = below
+        else:
+            selected.difference_update(descendants(cluster))
+            selected.add(cluster)
+
+    # Replace a cluster that split off below epsilon by its first ancestor that did not
+    if epsilon > 0 and selected != {root}:
+        merged = set()
+        for cluster in selected:
+            if 1 / birth[cluster] < epsilon:
+                cluster = parent_of[cluster]
+                while cluster != root and 1 / birth[cluster] <= epsilon:
+                    cluster = parent_of[cluster]
+            merged.add(cluster)
+        selected = {c for c in merged if not any(c in descendants(other) for other in merged)}
+
+    label_of = {cluster: label for label, cluster in enumerate(sorted(selected))}
+    return _do_labelling(tree, selected, label_of, True, float(epsilon))
 
 
 def midpoint_frequency_diff(f1_mhz: float | np.ndarray, drift1: float | np.ndarray,
@@ -267,59 +360,30 @@ def pairwise_track_distance(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rat
     return D
 
 
-def _split_clusters_by_max_distance(D: np.ndarray, labels: np.ndarray,
-                                    max_distance: float, min_cluster_size: int) -> np.ndarray:
-    """Split HDBSCAN clusters along single-linkage edges exceeding max_distance."""
+def _split_clusters(labels: np.ndarray, adjacency: np.ndarray | csr_matrix | None,
+                    min_cluster_size: int) -> np.ndarray:
+    """ Split clusters into connected components, and number those that are large enough
+
+    Args:
+        labels (np.ndarray): cluster label of each sample (-1: noise)
+        adjacency (np.ndarray or csr_matrix or None): boolean (n, n) matrix, True for samples
+            close enough to be linked (None: no split)
+        min_cluster_size (int): smaller components become noise
+
+    Returns:
+        np.ndarray: new labels, 0, 1, ... (-1: noise)
+    """
     out = np.full(len(labels), -1, dtype='int64')
     next_id = 0
-    for lbl in np.unique(labels):
-        if lbl < 0:
-            continue
+    for lbl in np.unique(labels[labels >= 0]):
         idx = np.flatnonzero(labels == lbl)
         if len(idx) < min_cluster_size:
             continue
-        if max_distance is None:
-            out[idx] = next_id
-            next_id += 1
-            continue
-        D_sub = D[np.ix_(idx, idx)]
-        adj = D_sub <= float(max_distance)
-        n_comp, comp = connected_components(adj, directed=False)
-        for c in range(n_comp):
-            members = idx[comp == c]
-            if len(members) >= min_cluster_size:
-                out[members] = next_id
-                next_id += 1
-    return out
-
-
-def _split_euclidean_clusters_by_max_distance(X: np.ndarray, labels: np.ndarray,
-                                              max_distance: float, min_cluster_size: int) -> np.ndarray:
-    """ Split Euclidean HDBSCAN clusters using radius-graph connected components """
-    out = np.full(len(labels), -1, dtype='int64')
-    if max_distance is None:
-        next_id = 0
-        for lbl in np.unique(labels):
-            if lbl < 0:
-                continue
-            idx = np.flatnonzero(labels == lbl)
-            if len(idx) >= min_cluster_size:
-                out[idx] = next_id
-                next_id += 1
-        return out
-
-    adj = _radius_adjacency(X, float(max_distance))
-
-    next_id = 0
-    for lbl in np.unique(labels):
-        if lbl < 0:
-            continue
-        idx = np.flatnonzero(labels == lbl)
-        if len(idx) < min_cluster_size:
-            continue
-        sub_adj = adj[idx][:, idx]
-        n_comp, comp = connected_components(sub_adj, directed=False)
-        for c in range(n_comp):
+        if adjacency is None:
+            comp = np.zeros(len(idx), dtype='int64')
+        else:
+            _, comp = connected_components(adjacency[idx][:, idx], directed=False)
+        for c in range(int(comp.max()) + 1):
             members = idx[comp == c]
             if len(members) >= min_cluster_size:
                 out[members] = next_id
@@ -402,31 +466,32 @@ def cluster_tracks_hdbscan(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate
                     freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
                     feature_arrays=blk_feats, feature_scales=feature_scales,
                 )
-                hdb = _make_hdbscan(
+                raw = _hdbscan_labels(
+                    D,
                     metric='precomputed',
                     min_cluster_size=eff_min_cluster,
                     min_samples=min(int(min_samples), m),
                     cluster_selection_epsilon=float(cluster_selection_epsilon),
                     allow_single_cluster=True,
                 )
-                raw = hdb.fit_predict(D)
-                refined = _split_clusters_by_max_distance(D, raw, max_distance, eff_min_cluster)
+                adjacency = None if max_distance is None else D <= float(max_distance)
             else:
                 X_blk = _build_euclidean_block(
                     f_cadence_mid[blk_idx], drift[blk_idx], blk_idx,
                     cadence_span_s, freq_tol_hz, drift_tol, accel_tol,
                     feature_arrays, feature_scales,
                 )
-                hdb = _make_hdbscan(
+                raw = _hdbscan_labels(
+                    X_blk,
                     metric='euclidean',
                     min_cluster_size=eff_min_cluster,
                     min_samples=min(int(min_samples), m),
                     cluster_selection_epsilon=float(cluster_selection_epsilon),
                     allow_single_cluster=True,
                 )
-                raw = hdb.fit_predict(X_blk)
-                refined = _split_euclidean_clusters_by_max_distance(X_blk, raw, max_distance, eff_min_cluster)
+                adjacency = None if max_distance is None else _radius_adjacency(X_blk, max_distance)
 
+            refined = _split_clusters(raw, adjacency, eff_min_cluster)
             valid = refined >= 0
             if valid.any():
                 cluster_id[blk_idx[valid]] = refined[valid] + next_cluster
@@ -1169,14 +1234,14 @@ def cluster_track_properties_hdbscan(feature_matrix: np.ndarray, min_cluster_siz
         return labels
 
     X = np.asarray(feature_matrix[valid], dtype='float64')
-    hdb = _make_hdbscan(
+    raw = _hdbscan_labels(
+        X,
         metric='euclidean',
         min_cluster_size=eff_min_cluster,
         min_samples=min(eff_min_cluster, n_valid),
         cluster_selection_epsilon=float(epsilon),
         allow_single_cluster=True,
     )
-    raw = hdb.fit_predict(X)
-    refined = _split_euclidean_clusters_by_max_distance(X, raw, max_distance, eff_min_cluster)
-    labels[valid] = refined
+    adjacency = None if max_distance is None else _radius_adjacency(X, max_distance)
+    labels[valid] = _split_clusters(raw, adjacency, eff_min_cluster)
     return labels

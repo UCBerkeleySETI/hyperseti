@@ -118,6 +118,8 @@ class EventSearch(ABC):
     """
     name = None
     EVENT_COLUMNS = ('event_id', 'scan_idx', 'filename')
+    _FLOAT_COLUMNS = frozenset({'f_start', 'f_end', 'drift_rate', 'snr', 'ddsk', 'hit_sk', 'blk_sk',
+                                't_mid', 'f_mid'})
 
     @abstractmethod
     def find_events(self, scans: list[Scan]) -> pd.DataFrame:
@@ -143,12 +145,11 @@ class EventSearch(ABC):
             pd.DataFrame: empty table with appropriate dtypes ('filename' object,
             float columns float64, integer index/count columns int64).
         """
-        float_cols = {'f_start', 'f_end', 'drift_rate', 'snr', 'ddsk', 'hit_sk', 'blk_sk', 't_mid', 'f_mid'}
         cols = {}
         for c in tuple(cls.EVENT_COLUMNS) + tuple(extra_columns):
             if c == 'filename':
                 dtype = 'object'
-            elif c in float_cols:
+            elif c in cls._FLOAT_COLUMNS:
                 dtype = 'float64'
             else:
                 dtype = 'int64'
@@ -240,7 +241,8 @@ def check_cadence(scans: list[Scan], rtol: float = 1e-6) -> None:
     s0 = scans[0]
     for s in scans[1:]:
         for key in ('foff', 'tsamp'):
-            if not np.isclose(getattr(s, key), getattr(s0, key), rtol=rtol):
+            # atol=0: foff is ~1e-6 MHz, so np.isclose's default atol (1e-8) would swamp rtol
+            if not np.isclose(getattr(s, key), getattr(s0, key), rtol=rtol, atol=0):
                 raise ValueError(f"Scan {s.filename}: {key}={getattr(s, key)} differs from {getattr(s0, key)}")
         if s.n_time != s0.n_time:
             logger.warning(f"Scan {s.filename}: n_time={s.n_time} differs from {s0.n_time}")
@@ -348,6 +350,64 @@ class _ScanChannelIndex:
         return int(np.count_nonzero(self.hi_by_lo[left:right] >= q_lo))
 
 
+class _CollapsedCombs:
+    """Tooth positions of the frequency combs in a scan's (or beam's) hit table.
+
+    ``hitsearch.comb_blanking`` keeps one hit per comb, so the other teeth are missing from
+    the hit table. They are rebuilt here from the comb_* columns as f_start + k * spacing,
+    for the whole numbers k that cover comb_f_min to comb_f_max. Dense packs without a
+    regular spacing (NaN ``comb_spacing_hz``) cannot be rebuilt and are left out.
+    """
+
+    COLUMNS = ('comb_n_teeth', 'comb_spacing_hz', 'comb_f_min', 'comb_f_max')
+
+    def __init__(self, hits: pd.DataFrame) -> None:
+        """Collect the regularly spaced combs in hits.
+
+        Args:
+            hits (pd.DataFrame): hit table; without comb_* columns there are no combs.
+        """
+        if all(c in hits.columns for c in self.COLUMNS):
+            is_comb = (hits['comb_n_teeth'] > 1) & (hits['comb_spacing_hz'] > 0)
+            hits = hits[is_comb]
+        else:
+            hits = hits.iloc[:0]
+        self.rows = hits
+        if len(hits) == 0:
+            return
+        f_start = hits['f_start'].to_numpy(dtype='float64')
+        self.spacing_hz = hits['comb_spacing_hz'].to_numpy(dtype='float64')
+        # Tooth numbers of the lowest and highest teeth, relative to the hit that was kept
+        self.k_min = np.round((hits['comb_f_min'].to_numpy(dtype='float64') - f_start) * 1e6 / self.spacing_hz)
+        self.k_max = np.round((hits['comb_f_max'].to_numpy(dtype='float64') - f_start) * 1e6 / self.spacing_hz)
+
+    def __len__(self) -> int:
+        """Number of combs."""
+        return len(self.rows)
+
+    def any_tooth_overlaps(self, q_lo: int, q_hi: int, foff_hz: float) -> bool:
+        """True if the drift interval of any comb tooth overlaps channels [q_lo, q_hi].
+
+        Args:
+            q_lo (int): lowest channel of the query range (inclusive).
+            q_hi (int): highest channel of the query range (inclusive).
+            foff_hz (float): channel width (Hz); negative if frequency falls with channel.
+
+        Returns:
+            bool: True if a tooth overlaps the range.
+        """
+        if len(self) == 0:
+            return False
+        i0 = self.rows['_i0'].to_numpy(dtype='float64')
+        i1 = self.rows['_i1'].to_numpy(dtype='float64')
+        spacing_ch = self.spacing_hz / abs(foff_hz)
+        # Number the teeth by rising channel, which is falling frequency if foff < 0
+        first, last = (self.k_min, self.k_max) if foff_hz > 0 else (-self.k_max, -self.k_min)
+        first = np.maximum(first, np.ceil((q_lo - np.maximum(i0, i1)) / spacing_ch))
+        last = np.minimum(last, np.floor((q_hi - np.minimum(i0, i1)) / spacing_ch))
+        return bool((first <= last).any())
+
+
 @register_event_search
 class SeticoreEventSearch(EventSearch):
     """ seticore / seticore2 event search (find_events.cpp)
@@ -359,7 +419,8 @@ class SeticoreEventSearch(EventSearch):
       2. Take the channel range covered by those ON hits' drift paths.
       3. Every scan (matching ``beam_idx`` when present) must have the right number of
          hits whose drift interval [min(i0, i1), max(i0, i1)] overlaps that range
-         +/- wiggle_off channels: one for ON scans, none for OFF scans.
+         +/- wiggle_off channels: one for ON scans, none for OFF scans. The teeth of a
+         comb that comb blanking collapsed to one OFF hit count as OFF hits too.
 
     Differences from seticore2: hits are matched on a common frequency grid (so scans
     need not share fch1); the expected channel uses the drift rate rather than rounded
@@ -459,7 +520,11 @@ class SeticoreEventSearch(EventSearch):
             hit_cols = [c for c in hits0.columns if not str(c).startswith('_')]
         if not hit_cols:
             hit_cols = ['f_start', 'drift_rate', 'snr']
-        return cls.empty_events(extra_columns=hit_cols)
+        events = cls.empty_events(extra_columns=hit_cols)
+        if hits0 is not None:
+            for c in hits0.columns.intersection(hit_cols).difference(list(cls._FLOAT_COLUMNS)):
+                events[c] = events[c].astype(hits0[c].dtype)
+        return events
 
     def find_events(self, scans: list[Scan]) -> pd.DataFrame:
         """ Find events with the seticore algorithm (see the class docstring)
@@ -487,6 +552,13 @@ class SeticoreEventSearch(EventSearch):
         ref_on = scans[first_on]
         use_beams = any('beam_idx' in hits[i].columns for i in on_scan_indices)
         scan_indices = [self._build_scan_index(h, use_beams) for h in hits]
+        off_hits = [h for h, s in zip(hits, scans) if not s.is_on]
+        off_combs = {
+            beam: [_CollapsedCombs(h[h['beam_idx'] == beam] if use_beams and 'beam_idx' in h.columns else h)
+                   for h in off_hits]
+            for beam in (hits[first_on]['beam_idx'].unique() if 'beam_idx' in hits[first_on].columns
+                         else [0 if use_beams else None])
+        }
         dt_s = [(s.tstart - ref_on.tstart) * 86400.0 for s in scans]
         denom_hz = abs(ref.foff * 1e6)
         wiggles = [
@@ -538,14 +610,8 @@ class SeticoreEventSearch(EventSearch):
                 matched[i] = int(idx.row_pos[a])
                 c0 = int(idx.i0[a])
                 c1 = int(idx.i1[a])
-                if c0 < lo:
-                    lo = c0
-                if c1 < lo:
-                    lo = c1
-                if c0 > hi:
-                    hi = c0
-                if c1 > hi:
-                    hi = c1
+                lo = min(lo, c0, c1)
+                hi = max(hi, c0, c1)
             if not looks_ok:
                 continue
 
@@ -560,6 +626,9 @@ class SeticoreEventSearch(EventSearch):
                     good = False
                     break
             if not good:
+                continue
+            if any(combs.any_tooth_overlaps(q_lo, q_hi, ref.foff * 1e6)
+                   for combs in off_combs.get(beam0, ())):
                 continue
 
             for i, row_pos in matched.items():
@@ -798,6 +867,9 @@ class HDBSCANEventSearch(EventSearch):
         out['cluster_id'] = cluster_id
         out['track_id'] = track_id
         out['comb_id'] = comb_id
+        if 'comb_spacing_hz' in out.columns:
+            # From comb blanking: keep it for hits that are not in a comb of tracks
+            comb_spacing = np.where(comb_id >= 0, comb_spacing, out['comb_spacing_hz'].to_numpy(dtype='float64'))
         out['comb_spacing_hz'] = comb_spacing
         out['comb_size'] = comb_size
         out['property_cluster_id'] = prop_id
@@ -808,9 +880,114 @@ class HDBSCANEventSearch(EventSearch):
         return out
 
     @staticmethod
+    def _rfi_labels(n_hits: int, reasons: Sequence[tuple[np.ndarray, str]]) -> tuple[np.ndarray, np.ndarray]:
+        """(is_rfi, rfi_reason) per hit from (mask, reason) pairs; the first mask that is True wins."""
+        is_rfi = np.zeros(n_hits, dtype=bool)
+        rfi_reason = np.full(n_hits, '', dtype=object)
+        for mask, reason in reasons:
+            rfi_reason[mask & ~is_rfi] = reason
+            is_rfi |= mask
+        return is_rfi, rfi_reason
+
+    @staticmethod
+    def _match_off_combs(df: pd.DataFrame, f_ref_mhz: float, freq_tol_hz: float, drift_tol: float,
+                         accel_tol: float, max_distance: float) -> np.ndarray:
+        """Mask of ON hits that lie on a tooth of a comb collapsed to one OFF hit.
+
+        Uses the frequency and drift-rate terms of the track distance only: the other
+        properties of the missing teeth (S/N, spectral kurtosis) are not in the hit table.
+        """
+        from .cadence_cluster import _kinematic_distance_sq
+        is_on = df['is_on'].to_numpy(dtype=bool)
+        matched = np.zeros(len(df), dtype=bool)
+        combs = _CollapsedCombs(df[~is_on])
+        if len(combs) == 0 or not is_on.any():
+            return matched
+
+        on = df[is_on]
+        f_on = (on['f_mid'].to_numpy(dtype='float64') - f_ref_mhz) * 1e6
+        t_on = on['_t_mid_s'].to_numpy(dtype='float64')
+        d_on = on['drift_rate'].to_numpy(dtype='float64')
+        on_matched = np.zeros(len(on), dtype=bool)
+        f_comb = (combs.rows['f_mid'].to_numpy(dtype='float64') - f_ref_mhz) * 1e6
+        t_comb = combs.rows['_t_mid_s'].to_numpy(dtype='float64')
+        d_comb = combs.rows['drift_rate'].to_numpy(dtype='float64')
+        for f, t, d, spacing, k_min, k_max in zip(f_comb, t_comb, d_comb, combs.spacing_hz,
+                                                  combs.k_min, combs.k_max):
+            # Offset from the kept tooth at the time midpoint gives the nearest tooth number
+            df_mid = (f_on - f) - 0.5 * (d + d_on) * (t_on - t)
+            k = np.clip(np.round(df_mid / spacing), k_min, k_max)
+            d2 = _kinematic_distance_sq(f + k * spacing, t, d, f_on, t_on, d_on,
+                                        freq_tol_hz, drift_tol, accel_tol)
+            on_matched |= d2 <= max_distance ** 2
+        matched[is_on] = on_matched
+        return matched
+
+    @staticmethod
     def _track_medians(track_id_act: np.ndarray, vals_act: np.ndarray) -> np.ndarray:
         """Per-track median of finite values, sorted by ascending track_id."""
         return pd.Series(vals_act, dtype='float64').groupby(track_id_act, sort=True).median().to_numpy(dtype='float64')
+
+    def _property_matrix(self, df: pd.DataFrame, tracks: pd.DataFrame, hit_track_id: np.ndarray,
+                         active_idx: np.ndarray, sk_col_name: str | None, extra_names: list[str],
+                         extra_scales: list[float], drift_tol: float) -> np.ndarray | None:
+        """Scaled (track, property) matrix for property clustering; None if there are too few properties.
+
+        Args:
+            df (pd.DataFrame): all hits.
+            tracks (pd.DataFrame): track summaries from summarize_tracks.
+            hit_track_id (np.ndarray): track ID of each hit in active_idx.
+            active_idx (np.ndarray): row positions in df of the hits that make up tracks.
+            sk_col_name (str or None): spectral kurtosis column in use.
+            extra_names (list of str): extra feature columns, in the order of tracks' extra_0, ...
+            extra_scales (list of float): scale of each extra feature.
+            drift_tol (float): drift-rate scale (Hz/s).
+
+        Returns:
+            np.ndarray or None: one row per track, one column per property.
+        """
+        from .cadence_cluster import _extract_extra_features, _transform_sk
+        prop_cols = []
+        if self.property_features is not None:
+            if isinstance(self.property_features, dict):
+                _, p_arrays, p_scales = _extract_extra_features(df, self.property_features)
+                for arr, sc in zip(p_arrays, p_scales):
+                    p_tr = self._track_medians(hit_track_id, arr[active_idx])
+                    prop_cols.append(p_tr / sc)
+            else:
+                extra_map = {name: (idx_e, extra_scales[idx_e]) for idx_e, name in enumerate(extra_names)}
+                for col in self.property_features:
+                    if col == 'drift_rate':
+                        prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
+                    elif col == sk_col_name:
+                        sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
+                        prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / sc)
+                    elif col in ('ddsk', 'hit_sk') and col in df.columns:
+                        arr = _transform_sk(df[col])
+                        p_tr = self._track_medians(hit_track_id, arr[active_idx])
+                        sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
+                        prop_cols.append(p_tr / sc)
+                    elif col in extra_map:
+                        idx_e, sc = extra_map[col]
+                        prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
+                    elif col in df.columns:
+                        raw = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
+                        p_tr = self._track_medians(hit_track_id, raw[active_idx])
+                        fin = np.isfinite(p_tr)
+                        if fin.any():
+                            med = float(np.median(p_tr[fin]))
+                            mad = float(np.median(np.abs(p_tr[fin] - med))) * 1.4826
+                            sc = mad if mad > 0 else (float(np.std(p_tr[fin])) or 1.0)
+                            prop_cols.append(p_tr / sc)
+            min_cols = 1
+        else:
+            prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
+            if sk_col_name is not None and self.ddsk_tol is not None:
+                prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / float(self.ddsk_tol))
+            for idx_e, sc in enumerate(extra_scales):
+                prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
+            min_cols = 2   # the drift rate alone does not tell signals apart
+        return np.column_stack(prop_cols) if len(prop_cols) >= min_cols else None
 
     def _label_hits_single_beam(self, scans: list[Scan]) -> pd.DataFrame:
         """ Label hits for a single beam (or beamless cadence). """
@@ -895,15 +1072,18 @@ class HDBSCANEventSearch(EventSearch):
         else:
             hit_zero_drift = np.zeros(n_hits, dtype=bool)
 
+        if self.pre_off_distance is not None:
+            pre_off_dist = float(self.pre_off_distance)
+        elif int(self.min_samples) <= 2:
+            pre_off_dist = float(self.cluster_selection_epsilon)
+        else:
+            pre_off_dist = 0.5 * float(self.cluster_selection_epsilon)
+
+        comb_off_match = self._match_off_combs(df, f_ref_mhz, freq_tol_hz, drift_tol, accel_tol,
+                                               max_distance=max(pre_off_dist, 0.0))
+
         # Pre-HDBSCAN candidate pruning + Stage 1: HDBSCAN track clustering across scans
         if self.prefilter:
-            if self.pre_off_distance is not None:
-                pre_off_dist = float(self.pre_off_distance)
-            elif int(self.min_samples) <= 2:
-                pre_off_dist = float(self.cluster_selection_epsilon)
-            else:
-                pre_off_dist = 0.5 * float(self.cluster_selection_epsilon)
-
             pf = prefilter_candidates(
                 f_mid_hz, t_mid_s, drift_arr, scan_idx_arr, is_on_arr,
                 freq_tol_hz=freq_tol_hz, drift_tol=drift_tol, accel_tol=accel_tol,
@@ -923,7 +1103,7 @@ class HDBSCANEventSearch(EventSearch):
                 f"pre_off={pf['stats']['n_pre_off_veto']})"
             )
             prefilter_pass = pf['hdbscan_mask']
-            pre_off_match = pf['pre_off_match']
+            pre_off_match = pf['pre_off_match'] | comb_off_match
 
             cluster_id = np.full(n_hits, -1, dtype='int64')
             track_id = np.full(n_hits, -1, dtype='int64')
@@ -968,19 +1148,12 @@ class HDBSCANEventSearch(EventSearch):
                 if hdb_tracks is not None and len(hdb_tracks) > 0:
                     tr_has_off[hdb_tracks['track_id'].to_numpy(dtype='int64')] = hdb_tracks['has_off'].to_numpy(dtype=bool)
 
-                is_rfi = np.zeros(n_hits, dtype=bool)
-                rfi_reason = np.full(n_hits, '', dtype=object)
-
-                for mask, label in (
+                tr_has_off[track_id[comb_off_match]] = True
+                is_rfi, rfi_reason = self._rfi_labels(n_hits, (
                     (~is_on_arr, 'off_scan'),
                     (hit_zero_drift, 'zero_drift'),
                     (pre_off_match | tr_has_off[track_id], 'off_match'),
-                ):
-                    new_mask = mask & (~is_rfi)
-                    if new_mask.any():
-                        is_rfi[new_mask] = True
-                        rfi_reason[new_mask] = label
-
+                ))
                 return self._finalize_labeled_df(
                     df, prefilter_pass=prefilter_pass, cluster_id=cluster_id, track_id=track_id,
                     comb_id=np.full(n_hits, -1, dtype='int64'),
@@ -1031,7 +1204,7 @@ class HDBSCANEventSearch(EventSearch):
                 total_tracks = next_tid
         else:
             prefilter_pass = np.ones(n_hits, dtype=bool)
-            pre_off_match = np.zeros(n_hits, dtype=bool)
+            pre_off_match = comb_off_match
             self.last_prefilter_stats_ = self._empty_stats(n_hits, int(is_on_arr.sum()), n_hits)
             cluster_id, track_id = cluster_tracks_hdbscan(
                 f_mid_hz, t_mid_s, drift_arr,
@@ -1087,50 +1260,9 @@ class HDBSCANEventSearch(EventSearch):
         act_prop_id = np.full(n_tracks, -1, dtype='int64')
         act_prop_rfi = np.zeros(n_tracks, dtype=bool)
         if self.enable_property_clustering and n_tracks > 0:
-            prop_cols = []
-            act_tid_hits = track_id[active_idx]
-            if self.property_features is not None:
-                if isinstance(self.property_features, dict):
-                    _, p_arrays, p_scales = _extract_extra_features(df, self.property_features)
-                    for arr, sc in zip(p_arrays, p_scales):
-                        p_tr = self._track_medians(act_tid_hits, arr[active_idx])
-                        prop_cols.append(p_tr / sc)
-                else:
-                    extra_map = {name: (idx_e, extra_scales[idx_e]) for idx_e, name in enumerate(extra_names)}
-                    for col in self.property_features:
-                        if col == 'drift_rate':
-                            prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
-                        elif col == sk_col_name:
-                            sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
-                            prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / sc)
-                        elif col in ('ddsk', 'hit_sk') and col in df.columns:
-                            arr = _transform_sk(df[col])
-                            p_tr = self._track_medians(act_tid_hits, arr[active_idx])
-                            sc = float(self.ddsk_tol) if self.ddsk_tol else 0.75
-                            prop_cols.append(p_tr / sc)
-                        elif col in extra_map:
-                            idx_e, sc = extra_map[col]
-                            prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
-                        elif col in df.columns:
-                            raw = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
-                            p_tr = self._track_medians(act_tid_hits, raw[active_idx])
-                            fin = np.isfinite(p_tr)
-                            if fin.any():
-                                med = float(np.median(p_tr[fin]))
-                                mad = float(np.median(np.abs(p_tr[fin] - med))) * 1.4826
-                                sc = mad if mad > 0 else (float(np.std(p_tr[fin])) or 1.0)
-                                prop_cols.append(p_tr / sc)
-                run_prop = len(prop_cols) >= 1
-            else:
-                prop_cols.append(tracks['drift_rate'].to_numpy(dtype='float64') / max(drift_tol, 1e-12))
-                if sk_col_name is not None and self.ddsk_tol is not None:
-                    prop_cols.append(tracks['sk_val'].to_numpy(dtype='float64') / float(self.ddsk_tol))
-                for idx_e, sc in enumerate(extra_scales):
-                    prop_cols.append(tracks[f'extra_{idx_e}'].to_numpy(dtype='float64') / sc)
-                run_prop = len(prop_cols) >= 2
-
-            if run_prop:
-                prop_matrix = np.column_stack(prop_cols)
+            prop_matrix = self._property_matrix(df, tracks, track_id[active_idx], active_idx, sk_col_name,
+                                                extra_names, extra_scales, drift_tol)
+            if prop_matrix is not None:
                 anchor_mask = None if surv_tids is None else np.isin(active_tids, surv_tids)
                 act_prop_id = cluster_track_properties_hdbscan(
                     prop_matrix,
@@ -1159,6 +1291,7 @@ class HDBSCANEventSearch(EventSearch):
         tr_f_mid_hz = np.zeros(total_tracks, dtype='float64')
 
         tr_has_off[active_tids] = tracks['has_off'].to_numpy(dtype=bool)
+        tr_has_off[track_id[comb_off_match]] = True
         tr_comb_id[active_tids] = act_comb_id
         tr_comb_spacing[active_tids] = act_comb_spacing
         tr_comb_size[active_tids] = act_comb_size
@@ -1192,22 +1325,14 @@ class HDBSCANEventSearch(EventSearch):
         hit_prop_rfi = prop_rfi_track[track_id]
         hit_too_many_on = tr_too_many_on[track_id]
 
-        is_rfi = np.zeros(n_hits, dtype=bool)
-        rfi_reason = np.full(n_hits, '', dtype=object)
-
-        def _mark(mask, label):
-            """Flag hits in mask as RFI with reason label, unless already flagged."""
-            new_mask = mask & (~is_rfi)
-            if new_mask.any():
-                is_rfi[new_mask] = True
-                rfi_reason[new_mask] = label
-
-        _mark(~is_on_arr, 'off_scan')
-        _mark(hit_zero_drift, 'zero_drift')
-        _mark(hit_off_match, 'off_match')
-        _mark(hit_comb_rfi, 'comb_rfi')
-        _mark(hit_prop_rfi, 'property_rfi')
-        _mark(hit_too_many_on, 'too_many_on_hits')
+        is_rfi, rfi_reason = self._rfi_labels(n_hits, (
+            (~is_on_arr, 'off_scan'),
+            (hit_zero_drift, 'zero_drift'),
+            (hit_off_match, 'off_match'),
+            (hit_comb_rfi, 'comb_rfi'),
+            (hit_prop_rfi, 'property_rfi'),
+            (hit_too_many_on, 'too_many_on_hits'),
+        ))
 
         # Event selection among non-RFI ON hits
         is_event = np.zeros(n_hits, dtype=bool)
@@ -1480,8 +1605,13 @@ class CadenceResult:
             filename (str or PathLike): hit database path (.hitdb).
             mode (str): HitDatabase open mode, e.g. 'a' (append) or 'w' (overwrite file).
             overwrite (bool): replace observations already in the database.
+
+        Raises:
+            ValueError: If two scans have the same file basename.
         """
         from .io.hit_db import HitDatabase
+        from .survey import _check_unique_names, _obs_id
+        _check_unique_names([s.filename for s in self.scans if s.filename], _obs_id, 'observation')
         with HitDatabase(filename, mode=mode) as db:
             for idx, s in enumerate(self.scans):
                 obs_id = os.path.basename(s.filename) if s.filename else f"scan_{idx:02d}"
@@ -1497,7 +1627,8 @@ class CadenceResult:
 def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
                     pattern: str | Sequence[bool] = 'ABACAD', off_threshold: float | None = None,
                     method: str | EventSearch = 'seticore', method_kwargs: dict | None = None,
-                    db_out: str | None = None, **find_et_kwargs) -> CadenceResult:
+                    db_out: str | None = None, overwrite_obs: bool = True,
+                    **find_et_kwargs) -> CadenceResult:
     """Run ``find_et`` on every scan of a cadence, then search for events.
 
     Args:
@@ -1509,20 +1640,27 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
             the ON scans' makes the OFF veto stricter (seticore2 uses 5). Default: same as ON.
         method (str or EventSearch): Event search method (``'seticore'`` or ``'hdbscan'``).
         method_kwargs (dict): Arguments for the event search method.
-        db_out (str, optional): Optional ``.hitdb`` path to persist all scans' hit tables.
-        **find_et_kwargs: Passed to ``find_et`` (``gulp_size``, ``gpu_id``, ``verbose``, ...).
+        db_out (str, optional): Optional ``.hitdb`` path to persist all scans' hit tables. Other
+            observations already in the database are kept.
+        overwrite_obs (bool): Replace a scan already in ``db_out``.
+        **find_et_kwargs: Passed to ``find_et`` (``gulp_size``, ``gpu_id``, ``verbose``, ...). Config
+            overrides (``threshold``, ``max_dd``, ``set_values``, ...) apply to every scan, except
+            that ``off_threshold`` sets the threshold of OFF scans.
 
     Returns:
         CadenceResult: Supports both ``events, scans = find_et_cadence(...)`` unpacking
         and rich methods (``.summary()``, ``.view_event()``, ``.find_events()``, ``.to_db()``).
 
     Raises:
-        ValueError: If ``filename_out`` is given with more than one file, or the pattern
-            does not match the number of files (parse_cadence).
+        FileExistsError: If ``overwrite_obs`` is False and ``db_out`` already holds a scan.
+        TypeError: If ``method_kwargs`` has an argument the event search method does not take.
+        ValueError: If ``filename_out`` is given with more than one file, the pattern does not
+            match the number of files (parse_cadence), ``method`` is unknown, the config is
+            invalid, or two scans have the same basename (with ``db_out``).
     """
-    from copy import deepcopy
-    from .io.load_config import resolve_config
+    from .config import on_off_configs
     from .pipeline import find_et
+    from .survey import _check_existing_obs, _check_unique_names, _obs_id
 
     if find_et_kwargs.get('filename_out') is not None and len(filenames) > 1:
         raise ValueError(
@@ -1530,16 +1668,19 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
             "omit filename_out, pass db_out=, or write per-scan outputs from the returned scans."
         )
 
-    base_config = resolve_config(pipeline_config, preset='cadence')
-    resolved_config = None
+    # Find mistakes in the arguments now, not after searching every scan
     on_flags = parse_cadence(pattern, len(filenames))
+    event_search = get_event_search(method, **(method_kwargs or {}))
+    on_config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
+    if db_out is not None:
+        _check_unique_names(filenames, _obs_id, 'observation')
+        _check_existing_obs(db_out, filenames, overwrite_obs)
+
+    resolved_config = None
     scans = []
     for fn, is_on in zip(filenames, on_flags):
-        cfg = deepcopy(base_config)
-        if not is_on and off_threshold is not None:
-            cfg.setdefault('hitsearch', {})['threshold'] = off_threshold
         logger.info(f"find_et_cadence: {'ON ' if is_on else 'OFF'} {fn}")
-        hb = find_et(fn, cfg, **find_et_kwargs)
+        hb = find_et(fn, on_config if is_on else off_config, **find_et_kwargs)
         try:
             if resolved_config is None and is_on:
                 resolved_config = hb.config
@@ -1549,9 +1690,9 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
             if callable(close):
                 close()
 
-    events = find_events(scans, method=method, **(method_kwargs or {}))
+    events = find_events(scans, method=event_search)
     result = CadenceResult(events=events, scans=scans, pattern=pattern, method=method,
-                           config=resolved_config if resolved_config is not None else base_config)
+                           config=resolved_config if resolved_config is not None else on_config)
     if db_out is not None:
-        result.to_db(db_out, mode='w', overwrite=True)
+        result.to_db(db_out, mode='a', overwrite=overwrite_obs)
     return result
