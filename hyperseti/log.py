@@ -14,8 +14,6 @@ import sys
 import logbook
 from logbook import Logger, StreamHandler
 
-from .singletons import logger_name_list, logger_list
-
 STAGE_SEP = ' > '
 _DEFAULT_SCREEN_FORMAT = '[{record.channel}] {record.message}'
 FILE_LOG_FORMAT = '[{record.time:%Y-%m-%d %H:%M:%S}] {record.level_name}: [{record.channel}] {record.message}'
@@ -75,7 +73,9 @@ LOG_LEVELS = {
     'debug': logbook.DEBUG,
 }
 
-_loggers: dict[str, Logger] = {}
+_loggers: dict[str, Logger] = {}         # every hyperseti logger, by name
+logger_name_list = _loggers.keys()       # live views of the registry
+logger_list = _loggers.values()
 _default_level: int = logbook.WARNING
 _level_explicitly_set: bool = False
 _debug_names: set[str] = set()
@@ -159,10 +159,6 @@ def update_levels(arg_group_level: str | int, arg_debug_name_list: list[str] | N
     for logger_name, lgr in _loggers.items():
         lgr.level = logbook.DEBUG if _matches_debug(logger_name, debug_set) else resolved
 
-    for ix, logger_name in enumerate(logger_name_list):
-        if logger_name not in _loggers:
-            logger_list[ix].level = logbook.DEBUG if _matches_debug(logger_name, debug_set) else resolved
-
 
 def get_logger(arg_name: str, level: str | int | None = None) -> Logger:
     """Return the named logbook logger, creating and registering it on first call.
@@ -183,15 +179,10 @@ def get_logger(arg_name: str, level: str | int | None = None) -> Logger:
     """
     if arg_name in _loggers:
         logger = _loggers[arg_name]
-    elif arg_name in logger_name_list:
-        logger = logger_list[logger_name_list.index(arg_name)]
-        _loggers[arg_name] = logger
     else:
         logger = Logger(arg_name)
         logger.level = _initial_level_for(arg_name)
         _loggers[arg_name] = logger
-        logger_name_list.append(arg_name)
-        logger_list.append(logger)
 
     if level is not None:
         logger.level = _resolve_level(level)

@@ -91,7 +91,7 @@ def _resolve_path(spec: str | os.PathLike) -> str:
 def _load_file(path: str, mtime: float) -> tuple[dict, ...]:
     """Ranges of one flag file (cached per path and modification time)."""
     if path.lower().endswith('.csv'):
-        with open(path, newline='') as fh:
+        with open(path, newline='', encoding='utf-8-sig') as fh:   # Excel writes a byte-order mark
             rows = [r for r in csv.DictReader(fh)]
         rows = [{k.strip(): v.strip() for k, v in r.items() if k is not None and v not in (None, '')}
                 for r in rows]

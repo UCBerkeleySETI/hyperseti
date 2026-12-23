@@ -16,7 +16,9 @@ dependencies:
   - astropy
   - pyyaml
   - hdf5plugin
+  - pyarrow   # Parquet hit databases
   - logbook
+  # mcp is optional: conda install mcp to run hyperseti-mcp
   # setigen (from_setigen, injection tools) is not on conda-forge: pip install setigen
 test:
   - pytest

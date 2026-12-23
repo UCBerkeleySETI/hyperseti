@@ -66,8 +66,9 @@ _GPU_ONLY = {
     'findET': ('.findET', None),
 }
 
+# Without CuPy the GPU-only names cannot be imported, so `from hyperseti import *` leaves them out
 __all__ = ['update_levels', 'get_logger', 'get_stage_logger', 'set_log_level', 'HAS_CUPY', 'HYPERSETI_VERSION',
-           *_LAZY, *_GPU_ONLY]
+           *_LAZY, *(_GPU_ONLY if HAS_CUPY else ())]
 
 
 def __getattr__(name: str):
@@ -104,4 +105,4 @@ sys.modules[__name__].__class__ = _Package
 
 
 def __dir__():
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | set(_GPU_ONLY))

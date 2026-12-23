@@ -22,7 +22,7 @@ the signal adds per timestep, summed over channels, is ``snr * sigma / sqrt(N_ti
 For a signal that falls in one channel per timestep (``width=0``) the injected S/N is
 what the dedoppler kernel measures on the matching drift trial. A signal spread over
 ``w`` channels is recovered at roughly ``snr / sqrt(w)`` by a boxcar of matching width
-(``hitsearch: boxcar_search``), and at about ``snr / w`` without boxcar trials.
+(``hitsearch.boxcar_search``), and at about ``snr / w`` without boxcar trials.
 
 Drift convention
 ----------------
@@ -60,8 +60,6 @@ if TYPE_CHECKING:
 
 # Gaussian FWHM / sigma
 _FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-# Normal-consistent MAD scale factor (keep exact value for precision sensitivity tests)
-_MAD_TO_STD = MAD_TO_STD
 
 # GBT / Breakthrough Listen high spectral resolution (HSR) product defaults
 GBT_HSR_DEFAULTS = {
@@ -186,14 +184,21 @@ def estimate_noise(data_array: DataArray, max_samples: int = 2**22) -> np.ndarra
         diff = d[1:] - d[:-1] if n_time > 1 else d[:, 1:] - d[:, :-1]
         diff = diff.ravel()
         med = xp.median(diff)
-        sigma[b] = float(_MAD_TO_STD * xp.median(xp.abs(diff - med)) / np.sqrt(2.0))
+        sigma[b] = float(MAD_TO_STD * xp.median(xp.abs(diff - med)) / np.sqrt(2.0))
     return sigma
 
 
 def _copy_data_array(data_array: DataArray) -> DataArray:
-    """Copy a DataArray's data and attrs (scales are shared, they are not mutated)."""
+    """Copy a DataArray's data and attrs (scales are shared, they are not mutated).
+
+    Integer data (e.g. from 8-bit files) are copied to float32, so that fractional signal
+    power can be added.
+    """
     data = data_array.data
-    data = data.copy() if (is_cupy_array(data) or isinstance(data, np.ndarray)) else np.array(data)
+    if not is_cupy_array(data):
+        data = np.asarray(data)
+    dtype = data.dtype if data.dtype.kind == 'f' else np.float32
+    data = data.astype(dtype, copy=True)
     out = DataArray(data, data_array.dims, dict(data_array.scales), deepcopy(data_array.attrs),
                     units=data_array.units, slice_info=data_array.slice_info,
                     parent_shape=data_array.parent_shape)
@@ -341,7 +346,8 @@ def inject_signals(data_array: DataArray, signals: dict | list[dict] | pd.DataFr
         smear (bool): Spread each timestep's power over the channels swept during the
             integration. Set False to put it at the integration centre only, which makes
             ``width=0`` signals follow the dedoppler drift paths exactly.
-        inplace (bool): Modify data_array instead of returning a copy.
+        inplace (bool): Modify data_array (which must hold floats) instead of returning a
+            copy. A copy of integer data is float32.
         return_table (bool): Also return a DataFrame describing what was injected.
 
     Returns:
@@ -354,10 +360,13 @@ def inject_signals(data_array: DataArray, signals: dict | list[dict] | pd.DataFr
     Raises:
         ValueError: If data_array does not have dims (time, beam_id, frequency), a
             signal's beam is out of range, a signal lacks 'snr' or both 'f_start' and
-            'channel', or a profile is unknown.
+            'channel', a profile is unknown, or ``inplace`` is set for integer data.
     """
     if data_array.dims != ('time', 'beam_id', 'frequency'):
         raise ValueError(f"inject_signals: expected dims (time, beam_id, frequency), got {data_array.dims}")
+    if inplace and np.dtype(data_array.data.dtype).kind != 'f':
+        raise ValueError(f"inject_signals: cannot add signals to {data_array.data.dtype} data in place; "
+                         "use inplace=False, which returns float32 data")
     out = data_array if inplace else _copy_data_array(data_array)
     data = out.data
     n_time, n_beam, n_chan = data.shape
@@ -551,6 +560,55 @@ def _grid(values, unit: u.UnitBase | None = None) -> list[float]:
     return out
 
 
+def _slot_layout(config: dict, meta: DataArray, drift_rates: list[float], widths: list[float]) -> tuple[int, int]:
+    """Slot spacing and gulp-edge margin (channels) that keep injected signals apart.
+
+    Args:
+        config (dict): Resolved pipeline config, as find_et will see it.
+        meta (DataArray): Background, for its channel width and time axis.
+        drift_rates (list of float): Injected drift rates (Hz/s).
+        widths (list of float): Injected signal widths (Hz).
+
+    Returns:
+        (spacing, edge): drift span, hit-search exclusion zone, width and boxcar plus some
+        margin; and the preflagged edge channels plus half a slot.
+    """
+    max_dd = u.Quantity(config['dedoppler'].get('max_dd', 0.0), u.Hz / u.s).value
+    n_drift = calc_ndrift(meta, max(abs(d) for d in [*drift_rates, float(max_dd)]))
+    min_fd = config['hitsearch'].get('min_fdistance', 'auto')
+    min_fd = int(np.ceil(1.25 * n_drift)) if is_auto(min_fd) else int(min_fd)
+    max_width = max(widths) / abs(float(meta.frequency.step.to('Hz').value))
+    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_width) + 2 * max_boxcar(config) + 16)
+    return spacing, _blank_edge_chans(config) + spacing // 2
+
+
+def _chans_per_signal(config: dict, snr: np.ndarray, n_time: int, max_noise_bias: float | None) -> float:
+    """Channels each signal needs to keep injected power within the noise budget (0: no limit)."""
+    if max_noise_bias is None or config['preprocess']['normalize']['method'] == 'mad':
+        return 0.0
+    return float(np.mean(snr ** 2)) / (n_time * float(max_noise_bias))
+
+
+def _choose_slots(slots: np.ndarray, band_chans: int, chans_per_signal: float) -> np.ndarray:
+    """Slots used in each batch: all of them, or as many as the noise budget allows, spread evenly."""
+    if chans_per_signal <= 0:
+        return slots
+    n_use = max(1, min(len(slots), int(band_chans // chans_per_signal)))
+    if n_use == len(slots):
+        return slots
+    return slots[np.round(np.linspace(0, len(slots) - 1, n_use)).astype(int)]
+
+
+def _check_same_layout(background: DataArray, meta: DataArray, band_chans: int) -> None:
+    """Raise ValueError unless a background has the time and frequency axes the batches were planned for."""
+    same = (background.shape[0] == meta.shape[0]
+            and background.shape[2] == band_chans
+            and background.frequency.step.to('Hz').value == meta.frequency.step.to('Hz').value
+            and background.time.step.to('s').value == meta.time.step.to('s').value)
+    if not same:
+        raise ValueError("injection_recovery: all backgrounds must share n_time, n_chan, tsamp, and channel width")
+
+
 def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_rate: Sequence = (0.0,),
                        width: Sequence = (0.0,), n_per_cell: int = 10,
                        background: DataArray | list[DataArray] | None = None,
@@ -565,25 +623,25 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
 
     Builds the grid ``snr x drift_rate x width`` with ``n_per_cell`` signals per cell,
     places the signals in slots far enough apart in frequency that their drift paths
-    and the hit search's exclusion zone (``hitsearch: min_fdistance``) never overlap,
+    and the hit search's exclusion zone (``hitsearch.min_fdistance``) never overlap,
     injects them into a background, runs :func:`hyperseti.pipeline.find_et` once per
     batch, and matches the hits to injections with :func:`match_hits`.
 
     Slot spacing is ``2 * max(N_drift, min_fdistance) + 4 * max_width + 2 * max_boxcar + 16``
     channels, where N_drift is the channel span of the larger of ``max(|drift_rate|)``
-    and ``dedoppler: max_dd``. Slots stay ``blank_edges + spacing / 2`` channels away
+    and ``dedoppler.max_dd``. Slots stay ``blank_edges + spacing / 2`` channels away
     from gulp edges (and, for a background with known coarse channels, away from
     coarse-channel edges and DC bins); each signal's path is centred in its slot.
     Signal order is shuffled, so position in the band does not correlate with the grid
     parameters.
 
     Injected power also limits how many signals share a batch. With
-    ``preprocess: noise: 'std'``, the pipeline's noise estimate is the RMS of
+    ``preprocess.normalize.method: std``, the pipeline's noise estimate is the RMS of
     all pixels, signals included, and a signal of S/N s adds s**2 / N_time to the summed
     variance. A batch therefore holds at most
     ``max_noise_bias * N_time * n_chan / mean(snr**2)`` signals, which keeps the
     variance inflation below max_noise_bias (1 % by default, about 0.5 % in S/N).
-    With ``noise: 'mad'`` (the default) this limit is not applied.
+    With ``method: mad`` (the default) this limit is not applied.
 
     Args:
         config (dict): Pipeline config for find_et. Pass a complete config: the test
@@ -604,7 +662,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         beam (int): Beam to inject into.
         subchannel_offset (bool): Give each signal a random start offset within its
             channel (uniform in [-0.5, 0.5)). With False, signals start on channel
-            centres, so on-grid drift rates are recovered at the full injected S/N.
+            centres, so on-grid drift rates are recovered at the full injected S/N (if
+            ``smear`` and ``dedoppler.apply_smearing_corr`` are also off).
         smear (bool): Model Doppler smearing within each integration (see :func:`inject_signals`).
         max_noise_bias (float or None): Maximum fractional inflation of the pipeline's
             'std' noise variance from injected power (see above). None disables the limit.
@@ -646,19 +705,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     tsamp_s = float(bg_meta.time.step.to('s').value)
     path_len_s, delta_dd = calc_delta_dd(bg_meta)
 
-    # Slot spacing: drift span + hit-search exclusion zone + width + boxcar, with margin.
-    # Read from the config with pipeline defaults filled in, as find_et will see it.
-    full_cfg = resolve_config(config)
-    max_dd = (full_cfg.get('dedoppler') or {}).get('max_dd', 0.0)
-    max_dd = float(u.Quantity(max_dd, u.Hz / u.s).value) if isinstance(max_dd, u.Quantity) else float(max_dd)
-    max_drift = max([abs(d) for d in drift_g] + [abs(max_dd)])
-    n_drift = calc_ndrift(bg_meta, max_drift)
-    min_fd = (full_cfg.get('hitsearch') or {}).get('min_fdistance', 'auto')
-    min_fd = int(np.ceil(1.25 * n_drift)) if is_auto(min_fd) else int(min_fd)
-    max_box = max_boxcar(full_cfg)
-    max_w = max(width_g) / abs(foff_hz)
-    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_w) + 2 * max_box + 16)
-    edge = _blank_edge_chans(full_cfg) + spacing // 2
+    full_cfg = resolve_config(config)      # with defaults filled in, as find_et will see it
+    spacing, edge = _slot_layout(full_cfg, bg_meta, drift_g, width_g)
 
     # Grid of injections, shuffled
     cells = list(itertools.product(snr_g, drift_g, width_g))
@@ -668,17 +716,12 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     if n_inj == 0:
         raise ValueError("injection_recovery: empty grid")
 
-    # Channels per signal needed to keep the injected power within the noise budget
-    noise_mode = full_cfg['preprocess']['normalize']['method']
-    if max_noise_bias is None or noise_mode == 'mad':
-        chans_per_power = 0.0
-    else:
-        chans_per_power = float(np.mean(params[:, 0] ** 2)) / (n_time * float(max_noise_bias))
+    chans_per_signal = _chans_per_signal(full_cfg, params[:, 0], n_time, max_noise_bias)
 
     # Band and gulp layout
     if backgrounds is None:
         if n_chan is None:
-            need = n_inj * max(spacing, chans_per_power) + 2 * edge
+            need = n_inj * max(spacing, chans_per_signal) + 2 * edge
             n_chan = int(min(max(2 ** int(np.ceil(np.log2(max(need, 2)))), 2 * spacing + 2 * edge), max_chan))
         band_chans = int(n_chan)
     else:
@@ -694,13 +737,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             f"injection_recovery: no signal slots fit (band {band_chans}, gulp {gulp} channels, "
             f"slot spacing {spacing}, edge margin {edge}); use a larger gulp/background or smaller max_dd"
         )
-    # Signals per batch: limited by slots and by the injected-power budget. Spread a
-    # partly filled batch evenly over the band.
+    slots = _choose_slots(slots, band_chans, chans_per_signal)
     per_batch = len(slots)
-    if chans_per_power > 0:
-        per_batch = max(1, min(per_batch, int(band_chans // chans_per_power)))
-    if per_batch < len(slots):
-        slots = slots[np.round(np.linspace(0, len(slots) - 1, per_batch)).astype(int)]
     n_batches = int(np.ceil(n_inj / per_batch))
     logger.info(f"injection_recovery: {n_inj} injections, {per_batch} per batch, "
                 f"{n_batches} batch(es), slot spacing {spacing} channels, band {band_chans} channels")
@@ -713,15 +751,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             bg = make_background(n_chan=band_chans, seed=rng.integers(2**63))
         else:
             bg = backgrounds[b % len(backgrounds)]
-        if (
-            bg.shape[0] != n_time
-            or bg.shape[2] != band_chans
-            or float(bg.frequency.step.to('Hz').value) != foff_hz
-            or float(bg.time.step.to('s').value) != tsamp_s
-        ):
-            raise ValueError(
-                "injection_recovery: all backgrounds must share n_time, n_chan, tsamp, and channel width"
-            )
+        _check_same_layout(bg, bg_meta, band_chans)
 
         shift = p[:, 1] * tsamp_s * drift_denominator(n_time) / foff_hz
         chan = np.round(slots[:len(p)] - shift / 2.0)

@@ -16,19 +16,20 @@ concurrency:
 jobs:
   gpu:
     # Self-hosted runner with an NVIDIA GPU and a CUDA 12 (or newer) driver.
-    # The pixi 'gpu' environment brings CuPy and the CUDA libraries from conda-forge.
+    # The pixi 'mcp' environment is 'gpu' (CuPy and the CUDA libraries from conda-forge)
+    # plus the MCP SDK, so the MCP server tests run too.
     name: Full test suite (GPU)
     runs-on: nvidia-gpu
     steps:
       - uses: actions/checkout@v7
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
-          environments: gpu
+          environments: mcp
           locked: true
       - name: Check the GPU is visible to CuPy
-        run: pixi run -e gpu python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount(), 'GPU(s)')"
+        run: pixi run -e mcp python -c "import cupy; print(cupy.cuda.runtime.getDeviceCount(), 'GPU(s)')"
       - name: Run tests
-        run: pixi run -e gpu test --cov-report=xml
+        run: pixi run -e mcp test --cov-report=xml
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:

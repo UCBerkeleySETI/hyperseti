@@ -42,12 +42,12 @@ There are two supported ways to get a working environment. Both use the repo's o
   without CuPy: keep it passing.
 - Many tests use the Voyager 1 test files (about 50 MB each). `import hyperseti.test_data`
   looks for them in `$HYPERSETI_VOYAGER_DIR`, then `$HYPERSETI_TEST_DATA`, then
-  `../seti_benchmarking/voyager` next to the repo, and downloads them from
+  `../../seti_benchmarking/voyager` relative to the repo root, and downloads them from
   bldata.berkeley.edu into the astropy cache if none has them. Set
   `HYPERSETI_VOYAGER_DIR` to a local copy to avoid the download.
 - Run one file while iterating: `pixi run -e gpu pytest test/test_pipeline.py --no-cov -q`.
-- CI: `tests.yml` (CPU, Python 3.11–3.13, uv), `gpu-tests.yml` (self-hosted GPU runner,
-  pixi, pushes to master), `docs.yml`, `release.yml`, and `docker.yml`.
+- CI: `tests.yml` (CPU, Python 3.11–3.13, uv, with the `mcp` extra), `gpu-tests.yml` (self-hosted GPU runner,
+  pixi `mcp` environment, pushes to master), `docs.yml`, `release.yml`, and `docker.yml`.
 
 ## Code layout
 
@@ -122,5 +122,5 @@ There are two supported ways to get a working environment. Both use the repo's o
 stdio. From a clone, run it with `pixi run -e mcp hyperseti-mcp` or
 `uv run --extra mcp --extra cuda12 hyperseti-mcp`.
 Set `HYPERSETI_MCP_ROOTS` (paths separated by `:`) to limit which directories it may read and
-write. Its tests are in `test/test_mcp_server.py` and are skipped when the `mcp` package
+write; every path in a tool's arguments or config is checked against it. Its tests are in `test/test_mcp_server.py` and are skipped when the `mcp` package
 is missing.
