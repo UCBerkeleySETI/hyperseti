@@ -9,7 +9,7 @@ f_start:
   mandatory: true
   units: MHz
 f_corrected:
-  description: f_start in the rest frame of output.rest_frame (barycentric or topocentric), corrected at the observation midpoint (MHz)
+  description: f_start in the rest frame of output.rest_frame (barycentric, lsrk or topocentric), corrected at the observation midpoint (MHz)
   dtype: float64
   mandatory: false
   units: MHz

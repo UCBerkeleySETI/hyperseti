@@ -138,11 +138,11 @@ def test_waterfall_drift_path_follows_signal():
         overlay_hits(pd.DataFrame({'channel_idx': [chan0], 'f_start': [FCH1 + chan0 * FOFF],
                                    'drift_rate': [drift_rate]}), ax=ax)
         xs, ys = ax.lines[0].get_data()
-        # Line runs from t=0 (top) to end of observation; sample it at the start of each row
+        # Line runs from t=0 (top) to end of observation; sample it at the centre of each row
         for t in range(n_time):
-            y_t = ys[0] + (ys[1] - ys[0]) * t / n_time
-            x_t = xs[0] + (xs[1] - xs[0]) * t / n_time
-            row, col = _pixel_index(ax, x_t, y_t + 1e-9 * (ys[1] - ys[0]))
+            y_t = ys[0] + (ys[1] - ys[0]) * (t + 0.5) / n_time
+            x_t = xs[0] + (xs[1] - xs[0]) * (t + 0.5) / n_time
+            row, col = _pixel_index(ax, x_t, y_t)
             assert (row, col) == (t, chan0 + drift_chans_per_step * t), (xaxis, yaxis, t)
         plt.close(fig)
 

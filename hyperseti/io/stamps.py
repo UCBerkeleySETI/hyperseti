@@ -40,6 +40,7 @@ from ..dimension_scale import DimensionScale, TimeScale
 from ..gpu import to_numpy
 from ..log import get_logger
 from ..normalize import normalize_cutout
+from ._atomic import atomic_write
 from .hit_writers import _as_data_array, _obs_metadata, signal_channel_range
 
 logger = get_logger('hyperseti.io.stamps')
@@ -128,7 +129,7 @@ def write_stamps(hits: pd.DataFrame, data: DataArray | str | os.PathLike, filena
         gchan = hits['gulp_channel_idx'].to_numpy(dtype='int64') if 'gulp_channel_idx' in hits.columns else chan
         copts = compression_opts if compression == 'gzip' else None
 
-        with h5py.File(filename, 'w') as h5:
+        with atomic_write(filename, input_filename=ds._filename) as tmp, h5py.File(tmp, 'w') as h5:
             a = h5.attrs
             a['format'] = STAMPS_FORMAT
             a['version'] = STAMPS_VERSION

@@ -294,9 +294,9 @@ def test_hit_browser_extraction_plotting_filtering_and_exports(tmp_path):
         q_hb = hb.query("beam_idx == 1")
         assert len(q_hb) == 1
 
-        # extract_hit: edge clamping (channel 10 with padding=64 -> [0, 74)), mean == 0.0, beam 1 preprocessing
+        # extract_hit: edge clamping (channel 10 with padding=64 -> [0, 75)), mean == 0.0, beam 1 preprocessing
         edge_cut = hb.extract_hit(1, padding=64, space="cpu")
-        assert edge_cut.shape[2] == 10 + 64
+        assert edge_cut.shape[2] == 10 + 64 + 1
         b1_cut = hb.extract_hit(hb.hit_table.iloc[2], padding=32, space="cpu")
         assert b1_cut.shape[1] == 2
 

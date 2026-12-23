@@ -376,10 +376,6 @@ class DataArray(object):
 
         def _slices(dimsize, size, overlap=0):
             """ Return a list of slices to chop up a single dimension """
-            if size <= 0:
-                raise ValueError(f"Chunk size must be positive, got {size}")
-            if overlap < 0 or overlap >= size:
-                raise ValueError(f"Overlap must satisfy 0 <= overlap < size ({size}), got {overlap}")
             slices = []
             stride = size - overlap
             for start in range(0, dimsize, stride):
@@ -451,14 +447,16 @@ class DataArray(object):
         return self
 
     def close(self) -> None:
-        """ Close the backing file, if any (h5py file handle or np.memmap) """
+        """ Close the backing HDF5 file, if any
+
+        A memory-mapped file is not unmapped here, because arrays returned by sel() may
+        still point to it; it is released when the last of them is deleted.
+        """
         try:
             # If file handler exists, call its close function
             self.fh.close()  
         except AttributeError:
             pass
-        if isinstance(self.data, np.memmap) and getattr(self.data, '_mmap', None) is not None:
-            self.data._mmap.close()
 
     def __exit__(self, type, value, tb) -> None:
         self.close()

@@ -121,6 +121,8 @@ def read_next_header_keyword(fh):
 
     if keyword in ('HEADER_START', 'HEADER_END'):
         return keyword, 0, fh.tell()
+    if keyword not in header_keyword_types:
+        raise ValueError(f"Unknown sigproc header keyword {keyword!r} in {getattr(fh, 'name', 'file')}")
     dtype = header_keyword_types[keyword]
     idx = fh.tell()
     if dtype == '<l':
@@ -191,50 +193,6 @@ def read_header(filename, return_idxs=False):
         return header_idxs
     return header_dict
 
-def fix_header(filename, keyword, new_value):
-    """ Apply a quick patch-up to a Filterbank header by overwriting a header value
-
-
-    Args:
-        filename (str): name of file to open and fix. WILL BE MODIFIED.
-        keyword (stt):  header keyword to update
-        new_value (long, double, angle or string): New value to write.
-
-    Notes:
-        This will overwrite the current value of the blimpy with a desired
-        'fixed' version. Note that this has limited support for patching
-        string-type values - if the length of the string changes, all hell will
-        break loose.
-
-    """
-
-    # Read header data and return indexes of data offsets in file
-    hd = read_header(filename)
-    hi = read_header(filename, return_idxs=True)
-    idx = hi[keyword]
-
-    # Find out the datatype for the given keyword
-    dtype = header_keyword_types[keyword]
-    dtype_to_type = {'<l'  : np.int32,
-                     'str' : bytes,
-                     '<d'  : np.float64,
-                     'angle' : to_sigproc_angle}
-    value_dtype = dtype_to_type[dtype]
-
-    # Generate the new string
-    if isinstance(value_dtype, bytes):
-        if len(hd[keyword]) == len(new_value):
-            val_str = np.int32(len(new_value)).tostring() + new_value
-        else:
-            raise RuntimeError("String size mismatch. Cannot update without rewriting entire file.")
-    else:
-        val_str = value_dtype(new_value).tostring()
-
-    # Write the new string to file
-    with open(filename, 'rb+') as fh:
-        fh.seek(idx)
-        fh.write(val_str)
-
 def fil_double_to_angle(angle):
     """ Reads a little-endian double in ddmmss.s (or hhmmss.s) format and then
     converts to Float degrees (or hours).  This is primarily used to read
@@ -271,22 +229,17 @@ def to_sigproc_keyword(keyword, value=None):
     Returns:
         value_str (str): serialized string to write to file.
     """
+    serialized = np.int32(len(keyword)).tobytes() + keyword.encode('ascii')
     if value is None:
-        return np.int32(len(keyword)).tobytes() + keyword.encode('ascii')
+        return serialized
+
     dtype = header_keyword_types[keyword]
-
-    dtype_to_type = {'<l'  : np.int32,
-                     'str' : str,
-                     '<d'  : np.float64,
-                     'angle' : to_sigproc_angle}
-
-    value_dtype = dtype_to_type[dtype]
-
-    if isinstance(value, str):
-        value = value.encode('ascii')
-    if value_dtype is str:
-        return np.int32(len(keyword)).tobytes() + keyword.encode('ascii') + np.int32(len(value)).tobytes() + value
-    return np.int32(len(keyword)).tobytes() + keyword.encode('ascii') + value_dtype(value).tobytes()
+    if dtype == 'angle':
+        return serialized + to_sigproc_angle(value)
+    if dtype == 'str':
+        value = value.encode('ascii') if isinstance(value, str) else value
+        return serialized + np.int32(len(value)).tobytes() + value
+    return serialized + struct.pack(dtype, int(value) if dtype == '<l' else float(value))
 
 def generate_sigproc_header(f):
     """ Generate a serialzed sigproc header which can be written to disk.
@@ -301,17 +254,9 @@ def generate_sigproc_header(f):
     header_string = b''
     header_string += to_sigproc_keyword('HEADER_START')
 
-    for keyword in f.header.keys():
-        if keyword == 'src_raj':
-            header_string += to_sigproc_keyword('src_raj')  + to_sigproc_angle(f.header['src_raj'])
-        elif keyword == 'src_dej':
-            header_string += to_sigproc_keyword('src_dej')  + to_sigproc_angle(f.header['src_dej'])
-        elif keyword in ('az_start', 'za_start'):
-            header_string += to_sigproc_keyword(keyword)  + np.float64(f.header[keyword]).tobytes()
-        elif keyword not in header_keyword_types.keys():
-            pass
-        else:
-            header_string += to_sigproc_keyword(keyword, f.header[keyword])
+    for keyword, value in f.header.items():
+        if keyword in header_keyword_types:
+            header_string += to_sigproc_keyword(keyword, value)
 
     header_string += to_sigproc_keyword('HEADER_END')
     return header_string

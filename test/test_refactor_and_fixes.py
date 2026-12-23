@@ -257,8 +257,8 @@ def test_hit_browser_extract_hit_preprocess_and_sliced_window():
     assert cut.units == 'S/N'
     assert 'preprocess' in cut.attrs
     assert 'level' in cut.attrs['preprocess'] and 'scale' in cut.attrs['preprocess']
-    # Centered on global channel 150 -> local 100 in ds_slice -> [80, 120) -> 40 channels
-    assert cut.shape == (8, 1, 40)
+    # Centered on global channel 150 -> local 100 in ds_slice -> [80, 121) -> 41 channels
+    assert cut.shape == (8, 1, 41)
 
     # DDSK view works cleanly using attrs['preprocess']
     fig, ax = hb.view_hit(0, padding=20, plot='ddsk')

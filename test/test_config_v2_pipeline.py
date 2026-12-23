@@ -19,7 +19,7 @@ def _frame(n_chan=2**16, seed=1234):
     import setigen as stg
     from astropy import units as u
     frame = stg.Frame(fchans=n_chan, tchans=16, df=2.7939677238464355 * u.Hz, dt=18.253611008 * u.s,
-                      fch1=6095.214842353016 * u.MHz, seed=seed)
+                      fch1=6095.214842353016 * u.MHz, seed=seed, mjd=60000.0)
     frame.add_noise(x_mean=10, noise_type='chi2')
     for f_idx, drift, snr in ((n_chan // 6, 0.5, 40), (n_chan // 2, -1.3, 25), (5 * n_chan // 6, 0.05, 80)):
         frame.add_signal(stg.constant_path(f_start=frame.get_frequency(f_idx), drift_rate=drift * u.Hz / u.s),

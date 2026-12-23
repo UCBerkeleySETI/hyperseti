@@ -1,6 +1,7 @@
 from __future__ import annotations  # Treat type hints as strings to avoid circular import
 
 import html
+import operator
 import os
 from typing import TYPE_CHECKING, Callable
 
@@ -15,9 +16,13 @@ from .data_array import DataArray
 from .dedoppler import calc_delta_dd, dedoppler_cpu
 from .gpu import HAS_CUPY, as_gpu, to_numpy
 from .log import get_logger
+from .plotting import bool_column
 from .screening import describe_flags, screen_hits
 
 logger = get_logger('hyperseti.hit_browser')
+
+# plot= options of view_hit(), and how many panels each has
+_PLOT_PANELS = {'waterfall': 1, 'dedoppler': 1, 'ddsk': 1, 'dual': 2, 'triple': 3}
 
 if TYPE_CHECKING:
     import ipywidgets
@@ -25,6 +30,12 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
     from .io.hit_db import HitDatabase
+
+
+def _check_plot(plot: str) -> None:
+    """Raise ValueError unless plot is a view_hit() plot type."""
+    if plot not in _PLOT_PANELS:
+        raise ValueError("plot arg not understood, choose waterfall, dedoppler, ddsk, dual, or triple.")
 
 
 class HitBrowser(object):
@@ -96,7 +107,7 @@ class HitBrowser(object):
             extras.append(f"S/N [{df['snr'].min():.1f} .. {df['snr'].max():.1f}]")
             extras.append(f"freq [{df['f_start'].min():.4f} .. {df['f_start'].max():.4f}] MHz")
             if 'screen_pass' in df.columns:
-                n_pass = int(df['screen_pass'].to_numpy(dtype=bool).sum())
+                n_pass = int(bool_column(df, 'screen_pass').sum())
                 extras.append(f"screen_pass {n_pass}/{len(df)}")
         extra_str = (" | " + " | ".join(extras)) if extras else ""
         header = (
@@ -146,7 +157,7 @@ class HitBrowser(object):
                 valid_cc = cc[cc >= 0]
                 info['n_coarse_channels'] = int(np.unique(valid_cc).size) if valid_cc.size else 0
             if 'screen_pass' in df.columns:
-                n_pass = int(df['screen_pass'].to_numpy(dtype=bool).sum())
+                n_pass = int(bool_column(df, 'screen_pass').sum())
                 info['screen_pass'] = f"{n_pass}/{len(df)}"
         return pd.DataFrame([info])
 
@@ -209,8 +220,8 @@ class HitBrowser(object):
         """Return a new HitBrowser filtered by predicate/mask or common hit criteria.
 
         All criteria are combined with AND, and bounds are inclusive. ``None`` means no
-        cut. Cuts on a column the hit table lacks are skipped (with a warning for
-        ``screen_pass``).
+        cut, and hits with a missing value in a column that is cut on are removed. Cuts on
+        a column the hit table lacks are skipped (with a warning for ``screen_pass``).
 
         Args:
             mask_or_fn (array or callable): Boolean mask over hits, or a function
@@ -239,39 +250,31 @@ class HitBrowser(object):
         if mask_or_fn is not None:
             m = mask_or_fn(df) if callable(mask_or_fn) else mask_or_fn
             mask &= np.asarray(m, dtype=bool)
-        if min_snr is not None:
-            mask &= df['snr'].to_numpy() >= min_snr
-        if max_snr is not None:
-            mask &= df['snr'].to_numpy() <= max_snr
-        if min_drift is not None:
-            mask &= df['drift_rate'].to_numpy() >= min_drift
-        if max_drift is not None:
-            mask &= df['drift_rate'].to_numpy() <= max_drift
-        if abs_min_drift is not None:
-            mask &= np.abs(df['drift_rate'].to_numpy()) >= abs_min_drift
-        if abs_max_drift is not None:
-            mask &= np.abs(df['drift_rate'].to_numpy()) <= abs_max_drift
-        if f_min is not None:
-            mask &= df['f_start'].to_numpy() >= f_min
-        if f_max is not None:
-            mask &= df['f_start'].to_numpy() <= f_max
-        if screen_pass is not None:
-            if 'screen_pass' in df.columns:
-                mask &= df['screen_pass'].to_numpy(dtype=bool) == bool(screen_pass)
-            else:
-                logger.warning("HitBrowser.filter(screen_pass=...) ignored: 'screen_pass' column absent (call .screen() first)")
-        if beam_idx is not None and 'beam_idx' in df.columns:
-            mask &= df['beam_idx'].to_numpy() == beam_idx
-        if coarse_channel is not None and 'coarse_channel' in df.columns:
-            mask &= df['coarse_channel'].to_numpy() == coarse_channel
-        if max_hit_sk is not None and 'hit_sk' in df.columns:
-            mask &= df['hit_sk'].to_numpy() <= max_hit_sk
-        if max_ddsk is not None and 'ddsk' in df.columns:
-            mask &= df['ddsk'].to_numpy() <= max_ddsk
-        if min_boxcar is not None and 'boxcar_size' in df.columns:
-            mask &= df['boxcar_size'].to_numpy() >= min_boxcar
-        if max_boxcar is not None and 'boxcar_size' in df.columns:
-            mask &= df['boxcar_size'].to_numpy() <= max_boxcar
+        if screen_pass is not None and 'screen_pass' not in df.columns:
+            logger.warning("HitBrowser.filter(screen_pass=...) ignored: 'screen_pass' column absent (call .screen() first)")
+
+        cuts = (
+            ('snr', operator.ge, min_snr),
+            ('snr', operator.le, max_snr),
+            ('drift_rate', operator.ge, min_drift),
+            ('drift_rate', operator.le, max_drift),
+            ('drift_rate', lambda drift, limit: drift.abs() >= limit, abs_min_drift),
+            ('drift_rate', lambda drift, limit: drift.abs() <= limit, abs_max_drift),
+            ('f_start', operator.ge, f_min),
+            ('f_start', operator.le, f_max),
+            ('screen_pass', operator.eq, screen_pass),
+            ('beam_idx', operator.eq, beam_idx),
+            ('coarse_channel', operator.eq, coarse_channel),
+            ('hit_sk', operator.le, max_hit_sk),
+            ('ddsk', operator.le, max_ddsk),
+            ('boxcar_size', operator.ge, min_boxcar),
+            ('boxcar_size', operator.le, max_boxcar),
+        )
+        for col, compare, limit in cuts:
+            column_missing = col not in df.columns and col not in ('snr', 'drift_rate', 'f_start')
+            if limit is None or column_missing:
+                continue
+            mask &= compare(df[col], limit).fillna(False).to_numpy(dtype=bool)
         return HitBrowser(self.data_array, df.loc[mask].reset_index(drop=True),
                           config=self.config, _owns_data=False)
 
@@ -294,21 +297,16 @@ class HitBrowser(object):
             overwrite (bool): Replace obs_id if it already exists in the database.
         """
         if isinstance(db, (str, os.PathLike)):
-            from .io import hit_db  # Avoid circular import
-            with hit_db.HitDatabase(db, mode=mode) as hdb:
-                hdb.add_obs(
-                    obs_id, self.hit_table,
-                    input_filename=self.data_array._filename,
-                    config=self.config,
-                    overwrite=overwrite,
-                )
-        else:
-            db.add_obs(
-                obs_id, self.hit_table,
-                input_filename=self.data_array._filename,
-                config=self.config,
-                overwrite=overwrite,
-            )
+            from .io.hit_db import HitDatabase  # Avoid circular import
+            with HitDatabase(db, mode=mode) as open_db:
+                self.to_db(open_db, obs_id, overwrite=overwrite)
+            return
+        db.add_obs(
+            obs_id, self.hit_table,
+            input_filename=self.data_array._filename,
+            config=self.config,
+            overwrite=overwrite,
+        )
 
     def to_csv(self, filename: str | os.PathLike, index: bool = False, **kwargs) -> None:
         """Write hit_table to a CSV file.
@@ -404,7 +402,7 @@ class HitBrowser(object):
         hi_offset = max(0, n_chan_drift) + max(ex_u, 0) + padding
 
         raw_chan0 = chan_idx + lo_offset
-        raw_chanX = chan_idx + hi_offset
+        raw_chanX = chan_idx + hi_offset + 1        # exclusive
         n_total = self.data_array.shape[2]
         chan0 = max(0, raw_chan0)
         chanX = min(n_total, raw_chanX)
@@ -605,7 +603,10 @@ class HitBrowser(object):
                 the hit's ``boxcar_size`` column).
             plot_config (dict): Optional per-panel kwargs dict, e.g.
                 ``{'waterfall': {'xaxis': 'channel'}, 'dedoppler': {'show_colorbar': False}}``.
-            ax (Axes or tuple of Axes): Optional target Matplotlib axes.
+            ax (Axes or tuple of Axes): Target Matplotlib axes. ``None`` means the current
+                axes for single-panel plots (as for ``plt.plot``: make a new figure, or give
+                ``figsize``, to avoid drawing over the previous plot), and a new figure for
+                ``'dual'`` / ``'triple'``.
             figsize (tuple): Optional figure size; a new figure is made when this is given.
             ``**kwargs``: Additional kwargs forwarded to imshow_waterfall / imshow_dedopp
                 (e.g. ``xaxis``, ``cmap``, ``percentile``, ``log``, ``show_spectrum``).
@@ -618,8 +619,7 @@ class HitBrowser(object):
             ValueError: If ``plot`` is unknown, or ``ax`` is not a sequence of the right
                 length for ``'dual'`` / ``'triple'``.
         """
-        if plot not in ('waterfall', 'dedoppler', 'ddsk', 'dual', 'triple'):
-            raise ValueError("plot arg not understood, choose waterfall, dedoppler, ddsk, dual, or triple.")
+        _check_plot(plot)
         from .plotting import imshow_dedopp, imshow_waterfall, overlay_hits
 
         plot_config = plot_config or {}
@@ -657,8 +657,8 @@ class HitBrowser(object):
                 overlay_hits(hit, ax=target_ax, show_extent=True)
 
         made_fig = False
-        if plot in ('dual', 'triple'):
-            n_panels = 3 if plot == 'triple' else 2
+        n_panels = _PLOT_PANELS[plot]
+        if n_panels > 1:
             if ax is None:
                 fig, axes_tuple = plt.subplots(1, n_panels, figsize=figsize or (5.4 * n_panels, 4.0))
                 axes_tuple = tuple(axes_tuple)
@@ -731,8 +731,9 @@ class HitBrowser(object):
             (nrows, panels * ncols) for multi-panel plots.
 
         Raises:
-            ValueError: If the hit table or ``indices`` is empty.
+            ValueError: If the hit table or ``indices`` is empty, or ``plot`` is unknown.
         """
+        _check_plot(plot)
         if len(self.hit_table) == 0:
             raise ValueError("view_hits: hit_table is empty")
         if ncols <= 0:
@@ -745,7 +746,7 @@ class HitBrowser(object):
         if len(idx_list) == 0:
             raise ValueError("view_hits: indices is empty")
 
-        panels = 3 if plot == 'triple' else (2 if plot == 'dual' else 1)
+        panels = _PLOT_PANELS[plot]
         ncols = max(1, min(ncols, len(idx_list)))
         nrows = int(np.ceil(len(idx_list) / ncols))
         if figsize is None:
@@ -824,8 +825,7 @@ class HitBrowser(object):
             ImportError: If ipywidgets or IPython is not installed.
             ValueError: If the hit table is empty.
         """
-        if plot not in ('waterfall', 'dedoppler', 'ddsk', 'dual', 'triple'):
-            raise ValueError("plot arg not understood, choose waterfall, dedoppler, ddsk, dual, or triple.")
+        _check_plot(plot)
         try:
             import ipywidgets as widgets
             from IPython.display import display
