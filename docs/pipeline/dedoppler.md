@@ -5,18 +5,48 @@ can also compute the dedoppler spectral kurtosis (DDSK), which the next section 
 
 ```mermaid
 flowchart TD
-    gulp["Preprocessed gulp (T, B, F) in S/N units"] --> plan["Drift-rate plan: 'optimal' (uniform dd) or 'stepped' (doubling step every T trials)"]
-    plan --> kernel{"dedoppler.kernel"}
-    kernel -->|"'dedoppler'"| dd_sum["GPU dedoppler shift-and-sum along round(s * i / (N_time - 1))"]
-    kernel -->|"'ddsk'"| dd_sk["GPU dedoppler + path spectral kurtosis (dedopp_raw, dedopp_sk)"]
-    dd_sum --> plane["dedopp_raw (N_dd, B, F)"]
-    dd_sk --> plane
-    plane --> loop["For each boxcar width B in [1, 2, 4, ...]"]
-    loop --> filt_chk{"B > 1 or apply_smearing_corr?"}
-    filt_chk -->|"Yes"| sc["CUDA smear_corr: convolve width B with drift-row smearing S -> trapezoidal filter (L = B + S - 1)"]
-    filt_chk -->|"No (B = 1, smear off)"| raw["Use dedopp_raw directly"]
-    sc --> hs_in["Max-reduced (B, F) S/N & driftrate_idx -> Hitsearch"]
+    gulp(["<b>Preprocessed gulp</b><br/>(T, B, F) in S/N units"])
+
+    subgraph dd_stage ["1. Drift-rate search (once per gulp)"]
+        direction TB
+        plan["<b>Drift-rate plan</b><br/>'optimal' (uniform Δḟ) or 'stepped' (doubling every T trials)"]
+        kernel{"dedoppler.kernel"}
+        dd_sum["<b>GPU dedoppler kernel</b><br/>shift-and-sum along round(s · i / (N_time − 1))"]
+        dd_sk["<b>GPU DDSK kernel</b><br/>shift-and-sum + path spectral kurtosis"]
+        plane["<b>dedopp_raw</b><br/>shape (N_dd, B, F)"]
+        sk_plane["<b>dedopp_sk</b><br/><i>unfiltered path SK plane</i>"]
+        plan --> kernel
+        kernel -->|"'dedoppler'"| dd_sum --> plane
+        kernel -->|"'ddsk'"| dd_sk --> plane
+        dd_sk -.-> sk_plane
+    end
+
+    subgraph mf_stage ["2. Matched filter (per boxcar width B = 1, 2, 4, …)"]
+        direction TB
+        filt_chk{"B > 1 or<br/>apply_smearing_corr?"}
+        sc["<b>CUDA smear_corr</b><br/>convolve width B with drift-row smearing S<br/>trapezoidal filter (L = B + S − 1), unit-variance norm"]
+        raw["<b>Use dedopp_raw directly</b><br/>(B = 1, smearing off)"]
+        filt_chk -->|"Yes"| sc
+        filt_chk -->|"No"| raw
+    end
+
+    hs_in(["<b>To Hitsearch</b><br/>max-reduced (B, F) S/N, driftrate_idx & optional ddsk"])
+
+    gulp --> plan
+    plane --> filt_chk
+    sc --> hs_in
     raw --> hs_in
+    sk_plane -.->|"sampled at hit peak"| hs_in
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef opt fill:#fffaf5,stroke:#a3948f,stroke-width:1.5px,stroke-dasharray:5 3,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+
+    class gulp,hs_in io
+    class plan,dd_sum,dd_sk,plane,sc,raw stage
+    class sk_plane opt
+    class kernel,filt_chk decision
 ```
 
 ## DDSK kernel
