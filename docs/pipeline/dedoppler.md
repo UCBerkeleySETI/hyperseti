@@ -191,8 +191,8 @@ with the first rule. The hits of both results are then merged as in any other bo
 
 Because only the best width in each channel is kept, a boxcar search with `jetsum` returns a different set of
 hits from `ddsk` where broadband interference is strong. In the L-band gulp we tested, it returned fewer. In an
-injection test with tones and signals 12 and 60 Hz wide, `jetsum` recovered at least as many signals as `ddsk`
-at every width and drift rate.
+injection test with tones and signals 12 and 60 Hz wide, the two kernels recovered the same fraction of signals to
+within 1%.
 
 ### Speed
 

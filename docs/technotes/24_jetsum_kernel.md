@@ -14,7 +14,7 @@ The `ddsk` and `dedoppler` kernels do this one width at a time. They compute the
 2. Explain how the kernel chooses the best combination for each channel, and why one ranking rule is not enough.
 3. Measure the sensitivity and speed of the search against the `ddsk` kernel, and recommend when to use it.
 
-With 10 boxcar widths, `jetsum` searches a gulp of 2^20 channels in 44 ms, against 394 ms for `ddsk`. In injection tests it recovers at least as many signals at every width and drift rate that we tried. The `exact` smearing correction, although it is the default, raises the S/N by only about 1% on average. In strong broadband interference, a boxcar search with `jetsum` returns a different set of hits from `ddsk`, and we have not yet established which set is better.
+With 10 boxcar widths, `jetsum` searches a gulp of 2^20 channels in 44 ms, against 394 ms for `ddsk`. In injection tests the two kernels recover the same fraction of signals to within 1%. The `exact` smearing correction, although it is the default, raises the S/N by only about 1% on average. In strong broadband interference, a boxcar search with `jetsum` returns a different set of hits from `ddsk`, and we have not yet established which set is better.
 
 | Document | Title / role |
 | :--- | :--- |
@@ -113,19 +113,19 @@ An earlier version of the `exact` masks (`jetsum` 0.4.0) assumed that every tone
 
 ### 4.2 Injection and recovery
 
-We also injected signals of three widths at four drift rates, 40 of each, into simulated noise and searched for them with a threshold of 10. All had a total S/N of 60 before they were spread over the channels. Table 4 gives the fraction recovered. The kernels were almost equal, and `jetsum` recovered at least as many signals as `ddsk` in each of the 12 combinations of width and drift rate, with either correction.
+We also injected signals of three widths at four drift rates into simulated noise and searched for them with a threshold of 10. All had a total S/N of 60 before they were spread over the channels. Each run had 40 signals of each combination of width and drift rate, and we made six runs with different random seeds, 2880 signals in all. Comb blanking was on, as it is by default. Table 4 gives the results.
 
 | Kernel and smearing | Recovered, one width | Recovered, 8 widths | Unmatched hits, 8 widths |
 | :--- | ---: | ---: | ---: |
-| `ddsk` | 0.746 | 0.906 | 41 |
-| `jetsum`, `boxcar` | 0.746 | 0.908 | 35 |
-| `jetsum`, `exact` | 0.750 | 0.910 | 38 |
+| `ddsk` | 0.725 | 0.907 | 218 |
+| `jetsum`, `boxcar` | 0.725 | 0.905 | 204 |
+| `jetsum`, `exact` | 0.734 | 0.905 | 260 |
 
-*Table 4. Recovery of 480 injected signals, with widths of 0, 12 and 60 Hz and drift rates of 0.1, 0.8, 1.9 and 3.6 Hz/s. Unmatched hits are those that correspond to no injected signal.*
+*Table 4. Recovery of 2880 injected signals, with widths of 0, 12 and 60 Hz and drift rates of 0.1, 0.8, 1.9 and 3.6 Hz/s. Unmatched hits are those that correspond to no injected signal.*
 
-One signal is 0.2% of the sample, so these differences amount to two signals at most and do not show that one kernel is more sensitive. Boxcar trials make the real difference: they raise the recovery from about 75% to 91% for every kernel.
+With one width, `ddsk` and `jetsum` with `boxcar` smearing recovered the same signals. `exact` found 43 that `ddsk` missed and missed 16 that it found, a small gain but larger than chance would give (p < 0.001 in a sign test). With 8 widths, the differences between the kernels are no larger than chance would give. The largest for any one combination was at 60 Hz and 0.8 Hz/s, where `ddsk` recovered 218 of 240 signals and `exact` recovered 206 (p = 0.07). Boxcar trials make a much larger difference than the choice of kernel: they raise the recovery from about 73% to 91%.
 
-Comb blanking was off in all these tests. `injection_recovery()` places its signals at regular intervals, and comb blanking takes them for a comb of interference: in one run it reduced 300 injected tones to a single hit. Anyone who repeats the tests should set `hitsearch.comb_blanking.enabled: false`.
+An earlier version of this test had 480 signals and comb blanking off, because `injection_recovery()` then placed its signals at regular intervals and comb blanking took them for a comb of interference. The function now uses irregular intervals and limits how many signals in a gulp have nearly the same drift rate. To check that comb blanking no longer affects the result, we searched the same 2880 signals with it off. The recovered signals and their S/N were identical for every kernel and number of widths. The tests in Section 4.1 were run with comb blanking off and the earlier placement, and we have not repeated them.
 
 ### 4.3 Voyager 1
 
@@ -170,11 +170,11 @@ Three other limits apply. The kernel accepts at most 11 widths (up to 1024 chann
 
 ## 7. Conclusions
 
-The `jetsum` kernel searches drift rate, smearing and boxcar width together. It recovers at least as many injected signals as `ddsk`, and it makes wide searches cheap enough that the number of widths hardly affects the run time. We recommend the following settings:
+The `jetsum` kernel searches drift rate, smearing and boxcar width together. It recovers as many injected signals as `ddsk` to within 1%, and it makes wide searches cheap enough that the number of widths hardly affects the run time. We recommend the following settings:
 
 - Use `kernel: jetsum` for searches with three or more boxcar widths, or when GPU memory is short.
 - Keep `kernel: ddsk`, the default, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
-- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, which was never more than 2% less sensitive in the injection tests.
+- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, whose mean S/N was never more than 2% lower in the tests of Section 4.1.
 
 For example, this configuration searches widths of 1 to 32 channels:
 
@@ -187,10 +187,7 @@ hitsearch:
     n_trials: 6
 ```
 
-Before `jetsum` could become the default for wideband searches, two pieces of work would be needed:
-
-1. Inspect the hits that only one kernel finds in the L-band gulp, and repeat the comparison on a full scan.
-2. Change `injection_recovery()` so that comb blanking can stay on, for example by placing signals at irregular intervals.
+Before `jetsum` could become the default for wideband searches, the hits that only one kernel finds in the L-band gulp would need to be inspected, and the comparison repeated on a full scan.
 
 ## Code and data availability
 
