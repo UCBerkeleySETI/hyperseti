@@ -8,14 +8,15 @@
 
 Comparing narrowband Doppler-drift search pipelines on real Green Bank Telescope (GBT) L-band observations is complicated by two effects: near the detection threshold (S/N = 10), minor differences in noise estimators create apparent misses that reflect threshold noise rather than algorithmic failure; and in heavy radio-frequency interference (RFI), `hyperseti` 2.0.0 collapses periodic satellite combs into single representative records ([TN-20](20_comb_aware_blanking.md)), which naive point-to-point cross-matchers miscount as missing hits.
 
-This technical note extends the initial five-pipeline audit in [TN-14](14_pipeline_comparison.md) to the post-comb-blanking `lband_clean_v2` and `lband_rfi_v2` benchmark runs, restricting target evaluation to S/N > 12 across `hyperseti` 2.0.0, `turboSETI` 2.3.2, `seticore` 1.0.6, `seticore2` 1.0.6, and `bliss` (commit 2026-03-20). It is written for `hyperseti` developers and search for extraterrestrial intelligence (SETI) survey analysts evaluating pipeline completeness, false-alarm behaviour, and compute cost. It has four goals:
+This technical note extends the initial five-pipeline audit in [TN-14](14_pipeline_comparison.md) to the post-comb-blanking `lband_clean_v2` and `lband_rfi_v2` benchmark runs at ±4.0 Hz/s (across `hyperseti` 2.0.0, `turboSETI` 2.3.2, `seticore` 1.0.6, `seticore2` 1.0.6, and `bliss` commit 2026-03-20) and adds a ±10.0 Hz/s scaling comparison (`hyperseti`, `seticore2`, and `bliss`), restricting target evaluation to S/N > 12. It is written for `hyperseti` developers and search for extraterrestrial intelligence (SETI) survey analysts evaluating pipeline completeness, false-alarm behaviour, and compute cost. It has five goals:
 
-1. Quantify `hyperseti` 2.0.0 recall against the four competing codes on both clean and RFI-rich L-band cadences at S/N > 12, separating genuine omissions from comb-collapsing artefacts.
-2. Verify directly in raw HDF5 spectrograms whether `hyperseti`-only detections represent real narrowband signals and illustrate four representative cases.
-3. Document the ten Stokes-I morphology categories (`signal_class`) and satellite source tags (`rfi_source`) produced by `hyperseti.classify` across both cadences.
-4. Summarize the measured advantages, limitations, and concrete follow-up actions for `hyperseti` 2.0.0.
+1. Quantify `hyperseti` 2.0.0 recall against the four competing codes on both clean and RFI-rich L-band cadences at ±4.0 Hz/s and S/N > 12, separating genuine omissions from comb-collapsing artefacts.
+2. Identify what `bliss` and `hyperseti` jointly detect that `seticore2` misses, and verify directly in raw HDF5 spectrograms whether `hyperseti`-only detections represent real narrowband signals (illustrating four representative cases).
+3. Test scaling to ±10.0 Hz/s maximum drift rate across `hyperseti`, `seticore2`, and `bliss`.
+4. Document the ten Stokes-I morphology categories (`signal_class`) and satellite source tags (`rfi_source`) produced by `hyperseti.classify` across both cadences.
+5. Summarize the measured advantages, limitations, and concrete follow-up actions for `hyperseti` 2.0.0.
 
-On `lband_clean_v2`, `hyperseti` misses zero bona fide narrowband signals detected by any other package and recovers 27 verified real narrowband signals missed by all four competing codes. On `lband_rfi_v2`, accounting for `hyperseti`'s comb and component spans raises coverage from 22–34% (point-only) to 99.0–99.5% across all four packages, including 99.2% (6146 of 6195) of four-pipeline consensus hits. Table 1 lists the related internal documents referenced in this note.
+On `lband_clean_v2` (±4.0 Hz/s), `hyperseti` misses zero bona fide narrowband signals detected by any other package and recovers 27 verified real narrowband signals missed by all four competing codes. On `lband_rfi_v2`, accounting for `hyperseti`'s comb and component spans raises coverage from 22–34% (point-only) to 99.0–99.5% across all four packages, including 99.2% (6146 of 6195) of four-pipeline consensus hits. Raising the maximum drift rate to ±10.0 Hz/s causes `bliss` to exhaust 20 GB GPU memory, more than doubles `seticore2`'s runtime (19.9 s to 43.3 s) while reducing its clean-band S/N > 12 detections by 10.0% (671 to 604), and adds only 1.4 s to `hyperseti` on clean scans (17.7 s to 19.1 s; 2.26× faster than `seticore2`) with zero hit loss and 100.0% recall on `seticore2`. Table 1 lists the related internal documents referenced in this note.
 
 | Document | Title / role |
 | :--- | :--- |
@@ -100,6 +101,13 @@ On `lband_rfi_v2`, naive point-to-point matching gives only 17.0–29.3% strict 
 
 Including comb spans at ±500 Hz and ±0.1 Hz/s raises recall immediately to 86.3–89.0% across all four codes; adding component spans and relaxing drift tolerance accounts for 99.0–99.5% of all S/N > 12 hits (Table 3) and 99.2% (6146 of 6195) of four-pipeline consensus hits. In the 29 sparse coarse channels of `lband_rfi_v2` (≤ 50 `seticore2` hits across all six scans), `hyperseti` achieves 100.0% frequency-match recall on all 19 three-or-more-pipeline consensus hits using point matches alone. The 49 remaining unexplained four-pipeline consensus hits in `lband_rfi_v2` all occur inside dense satellite RFI in two OFF scans (24 in coarse channel 45 near 1555.2 MHz, 24 in coarse channel 41 near 1568.5 MHz, and 1 in coarse channel 30 at 1600.994 MHz); `hyperseti` searched those gulps (returning 27–77 hits in each frequency gap) without emitting those specific peaks within 500 Hz [needs verifying: iterative-blanking 4-pass cap versus elevated local noise].
 
+### 4.1 What `bliss` and `hyperseti` find that `seticore2` misses (±4 Hz/s)
+
+Cross-checking hits jointly detected by `bliss` and `hyperseti` at S/N > 12 (within 500 Hz and 0.1 Hz/s) isolates signals that `seticore2` suppresses:
+
+- On `lband_clean_v2`, `bliss` and `hyperseti` agree on 305 S/N > 12 hits, of which `seticore2` misses 48 even down to S/N ≥ 10 (52 at S/N > 12). Twenty-four of the 48 lie in a 30 kHz cluster around 1483.48–1483.51 MHz in coarse channel 6 (S/N 12–280, `ddsk` 4–83), where `seticore2` emits no hits within 5–10+ kHz owing to its broadband block-SK and subband excision. Seventeen lie 500–2500 Hz from a brighter `seticore2` hit (for example 1374.993648 MHz at S/N 61.6 sitting 1.26 kHz from an S/N 77.8 carrier, and 1500.000631 MHz at S/N 46.4 sitting 1.26 kHz from an S/N 55.5 carrier), suppressed by `seticore2`'s ~2.3 kHz top-hit window. Five have a `seticore2` hit within 500 Hz at a drift rate differing by 0.10–0.17 Hz/s.
+- On `lband_rfi_v2`, `bliss` and `hyperseti` agree on 12 869 S/N > 12 hits, of which `seticore2` misses 8022 (62.3%) even down to S/N ≥ 10. Of those 8022 missed hits, 4934 (61.5%) sit 500–2500 Hz from a brighter `seticore2` hit inside its top-hit suppression window (including bright carriers up to S/N 33 059 at 1558.053 MHz), and 1153 (14.4%) have steady narrowband-like kurtosis (`ddsk ≤ 2`).
+
 ## 5. Additional narrowband detections exclusive to `hyperseti`
 
 Of the 48 `hyperseti`-only S/N > 12 clusters in `lband_clean_v2`, 21 have a match in another pipeline at S/N 10–12, leaving 27 truly exclusive detections (11 at zero drift and 16 at non-zero drift). Direct verification in the raw HDF5 spectrograms confirms that all 27 are real narrowband signals, with independent local S/N of 10.1–89.4 (closely matching `hyperseti`'s reported S/N of 12.5–93.0) and signal exceeding 3σ in 3–16 of the 16 time integrations (median 10 of 16). Twenty-two of the 27 appear in all six ON and OFF scans, indicating persistent terrestrial narrowband carriers.
@@ -132,9 +140,32 @@ Table 4 lists eight representative verified `hyperseti`-only detections from `lb
 
 On `lband_rfi_v2`, 50 231 of `hyperseti`'s 73 443 S/N > 12 hits have no point match in another pipeline at S/N ≥ 10 within 500 Hz and 0.1 Hz/s (42 259 remain unmatched ignoring drift). These additional hits are overwhelmingly dense RFI structure exposed by iterative blanking: 77.1% (38 720) are `FDMA_MULTICARRIER`, 7.4% (3723) are `TDMA_BURST`, and 5.0% (2501) are `IMPULSIVE_NARROWBAND`, while 79.2% (39 774) have `ddsk > 2`. Restricting the 42 259 frequency-unmatched hits to steady narrowband-like tracks (`ddsk ≤ 2`) leaves 9250 hits (21.9%), of which 9093 belong to `FDMA_MULTICARRIER` packs and only 65 are isolated `CW_TONE` hits.
 
-## 6. Signal classification categories and RFI source tagging
+## 6. Scaling to ±10 Hz/s maximum drift (`hyperseti`, `seticore2`, `bliss`)
 
-Stage 2 (`hyperseti/classify.py`) groups stitched hits into physical emitter components (`component_id`), assigns one of ten physics-based Stokes-I morphology labels (`signal_class`), and matches components against multi-attribute known-carrier catalogues (`rfi_source`) using frequency overlap, morphology, spacing, drift regime, and path SK. Table 5 details the decision criteria and measured S/N > 12 statistics for every `signal_class` across `lband_clean_v2` and `lband_rfi_v2`.
+To test wider drift-rate searches without the ~4.4× S/N compression of `turboSETI` and `seticore` v1, we re-ran both six-scan L-band cadences at ±10.0 Hz/s maximum drift (S/N threshold 10, evaluated at S/N > 12) for `hyperseti` 2.0.0, `seticore2` 1.0.6, and `bliss`.
+
+`bliss` cannot complete a ±10.0 Hz/s search on the 20 GB RTX A4500 workstation: on scan 0014 of `lband_clean`, `bliss_find_hits` aborted after 4.5 s and 16 226 MB of GPU allocation (`find_components_above_threshold_cuda did not have enough vRAM to continue`). Because `bliss`'s 2D connected-components kernel materializes the full `(drift, frequency)` plane for a 1 048 576-channel coarse channel in device memory, increasing the drift range by 2.5× pushes its footprint past 20 GB.
+
+Table 5 compares `hyperseti` and `seticore2` at ±10.0 Hz/s against their ±4.0 Hz/s baselines. Under `hyperseti`'s stepped drift plan, raising `max_dd` from ±4.0 to ±10.0 Hz/s adds only 1.40 s (+8%) on clean L-band scans (17.74 s to 19.14 s) and 6.71 s (+19%) on heavy-RFI scans (36.17 s to 42.88 s), with clean-band GPU memory rising modestly from 652 MB to 740 MB. In contrast, `seticore2`'s Taylor-tree drift blocks scale linearly with maximum drift, more than doubling its wall time on both clean (19.92 s to 43.34 s; +118%) and RFI-rich scans (19.86 s to 43.67 s; +120%). At ±10.0 Hz/s, `hyperseti` is 2.26× faster than `seticore2` on clean L-band and slightly faster in median scan time on heavy RFI (beating `seticore2` on four of the six RFI scans).
+
+| Dataset (±10 Hz/s) | Pipeline | Hits (S/N ≥ 10) | Hits (S/N > 12) | Δ Hits > 12 vs ±4 Hz/s | Median wall (s) | Δ Wall vs ±4 Hz/s | Total wall (s) | Median GPU (MB) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lband_clean_v2_dd10` | `hyperseti` | 909 | 789 | 0 (0.0%) | 19.14 | +1.40 s (+8%) | 118.18 | 740.0 |
+| `lband_clean_v2_dd10` | `seticore2` | 690 | 604 | −67 (−10.0%) | 43.34 | +23.42 s (+118%) | 260.23 | 458.0 |
+| `lband_clean_v2_dd10` | `bliss` | — | — | OOM (`rc=134`) | — | — | — | > 16 226 |
+| `lband_rfi_v2_dd10` | `hyperseti` | 86 578 | 53 751 | −19 692 (−26.8%) | 42.88 | +6.71 s (+19%) | 272.18 | 2633.0 |
+| `lband_rfi_v2_dd10` | `seticore2` | 20 710 | 17 406 | −10 674 (−38.0%) | 43.67 | +23.81 s (+120%) | 261.94 | 458.0 |
+
+*Table 5. Hit counts, deltas relative to ±4.0 Hz/s, median and six-scan total wall-clock times, and peak GPU memory at ±10.0 Hz/s maximum drift rate (`bliss` aborted with a CUDA out-of-memory error on scan 0014).*
+
+Wider drift limits also widen `seticore2`'s single-hit suppression window from ~2.3 kHz to ~5.8 kHz, directly reducing its completeness:
+
+- On `lband_clean_v2_dd10`, `hyperseti` retains all 789 S/N > 12 hits identically to ±4.0 Hz/s and achieves 100.0% recall on `seticore2` (604 of 604 at S/N ≥ 10; 99.5% / 601 strict at S/N > 12). Meanwhile, `seticore2` loses 67 real S/N > 12 hits (−10.0%), and its recall on `hyperseti` drops from 90.2% at ±4.0 Hz/s to 80.5% (635 of 789 at S/N ≥ 10; 78.6% strict). Of the 154 `hyperseti` hits missed by `seticore2`, 118 lie 0.5–6.0 kHz from a brighter `seticore2` hit inside its expanded top-hit window, and 36 lie in coarse channel 6 (1483.48–1483.51 MHz). S/N calibration remains tightly matched (`seticore2 / hyperseti` median 0.990, IQR 0.977–0.997, n = 620).
+- On `lband_rfi_v2_dd10`, `seticore2` loses 38.0% of its S/N > 12 hits (28 080 to 17 406), whereas `hyperseti` collapses 1 126 505 comb teeth into 615 comb records (up to 12 569 teeth per comb) and accounts for 99.0% (17 230 of 17 406) of `seticore2`'s S/N > 12 hits once comb and component spans are included (35.6% point-only, 84.0% with comb spans at ±500 Hz and ±0.1 Hz/s, and 92.0% ignoring drift).
+
+## 7. Signal classification categories and RFI source tagging
+
+Stage 2 (`hyperseti/classify.py`) groups stitched hits into physical emitter components (`component_id`), assigns one of ten physics-based Stokes-I morphology labels (`signal_class`), and matches components against multi-attribute known-carrier catalogues (`rfi_source`) using frequency overlap, morphology, spacing, drift regime, and path SK. Table 6 details the decision criteria and measured S/N > 12 statistics (±4.0 Hz/s) for every `signal_class` across `lband_clean_v2` and `lband_rfi_v2`.
 
 | `signal_class` | Physical decision rule (`classify.py`) | Clean hits (> 12) | RFI hits (> 12) | RFI teeth represented | RFI med. S/N | RFI med. `ddsk` | RFI med. extent (Hz) | Top `rfi_source` tags (`lband_rfi_v2`) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -144,40 +175,40 @@ Stage 2 (`hyperseti/classify.py`) groups stitched hits into physical emitter com
 | `M_FSK` | 2–8 equal-power tones (top < 2× second, S/N CV ≤ 0.35), uniform spacing for M ≥ 3, narrow extent, `hit_sk < 15` | 64 | 549 | 549 | 14.7 | 7.28 | 44.7 | None (untagged) |
 | `PRN_CDMA_COMB` | Collapsed comb or ≥ 6 tones; periodic (`ACF ≥ 0.12`), not low-CV clock comb, not zero-drift narrow bursty raster | 0 | 243 | 336 417 | 56.1 | 10.65 | 67.1 | `GALILEO_E1_OS`, `INMARSAT_L`, `GPS_L1_CA` |
 | `CLOCK_COMB` | Collapsed comb or ≥ 6 tones; periodic (`ACF ≥ 0.12`) with uniform tooth power (`CV < 0.35`) and low SK (`< 5.0`) | 0 | 95 | 42 281 | 17.7 | 2.20 | 41.9 | None (untagged) |
-| `FDMA_MULTICARRIER` | Non-periodic ≥ 6-tone pack, zero-drift narrow bursty periodic raster (`|d| < 0.05`, ext < 50 Hz, SK ≥ 10), or ≥ 4 sparse hits | 203 | 60 744 | 691 607 | 16.7 | 4.84 | 11.2 | `INMARSAT_L`, `BEIDOU_B1I`, `GOES_METEOSAT_L` |
+| `FDMA_MULTICARRIER` | Non-periodic ≥ 6-tone pack, zero-drift narrow bursty periodic raster (`abs(drift) < 0.05 Hz/s`, extent < 50 Hz, SK ≥ 10), or ≥ 4 sparse hits | 203 | 60 744 | 691 607 | 16.7 | 4.84 | 11.2 | `INMARSAT_L`, `BEIDOU_B1I`, `GOES_METEOSAT_L` |
 | `TDMA_BURST` | Single or multi-hit component with `hit_sk ≥ 15` and broadband extent `≥ max(200 Hz, 6 × smear)` | 0 | 3811 | 3811 | 18.5 | 50.30 | 421.9 | `IRIDIUM` |
 | `WIDEBAND_CONTINUUM` | Single-hit component; `hit_sk < 15` and spectral extent `≥ max(500 Hz, 10 × smear)` | 0 | 166 | 166 | 15.4 | 8.17 | 926.2 | None (untagged) |
 | `UNKNOWN` | Sparse 2–3 hit component not matching `CARRIER_SIDEBANDS`, `M_FSK`, or `TDMA_BURST` | 111 | 3643 | 3643 | 16.5 | 41.48 | 139.7 | None (untagged) |
 
-*Table 5. Decision criteria from `hyperseti/classify.py` and measured S/N > 12 statistics for all ten `signal_class` categories across `lband_clean_v2` (789 hits) and `lband_rfi_v2` (73 443 hits). 'RFI teeth represented' sums `comb_n_teeth` across S/N > 12 rows; `smear` denotes intra-integration Doppler smearing `|drift| × Δt`.*
+*Table 6. Decision criteria from `hyperseti/classify.py` and measured S/N > 12 statistics (±4.0 Hz/s) for all ten `signal_class` categories across `lband_clean_v2` (789 hits) and `lband_rfi_v2` (73 443 hits). 'RFI teeth represented' sums `comb_n_teeth` across S/N > 12 rows; `smear` denotes intra-integration Doppler smearing `abs(drift) × Δt`.*
 
-Two operational properties stand out in Table 5. First, on `lband_clean_v2`, Stage 2 produces zero false satellite identifications (`rfi_source` is empty for all 789 hits) and zero false `PRN_CDMA_COMB`, `CLOCK_COMB`, `TDMA_BURST`, or `WIDEBAND_CONTINUUM` labels. Second, on `lband_rfi_v2`, 36.0% (26 434 of 73 443) of S/N > 12 hits receive a high-confidence satellite constellation tag (`INMARSAT_L`: 19 804; `IRIDIUM`: 3643; `BEIDOU_B1I`: 1694; `GOES_METEOSAT_L`: 1196; `GALILEO_E1_OS`: 42; `GPS_L1_CA`: 33; `GLONASS_L1_OF`: 22), while steady isolated narrowband signals (`CW_TONE`, 1474 hits) are never falsely tagged as satellite constellations even when they lie inside satellite frequency allocations.
+Two operational properties stand out in Table 6. First, on `lband_clean_v2`, Stage 2 produces zero false satellite identifications (`rfi_source` is empty for all 789 hits) and zero false `PRN_CDMA_COMB`, `CLOCK_COMB`, `TDMA_BURST`, or `WIDEBAND_CONTINUUM` labels. Second, on `lband_rfi_v2`, 36.0% (26 434 of 73 443) of S/N > 12 hits receive a high-confidence satellite constellation tag (`INMARSAT_L`: 19 804; `IRIDIUM`: 3643; `BEIDOU_B1I`: 1694; `GOES_METEOSAT_L`: 1196; `GALILEO_E1_OS`: 42; `GPS_L1_CA`: 33; `GLONASS_L1_OF`: 22), while steady isolated narrowband signals (`CW_TONE`, 1474 hits) are never falsely tagged as satellite constellations even when they lie inside satellite frequency allocations.
 
-## 7. Advantages, limitations, and recommendations
+## 8. Advantages, limitations, and recommendations
 
 The v2 L-band benchmarks confirm four practical advantages of `hyperseti` 2.0.0:
 
-- Completeness near strong interference: iterative 1D track blanking recovers weaker narrowband signals 0.5–2.0 kHz from bright carriers or DC spikes without the island merging of 2D connected components (`bliss`) or the ~2.3 kHz suppression window of `seticore`, `seticore2`, and `turboSETI` (`DESIGN_NOTES.md`).
+- Completeness near strong interference and at high drift rates: iterative 1D track blanking recovers weaker narrowband signals 0.5–6.0 kHz from bright carriers or DC spikes without the island merging of 2D connected components (`bliss`) or the drift-dependent top-hit suppression window of `seticore`, `seticore2`, and `turboSETI` (`DESIGN_NOTES.md`). Raising `max_dd` to ±10.0 Hz/s costs `hyperseti` zero clean-band hits while costing `seticore2` 10.0% of its clean-band hits.
 - Bandpass-flat local S/N: moving-median flattening eliminates PFB-edge false positives and Galactic HI artefacts (25 false HI hits across `bliss`, `seticore`, and `turboSETI` on `lband_clean_v2`) while staying within 1% of `bliss` and `seticore2` S/N calibration and ~4.4× more sensitive than `seticore` and `turboSETI`.
-- Built-in RFI diagnostics and comb compression: drift-path `ddsk`, Stage 1 comb collapsing (compressing > 10⁶ comb teeth into 611 records), and Stage 2 morphology and constellation tagging provide immediate downstream filtering handles without pre-dedoppler SK pixel masking.
-- Balanced throughput and GPU memory: on clean L-band scans, `hyperseti` (17.7 s, 652 MB GPU) beats `seticore2` (19.9 s), `turboSETI` (55.2 s), and `bliss` (89.3 s, 10 682 MB GPU).
+- Built-in RFI diagnostics and comb compression: drift-path `ddsk`, Stage 1 comb collapsing (compressing > 10⁶ comb teeth into ~611–615 records), and Stage 2 morphology and constellation tagging provide immediate downstream filtering handles without pre-dedoppler SK pixel masking.
+- Superior high-drift scaling and bounded GPU memory: at ±10.0 Hz/s, `hyperseti` is 2.26× faster than `seticore2` on clean scans (19.1 s vs 43.3 s) and slightly faster in median scan time on heavy RFI (42.9 s vs 43.7 s), while using 0.74–2.63 GB GPU memory where `bliss` overflows a 20 GB RTX A4500.
 
 Four limitations remain:
 
-- RFI-dependent runtime and GPU memory scaling: whereas `seticore` (10.4–10.6 s, 328 MB GPU) and `seticore2` (19.9 s, 458 MB GPU) hold constant cost between clean and RFI bands, `hyperseti`'s wall time doubles (17.7 s to 36.2 s) and its peak GPU memory grows 5.1× (652 MB to 3334 MB) in `lband_rfi_v2`.
-- High uncollapsed FDMA/burst hit volume: `hyperseti` still emits 73 443 S/N > 12 hits on `lband_rfi_v2` (2.6× `seticore2`, 4.8× `seticore`), dominated by 60 744 `FDMA_MULTICARRIER` rows, requiring downstream `ddsk` or `signal_class` screening in satellite bands.
-- Interval-aware cross-matching requirement: standard point-to-point cross-matchers (including `compare/analysis/compare_dataset.py`) under-report `hyperseti`'s RFI-band recall by ~60 percentage points unless updated to match `[comb_f_min, comb_f_max]` and `[component_f_min, component_f_max]` spans.
+- RFI-dependent runtime and GPU memory scaling: whereas `seticore2` holds constant runtime and memory (458 MB GPU) between clean and RFI bands at a given drift limit, `hyperseti`'s wall time roughly doubles and its peak GPU memory grows 3.6–5.1× (652–740 MB to 2633–3334 MB) in `lband_rfi_v2`.
+- High uncollapsed FDMA/burst hit volume: `hyperseti` still emits 73 443 S/N > 12 hits on `lband_rfi_v2` at ±4.0 Hz/s (53 751 at ±10.0 Hz/s), dominated by `FDMA_MULTICARRIER` rows, requiring downstream `ddsk` or `signal_class` screening in satellite bands.
+- Interval-aware cross-matching requirement: standard point-to-point cross-matchers under-report `hyperseti`'s RFI-band recall by ~50–60 percentage points unless updated to match `[comb_f_min, comb_f_max]` and `[component_f_min, component_f_max]` spans.
 - Hardware and feature scope: `hyperseti` requires an NVIDIA GPU (no CPU fallback) and does not perform GUPPI raw-voltage beamforming; multi-width `boxcar_search` was disabled in these v2 runs and its L-band throughput overhead remains unmeasured.
 
 To act on these findings, implementation requires three steps:
 
-1. Update `compare/analysis/compare_dataset.py` to treat `[comb_f_min, comb_f_max]` and `[component_f_min, component_f_max]` as matched intervals when benchmarking `hyperseti` 2.0.0 against point-hit pipelines.
+1. Ensure external cross-pipeline benchmarking scripts treat `[comb_f_min, comb_f_max]` and `[component_f_min, component_f_max]` as matched intervals when evaluating `hyperseti` 2.0.0 against point-hit pipelines.
 2. Benchmark a post-search filter on `lband_rfi_v2` combining `ddsk ≤ 2` and `rfi_source == ''` to quantify RFI hit reduction against synthetic drifting technosignature recall.
 3. Measure throughput and false-alarm rates on `lband_clean_v2` with `boxcar_search.enabled: true` so survey configurations can trade width sensitivity against runtime on full 64-coarse-channel nodes.
 
 ## Code and data availability
 
-Benchmark outputs reside in `compare/results/lband_clean_v2` and `compare/results/lband_rfi_v2`, generated from the GBT L-band HDF5 cadences in `seti_benchmarking/lband_clean_single_node` and `seti_benchmarking/lband_rfi_single_node`. Classifier definitions are implemented in `hyperseti/classify.py` and `hyperseti/catalogs/satellites.yaml`.
+Classifier definitions and bundled known-carrier catalogues are part of this repository in `hyperseti/classify.py` and `hyperseti/catalogs/satellites.yaml`. The external multi-pipeline benchmarking harness and the raw GBT Breakthrough Listen L-band HDF5 cadences (`blc44` and `blc43`, targeting TIC159107668) are not part of the `hyperseti` repository and are not distributed with it.
 
 ## Disclosure
 
