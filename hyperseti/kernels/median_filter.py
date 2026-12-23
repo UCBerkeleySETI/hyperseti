@@ -75,7 +75,7 @@ __device__ __forceinline__ unsigned int warp_select_kth(
             }
             #pragma unroll
             for (int off = 16; off > 0; off >>= 1) {
-                found |= __shfl_down_sync(0xFFFFFFFFu, found, offset_off_unused);
+                found |= __shfl_down_sync(0xFFFFFFFFu, found, off);
             }
             return __shfl_sync(0xFFFFFFFFu, found, 0);
         }
@@ -117,7 +117,7 @@ void medianFilter1DSharedKernel(const float* __restrict__ inp, float* __restrict
         out[i] = ordered_to_float(med_key);
     }
 }
-'''.replace('offset_off_unused', 'off')
+'''
 
 median_filter_1d_shared_kernel = cp.RawKernel(_MEDIAN_1D_SRC, 'medianFilter1DSharedKernel')
 

@@ -197,6 +197,7 @@ class SmearCorrMan(KernelManager):
         self.N_chan = None
         self.N_beam = None
         self.N_dedopp = None
+        self._max_shape = None
 
     def init(self, N_dedopp: int, N_beam: int, N_chan: int) -> None:
         """Initialize (or reinitialize) kernel workspace and launch dimensions.
@@ -216,7 +217,7 @@ class SmearCorrMan(KernelManager):
             raise RuntimeError(f"SmearCorrMan: N_beam={N_beam} exceeds CUDA grid limit ({MAX_GRID_YZ})")
 
         reinit = (
-            not self.workspace
+            'odata' not in self.workspace
             or N_chan != self.N_chan
             or N_beam != self.N_beam
             or N_dedopp != self.N_dedopp
@@ -228,6 +229,7 @@ class SmearCorrMan(KernelManager):
             self.N_dedopp = N_dedopp
 
             self.workspace.clear()
+            self._max_shape = None
             self.workspace['odata'] = cp.empty((N_dedopp, N_beam, N_chan), dtype=cp.float32)
 
             F_grid = ceil_div(N_chan, SMEAR_BLOCK) if N_chan > 0 else 0
@@ -258,7 +260,7 @@ class SmearCorrMan(KernelManager):
         Raises:
             RuntimeError: If the input shape does not match ``init()``.
         """
-        if not self.workspace or self.N_dedopp is None:
+        if 'odata' not in self.workspace:
             raise RuntimeError("SmearCorrMan.init() must be called before execute()")
         n_smear = smearing_nchan(dedopp_array) if smear else np.ones(self.N_dedopp, dtype='int32')
         smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
@@ -329,12 +331,11 @@ class SmearCorrMan(KernelManager):
         smearing_nchan_gpu = cp.asarray(n_smear, dtype=cp.int32)
 
         use_mean_rank = int(threshold is not None and smear)
-        key = (B, F)
-        if self.workspace.get('_max_shape') != key:
+        if 'maxval' not in self.workspace or self._max_shape != (B, F):
             self.workspace['maxval'] = cp.empty((B, F), dtype=cp.float32)
             self.workspace['maxidx'] = cp.empty((B, F), dtype=cp.int32)
             self.workspace['rankval'] = cp.empty((B, F), dtype=cp.float32)
-            self.workspace['_max_shape'] = key
+            self._max_shape = (B, F)
 
         maxval = self.workspace['maxval']
         maxidx = self.workspace['maxidx']

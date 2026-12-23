@@ -14,6 +14,7 @@ from .log import get_logger
 logger = get_logger('hyperseti.blanking')
 
 if TYPE_CHECKING:
+    import cupy as cp
     from .kernels.blank_hits import BlankHitsMan
 
 

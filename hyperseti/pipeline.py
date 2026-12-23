@@ -1,25 +1,28 @@
 from __future__ import annotations
 
+import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
 from typing import TYPE_CHECKING, NamedTuple
 
-from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 import logbook
 import numpy as np
 import pandas as pd
+import yaml
 
 from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags
+from .barycentric import add_rest_frame, check_rest_frame
 from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .classify import classify_hits
 from .coarse_channel import check_gulp_size, get_nfpc
 from .comb import harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
-from .config import (active_methods, boxcar_widths, config_warnings, is_auto, max_boxcar, merge_config,
+from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_boxcar, merge_config,
                      none_if_auto, resolve_config)
-from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_denominator, drift_to_shift
+from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_to_shift
+from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
 from .io.load_data import load_data
@@ -111,7 +114,7 @@ class GulpPipeline(object):
 
         hs_conf = self.config.setdefault('hitsearch', {})
         dd_conf = self.config.setdefault('dedoppler', {})
-        self.peaks = create_empty_hits_table(sk_col=(dd_conf.get('kernel', 'dedoppler') == 'ddsk'))
+        self.peaks = create_empty_hits_table(sk_col=_has_ddsk(self.config))
 
         min_fdistance = hs_conf.get('min_fdistance', 'auto')
         max_dd = dd_conf.get('max_dd', 0.0)
@@ -128,6 +131,9 @@ class GulpPipeline(object):
         self._blank_count = 1
         self._peaks_last_iter = None
         self._skipped_beams: set[int] = set()
+        self._comb_drift_history: dict[int, dict[int, int]] = {}
+        self._preflag_mask = None
+        self._flag_mask = None
 
     @property
     def data(self) -> cp.ndarray:
@@ -148,6 +154,7 @@ class GulpPipeline(object):
         preflag_mask = self._preflag(pp_conf.get('preflag', {}))
         self._dc_spike(pp_conf.get('dc_spike', {}))
         mask = self._flag(pp_conf.get('flagging', {})) if normalize_on else None
+        self._preflag_mask, self._flag_mask = preflag_mask, mask
         if normalize_on:
             if preflag_mask is not None:
                 mask = preflag_mask if mask is None else (mask | preflag_mask)
@@ -322,7 +329,7 @@ class GulpPipeline(object):
         """
         hs_conf = self.config['hitsearch']
         blank_count = self._blank_count
-        sk_data = self.dedopp_sk if self.config['dedoppler'].get('kernel', 'dedoppler') == 'ddsk' else None
+        sk_data = self.dedopp_sk if _has_ddsk(self.config) else None
         source = self.dedopp_raw if precomputed_max is not None else self.dedopp
 
         _peaks = hitsearch(
@@ -371,193 +378,188 @@ class GulpPipeline(object):
             pd.DataFrame: All hits found in the gulp, with an ``n_blank`` column.
         """
         t0 = time.time()
-        self._blank_mask = None
-
-        hs_conf = self.config.get('hitsearch', {})
+        hs_conf = self.config['hitsearch']
         ib_conf = hs_conf.get('iterative_blanking', {})
-        if ib_conf.get('enabled', False):
-            n_blank = int(ib_conf.get('max_iter', 4))
-            n_padding = int(ib_conf.get('padding', 8))
-        else:
-            n_blank = 1
-            n_padding = 0
+        n_blank = int(ib_conf.get('max_iter', 4)) if ib_conf.get('enabled', False) else 1
+        merge = bool(hs_conf.get('merge_duplicates', True))
+        comb_enabled = _comb_blanking_active(self.config)
 
-        cb_conf = hs_conf.get('comb_blanking', {})
-        comb_enabled = bool(cb_conf.get('enabled', False)) and (n_blank > 1)
-        comb_padding = int(cb_conf.get('padding', 3))
-        comb_drift_history: dict[int, dict[int, int]] = {}
-
+        self._blank_mask = None
+        self._comb_drift_history = {}
         # The comb_* columns exist from the start, so comb results can be written with .at;
         # rows added during the search leave them NaN until init_comb_columns fills them at the end.
-        self.peaks = _empty_peaks_table(
-            sk_col=(self.config['dedoppler'].get('kernel', 'dedoppler') == 'ddsk'),
-            comb_cols=comb_enabled,
-        )
+        self.peaks = _empty_peaks_table(sk_col=_has_ddsk(self.config), comb_cols=comb_enabled)
 
         self.preprocess()
+        self._skipped_beams = self._find_overflagged_beams()
 
-        self._skipped_beams: set[int] = set()
-        max_flag_frac = self.config.get('preprocess', {}).get('flagging', {}).get('max_flag_frac', 0.6)
-        if max_flag_frac is not None and self.mask is not None:
-            pp_dict = self.data_array.attrs.get('preprocess', {})
-            ff_beams = pp_dict.get('flagged_fraction_per_beam')
-            if ff_beams is not None and len(ff_beams) > 0:
-                self._skipped_beams = {
-                    b for b, ff in enumerate(ff_beams) if float(ff) > float(max_flag_frac)
-                }
-                all_skipped = len(self._skipped_beams) == len(ff_beams)
-                min_ff = float(min(ff_beams))
-            else:
-                min_ff = float(pp_dict.get('flagged_fraction', 0.0))
-                all_skipped = min_ff > float(max_flag_frac)
-                if all_skipped:
-                    self._skipped_beams = set(range(self.data_array.shape[1]))
-            if all_skipped:
-                log_flagging.info(
-                    f"Gulp flagged fraction {min_ff * 100:.1f}% > max_flag_frac "
-                    f"({float(max_flag_frac) * 100:.1f}%); skipping dedoppler and hitsearch"
-                )
-                self.peaks['n_blank'] = n_blank
-                if comb_enabled:
-                    init_comb_columns(self.peaks)
-                return self.peaks
+        if len(self._skipped_beams) < self.data_array.shape[1]:
+            for iteration in range(1, n_blank + 1):
+                self._blank_count = iteration
+                progress = f"iter {iteration}/{n_blank}"
+                new_hits = self._search_boxcar_trials()
+                log_hitsearch.info(f"{progress}: {len(new_hits)} new hits")
+                if merge:
+                    self._merge_peaks()
+                    # Hits that were merged into one from an earlier iteration are already blanked
+                    new_hits = self.peaks[self._is_new_peak()]
+                comb_teeth = self._harvest_combs(progress) if comb_enabled else None
 
-        boxcar_trials = boxcar_widths(self.config)
-
-        smear = bool(self.config.get('dedoppler', {}).get('apply_smearing_corr', False))
-        threshold = float(hs_conf.get('threshold', 10))
-        for blank_count in range(n_blank):
-            self._blank_count = blank_count + 1
-            new_peaks_this_blanking_iter = []
-            n_hits_blanking_iter = 0
-            for boxcar_idx, boxcar_size in enumerate(boxcar_trials):
-                log_dedoppler.debug(
-                    f"boxcar_size={boxcar_size} ({boxcar_idx + 1}/{len(boxcar_trials)})"
-                )
-                if boxcar_idx == 0:
-                    self.dedoppler()
-                if boxcar_size > 1 or smear:
-                    sc = self.kernel_managers['smear_corr']
-                    maxval, maxidx, n_smear_gpu = sc.reduce_max(
-                        self.dedopp_raw, boxcar_size=boxcar_size, smear=smear,
-                        threshold=threshold if smear else None,
-                    )
-                    precomp = (maxval, maxidx, sc.workspace['rankval']) if smear else (maxval, maxidx)
-                    self.hitsearch(
-                        precomputed_max=precomp,
-                        filter_spec=(n_smear_gpu, int(boxcar_size)),
-                    )
-                else:
-                    self.dedopp = self.dedopp_raw
-                    self.hitsearch()
-
-                if self._peaks_last_iter is not None:
-                    n_hits_blanking_iter += len(self._peaks_last_iter)
-                    new_peaks_this_blanking_iter.append(self._peaks_last_iter)
-
-            log_hitsearch.info(
-                f"iter {blank_count + 1}/{n_blank}: {n_hits_blanking_iter} new hits"
-            )
-
-            merge = bool(hs_conf.get('merge_duplicates', True))
-            if merge:
-                log_hitsearch.debug("merging duplicate hits")
-                _, delta_dd = calc_delta_dd(self.data_array)
-                n_int = int(self.data_array.attrs.get('n_integration', self.data_array.shape[0]))
-                t_step = float(self.data_array.time.step.to('s').value)
-                f_step_hz = float(self.data_array.frequency.step.to('Hz').value)
-                track_duration = t_step * drift_denominator(n_int)
-                self.peaks = merge_hits(
-                    self.peaks,
-                    use_physical_drift=True,
-                    delta_dd=delta_dd,
-                    track_duration=track_duration,
-                    f_step_hz=f_step_hz,
-                )
-
-            iter_hits = (
-                self.peaks[self.peaks['blank_count'] == self._blank_count]
-                if len(self.peaks) > 0
-                else self.peaks
-            )
-            comb_teeth = None
-            if comb_enabled and len(iter_hits) > 0:
-                existing_peaks = self.peaks[self.peaks['blank_count'] < self._blank_count]
-                comb_res = harvest_comb_teeth(
-                    self.dedopp_raw,
-                    self.data_array,
-                    iter_hits,
-                    threshold=threshold,
-                    existing_peaks=existing_peaks,
-                    dedopp_sk=self.dedopp_sk,
-                    blank_mask=self._blank_mask,
-                    drift_history=comb_drift_history,
-                    mm_extent=self.kernel_managers.get('signal_extent'),
-                    min_cluster_hits=int(cb_conf.get('min_cluster_hits', 4)),
-                    drift_tol_steps=int(cb_conf.get('drift_tol_steps', 1)),
-                    padding=comb_padding,
-                    max_tooth_extent=int(cb_conf.get('max_tooth_extent', 48)),
-                    max_blank_frac=float(cb_conf.get('max_blank_frac', 0.35)),
-                    sk_gate=float(cb_conf.get('sk_gate', 4.0)),
-                    z_mod_gate=float(cb_conf.get('z_mod_gate', 3.0)),
-                )
-                for lbl, vals in comb_res.rep_updates.items():
-                    for col, val in vals.items():
-                        self.peaks.at[lbl, col] = val
-                for lbl, vals in comb_res.existing_updates.items():
-                    for col, val in vals.items():
-                        self.peaks.at[lbl, col] = val
-                if comb_res.suppressed_indices:
-                    self.peaks = self.peaks.drop(index=comb_res.suppressed_indices)
-                if len(comb_res.tooth_df) > 0:
-                    comb_teeth = comb_res.tooth_df
-                    log_hitsearch.info(
-                        f"iter {blank_count + 1}/{n_blank}: harvested {len(comb_teeth)} comb teeth "
-                        f"across {comb_res.n_combs} comb(s), collapsed {len(comb_res.suppressed_indices)} hits"
-                    )
-
-            if n_blank > 1:
-                if n_hits_blanking_iter > 0:
-                    if blank_count < n_blank - 1:
-                        to_blank = (
-                            iter_hits
-                            if merge
-                            else pd.concat(new_peaks_this_blanking_iter, ignore_index=True)
-                        )
-                        if len(to_blank) == 0:
-                            log_hitsearch.info(
-                                f"iter {blank_count + 1}/{n_blank}: no new merged hits, stopping"
-                            )
-                            break
-                        log_hitsearch.debug(
-                            f"iter {blank_count + 1}/{n_blank}: blanking {len(to_blank)} hits"
-                        )
-                        if self._blank_mask is None:
-                            self._blank_mask = cp.zeros(self.data_array.shape, dtype=cp.bool_)
-                        self.data_array = blank_hits_gpu(
-                            self.data_array, to_blank, padding=n_padding,
-                            mm=self.kernel_managers['blank_hits'],
-                            blank_mask=self._blank_mask,
-                        )
-                        if comb_teeth is not None and len(comb_teeth) > 0:
-                            self.data_array = blank_hits_gpu(
-                                self.data_array, comb_teeth, padding=comb_padding,
-                                mm=self.kernel_managers['blank_hits'],
-                                blank_mask=self._blank_mask,
-                            )
-                else:
-                    log_hitsearch.info(
-                        f"iter {blank_count + 1}/{n_blank}: no new hits, stopping"
-                    )
+                if iteration == n_blank:
                     break
+                if len(new_hits) == 0:
+                    log_hitsearch.info(f"{progress}: no new hits, stopping")
+                    break
+                log_hitsearch.debug(f"{progress}: blanking {len(new_hits)} hits")
+                self._blank(new_hits, comb_teeth)
 
-        t1 = time.time()
-        log_hitsearch.info(f"{len(self.peaks)} hits in gulp ({(t1 - t0):.2f}s)")
-
+        log_hitsearch.info(f"{len(self.peaks)} hits in gulp ({(time.time() - t0):.2f}s)")
         self.peaks['n_blank'] = n_blank
         if comb_enabled:
             init_comb_columns(self.peaks)
         return self.peaks
+
+    def _find_overflagged_beams(self) -> set[int]:
+        """Beams with too many flagged channels to search (``preprocess.flagging.max_flag_frac``).
+
+        The fraction is taken over the channels that are not preflagged: preflagged
+        channels are zeroed, and say nothing about how clean the rest of the gulp is.
+        """
+        n_beam = self.data_array.shape[1]
+        max_flag_frac = self.config['preprocess'].get('flagging', {}).get('max_flag_frac')
+        if max_flag_frac is None or self._flag_mask is None:
+            return set()
+        flags = to_numpy(self._flag_mask)
+        if self._preflag_mask is not None:
+            flags = flags[..., ~to_numpy(self._preflag_mask)]
+        if flags.shape[-1] == 0:
+            return set(range(n_beam))
+        flag_frac = np.broadcast_to(flags.mean(axis=-1), (n_beam,))
+        skipped = {beam for beam in range(n_beam) if flag_frac[beam] > max_flag_frac}
+        if skipped:
+            log_flagging.info(
+                f"Flagged fraction above max_flag_frac ({max_flag_frac * 100:.1f}%) in "
+                f"{len(skipped)}/{n_beam} beams (up to {flag_frac.max() * 100:.1f}%); not searching them"
+            )
+        return skipped
+
+    def _search_boxcar_trials(self) -> pd.DataFrame:
+        """Dedoppler the gulp once and search it with every boxcar width.
+
+        Returns:
+            pd.DataFrame: The hits of all widths, which are also added to ``self.peaks``.
+        """
+        smear = bool(self.config['dedoppler'].get('apply_smearing_corr', False))
+        threshold = float(self.config['hitsearch'].get('threshold', 10))
+        self.dedoppler()
+        found = []
+        for boxcar_size in boxcar_widths(self.config):
+            log_dedoppler.debug(f"boxcar_size={boxcar_size}")
+            if boxcar_size > 1 or smear:
+                sc = self.kernel_managers['smear_corr']
+                maxval, maxidx, n_smear = sc.reduce_max(
+                    self.dedopp_raw, boxcar_size=boxcar_size, smear=smear,
+                    threshold=threshold if smear else None,
+                )
+                precomputed = (maxval, maxidx, sc.workspace['rankval']) if smear else (maxval, maxidx)
+                self.hitsearch(precomputed_max=precomputed, filter_spec=(n_smear, boxcar_size))
+            else:
+                self.hitsearch()
+            if self._peaks_last_iter is not None:
+                found.append(self._peaks_last_iter)
+        return pd.concat(found, ignore_index=True) if found else self.peaks.iloc[:0]
+
+    def _is_new_peak(self) -> np.ndarray:
+        """Boolean mask of the rows of ``self.peaks`` found in the current blanking iteration."""
+        if len(self.peaks) == 0:        # an empty table has no blank_count column yet
+            return np.zeros(0, dtype=bool)
+        return (self.peaks['blank_count'] == self._blank_count).to_numpy()
+
+    def _merge_peaks(self) -> None:
+        """Merge duplicate hits in ``self.peaks`` (other boxcar widths, blanking iterations)."""
+        path_len, delta_dd = calc_delta_dd(self.data_array)
+        self.peaks = merge_hits(
+            self.peaks,
+            use_physical_drift=True,
+            delta_dd=delta_dd,
+            track_duration=path_len,
+            f_step_hz=float(self.data_array.frequency.step.to('Hz').value),
+        )
+
+    def _harvest_combs(self, progress: str) -> pd.DataFrame | None:
+        """Collapse the combs among this iteration's hits to one hit each in ``self.peaks``.
+
+        Args:
+            progress (str): Prefix for the log message.
+
+        Returns:
+            pd.DataFrame | None: The comb teeth to blank with the hits, if any.
+        """
+        is_new = self._is_new_peak()
+        if not is_new.any():
+            return None
+        conf = self.config['hitsearch']['comb_blanking']
+        result = harvest_comb_teeth(
+            self.dedopp_raw,
+            self.data_array,
+            self.peaks[is_new],
+            threshold=float(self.config['hitsearch'].get('threshold', 10)),
+            existing_peaks=self.peaks[~is_new],
+            dedopp_sk=self.dedopp_sk,
+            blank_mask=self._blank_mask,
+            drift_history=self._comb_drift_history,
+            mm_extent=self.kernel_managers.get('signal_extent'),
+            min_cluster_hits=int(conf.get('min_cluster_hits', 4)),
+            drift_tol_steps=int(conf.get('drift_tol_steps', 1)),
+            padding=int(conf.get('padding', 3)),
+            max_tooth_extent=int(conf.get('max_tooth_extent', 48)),
+            max_blank_frac=float(conf.get('max_blank_frac', 0.35)),
+            sk_gate=float(conf.get('sk_gate', 4.0)),
+            z_mod_gate=float(conf.get('z_mod_gate', 3.0)),
+        )
+        for updates in (result.rep_updates, result.existing_updates):
+            for label, values in updates.items():
+                for col, val in values.items():
+                    self.peaks.at[label, col] = val
+        if result.suppressed_indices:
+            self.peaks = self.peaks.drop(index=result.suppressed_indices)
+        if len(result.tooth_df) == 0:
+            return None
+        log_hitsearch.info(
+            f"{progress}: harvested {len(result.tooth_df)} comb teeth across {result.n_combs} comb(s), "
+            f"collapsed {len(result.suppressed_indices)} hits"
+        )
+        return result.tooth_df
+
+    def _blank(self, hits: pd.DataFrame, comb_teeth: pd.DataFrame | None) -> None:
+        """Zero the drift paths of hits and comb teeth, and mark them in ``self._blank_mask``."""
+        hs_conf = self.config['hitsearch']
+        if self._blank_mask is None:
+            self._blank_mask = cp.zeros(self.data_array.shape, dtype=cp.bool_)
+        to_blank = [(hits, int(hs_conf['iterative_blanking'].get('padding', 8)))]
+        if comb_teeth is not None:
+            to_blank.append((comb_teeth, int(hs_conf['comb_blanking'].get('padding', 3))))
+        for table, padding in to_blank:
+            self.data_array = blank_hits_gpu(
+                self.data_array, table, padding=padding,
+                mm=self.kernel_managers['blank_hits'], blank_mask=self._blank_mask,
+            )
+
+
+def _has_ddsk(config: dict) -> bool:
+    """True if the dedoppler kernel also gives the spectral kurtosis (``ddsk`` hit column)."""
+    return config.get('dedoppler', {}).get('kernel', 'dedoppler') == 'ddsk'
+
+
+def _comb_blanking_active(config: dict) -> bool:
+    """True if combs are searched for: comb blanking is part of iterative blanking."""
+    hs_conf = config.get('hitsearch', {})
+    ib_conf = hs_conf.get('iterative_blanking', {})
+    return (
+        bool(hs_conf.get('comb_blanking', {}).get('enabled', False))
+        and bool(ib_conf.get('enabled', False))
+        and int(ib_conf.get('max_iter', 4)) > 1
+    )
 
 
 _EMPTY_PEAKS_TEMPLATES: dict[tuple[bool, bool], pd.DataFrame] = {}
@@ -773,6 +775,10 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     # so only pass _config_resolved=True when min_fdistance is already concrete.
     cfg_resolved = not is_auto(resolved_cfg.get('hitsearch', {}).get('min_fdistance', 'auto'))
 
+    # A configured nfpc that the header does not give must reach the coarse-channel hit columns
+    nfpc = none_if_auto(resolved_cfg['observation'].get('nfpc'))
+    nfpc_from_config = nfpc is not None and nfpc != get_nfpc(ds)
+
     on_gpu = is_cupy_array(ds.data)
     pool = ThreadPoolExecutor(max_workers=1) if (prefetch and not on_gpu and len(gulps) > 1) else None
 
@@ -792,6 +798,8 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
             if pool and ii + 1 < len(gulps):
                 pending = pool.submit(_load, gulps[ii + 1])
             d_arr.data = cp.asarray(d_arr.data)
+            if nfpc_from_config:
+                d_arr.attrs['nfpc'] = int(nfpc)     # a gulp has its own copy of attrs
 
             pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
                                     _config_resolved=cfg_resolved)
@@ -820,14 +828,54 @@ def _gulp_worker(filename: str, config: dict, gulps: list, gpu_id: int, prefetch
                            gulp_offset=gulp_offset, n_gulps_total=n_gulps_total)
     finally:
         ds.close()
-    sk_col = (config.get('dedoppler', {}).get('kernel', 'dedoppler') == 'ddsk')
-    return pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=sk_col)
+    return pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=_has_ddsk(config))
+
+
+def _beside_output(filename_out: str | os.PathLike, suffix: str) -> str:
+    """Path of a companion to an output file: its name with the extension replaced by ``suffix``."""
+    base = os.fspath(filename_out).rstrip(os.sep)       # a Parquet hit database is a directory
+    return os.path.splitext(base)[0] + suffix
 
 
 def stamps_filename(filename_out: str | os.PathLike) -> str:
     """``<stem>.stamps.h5`` next to an output file (``hits.hitdb`` -> ``hits.stamps.h5``)."""
-    base = os.fspath(filename_out).rstrip(os.sep)
-    return os.path.splitext(base)[0] + '.stamps.h5'
+    return _beside_output(filename_out, '.stamps.h5')
+
+
+HIT_DATABASE_TYPES = ('hitdb', 'h5', 'hdf5', 'db')
+
+
+def _output_type(filename_out: str | os.PathLike, filetype_out: str | None = None) -> str:
+    """Output type for ``write_hit_output``: 'csv', 'dat', 'hits', 'stamps' or 'hitdb'.
+
+    Raises:
+        ValueError: If ``filetype_out`` is unknown.
+    """
+    if filetype_out is None:
+        lower = os.fspath(filename_out).lower()
+        ext = os.path.splitext(lower)[1].lstrip('.')
+        if lower.endswith('.stamps.h5') or ext == 'stamps':
+            return 'stamps'
+        return ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
+    ftype = filetype_out.lower()
+    if ftype not in ('csv', 'dat', 'hits', 'stamps', *HIT_DATABASE_TYPES):
+        raise ValueError(f"Unknown filetype_out '{filetype_out}'")
+    return ftype
+
+
+def _observation_name(ds: DataArray, obs_id: str | None, input_filename: str | None) -> str:
+    """Name of an observation in a hit database: ``obs_id``, else the input file's basename."""
+    name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
+    return obs_id or os.path.basename(str(name))
+
+
+def _check_new_observation(filename_out: str | os.PathLike, obs_id: str) -> None:
+    """Raise FileExistsError if the hit database exists and already holds ``obs_id``."""
+    if not os.path.exists(filename_out):
+        return
+    with HitDatabase(filename_out, mode='r') as db:
+        if obs_id in db.list_obs():
+            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
 
 
 def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: DataArray, config: dict,
@@ -864,19 +912,13 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
         ValueError: If ``filetype_out`` is unknown.
     """
     out_conf = config.get('output', {}) or {}
-    if filetype_out is None:
-        lower = os.fspath(filename_out).lower()
-        ext = os.path.splitext(lower)[1].lstrip('.')
-        if lower.endswith('.stamps.h5') or ext == 'stamps':
-            filetype_out = 'stamps'
-        else:
-            filetype_out = ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
-    ftype = filetype_out.lower()
+    ftype = _output_type(filename_out, filetype_out)
+    nfpc = none_if_auto((config.get('observation') or {}).get('nfpc'))
     if ftype == 'csv':
         dframe.to_csv(filename_out, index=False)
-    elif ftype in ('h5', 'db', 'hitdb', 'hdf5'):
+    elif ftype in HIT_DATABASE_TYPES:
         name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
-        obs_id = obs_id or os.path.basename(str(name))
+        obs_id = _observation_name(ds, obs_id, input_filename)
         with HitDatabase(filename_out, mode='a') as db:
             if obs_id in db.list_obs():
                 if not overwrite_obs:
@@ -884,19 +926,16 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
                 log_out.warning(f"Replacing observation '{obs_id}' in {filename_out}")
             db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
     elif ftype == 'dat':
-        from .barycentric import check_rest_frame
         write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
                   rest_frame=check_rest_frame(out_conf.get('rest_frame', 'barycentric')),
-                  telescope=none_if_auto((config.get('observation') or {}).get('telescope')))
+                  telescope=none_if_auto((config.get('observation') or {}).get('telescope')), nfpc=nfpc)
     elif ftype == 'stamps':
         from .io.stamps import write_stamps
         stamp_conf = out_conf.get('stamps', {}) or {}
         write_stamps(dframe, ds, filename_out, padding=stamp_conf.get('padding', 40),
                      normalized=stamp_conf.get('normalized', False))
     elif ftype == 'hits':
-        write_hits_capnp(dframe, filename_out, ds)
-    else:
-        raise ValueError(f"Unknown filetype_out '{filetype_out}'")
+        write_hits_capnp(dframe, filename_out, ds, nfpc=nfpc)
     return ftype
 
 
@@ -923,8 +962,6 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
     YAML-safe, passes ``validate_config()``, and can be passed back to ``find_et`` to
     reproduce the search.
     """
-    from copy import deepcopy
-
     cfg = deepcopy(config)
     n_time = int(ds.data.shape[0])
 
@@ -1012,6 +1049,138 @@ def _adjust_auto_gulp_size(gulp_size: int, nfpc: int | None, n_chan: int, n_over
     return gulp_size
 
 
+def _plan_search(ds: DataArray, config: dict, gulp_size: int | str | None,
+                 n_overlap: int | str | None) -> tuple[dict, list[Gulp]]:
+    """Choose the gulp size and overlap, resolve data-dependent config values and plan the gulps.
+
+    Args:
+        ds (DataArray): The observation.
+        config (dict): Canonical config.
+        gulp_size (int, 'auto' or None): As for ``find_et``; ``'auto'`` and None use the config.
+        n_overlap (int, 'auto', None or _KEEP): As for ``find_et``.
+
+    Returns:
+        (dict, list[Gulp]): The runtime config (``resolve_runtime_config``) and the gulps.
+
+    Raises:
+        ValueError: If the overlap is half the gulp size or more.
+    """
+    n_chan = ds.data.shape[2]
+    nfpc = none_if_auto(config['observation'].get('nfpc'))
+    nfpc = get_nfpc(ds) if nfpc is None else int(nfpc)
+
+    if is_auto(gulp_size):
+        gulp_size = config['pipeline'].get('gulp_size', 'auto')
+    gulp_is_auto = is_auto(gulp_size)
+    if gulp_is_auto:
+        gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
+        log_pipeline.debug(f"auto-selected gulp_size={gulp_size}")
+    gulp_size = int(gulp_size)
+    if gulp_size > n_chan:
+        log_pipeline.info(f"gulp_size ({gulp_size}) > channels in file ({n_chan}); using {n_chan}")
+        gulp_size = n_chan
+
+    if n_overlap is _KEEP or n_overlap is None:
+        n_overlap = config['pipeline'].get('n_overlap', 'auto')
+    overlap_is_auto = is_auto(n_overlap)
+    whole_coarse = nfpc is not None and 0 < nfpc <= n_chan and gulp_size >= nfpc
+    if gulp_size >= n_chan or whole_coarse:
+        n_overlap = 0
+    elif overlap_is_auto:
+        n_overlap = auto_overlap(ds, config)
+    n_overlap = int(n_overlap)
+    if gulp_is_auto:
+        gulp_size = _adjust_auto_gulp_size(gulp_size, nfpc, n_chan, n_overlap)
+
+    config = resolve_runtime_config(config, ds, gulp_size, n_overlap, nfpc=nfpc)
+    log_pipeline.debug(f"Resolved config: {config}")
+    for msg in config_warnings(config):
+        log_pipeline.warning(msg)
+
+    # plan_gulps aligns gulps to coarse channels; this warns if stride doesn't divide nfpc
+    check_gulp_size(nfpc, gulp_size, n_chan, n_overlap, overlap_is_auto=overlap_is_auto)
+    if gulp_size < n_chan and not whole_coarse and n_overlap >= gulp_size // 2:
+        raise ValueError(
+            f"find_et: gulp overlap ({n_overlap} channels) is too large for gulp_size {gulp_size}; "
+            f"use a larger gulp_size or a smaller max_dd"
+        )
+    gulps = plan_gulps(n_chan, gulp_size, n_overlap, nfpc=nfpc)
+    log_pipeline.info(f"{len(gulps)} gulps of {gulp_size} channels, overlap {n_overlap}")
+    return config, gulps
+
+
+def _search_on_gpus(ds: DataArray, filename: str | os.PathLike | None, gulps: list[Gulp], config: dict,
+                    gpus: list[int], prefetch: bool) -> pd.DataFrame:
+    """Search the gulps, split between one worker process per GPU if there are several.
+
+    Args:
+        ds (DataArray): The observation, searched directly when one GPU is used.
+        filename (str, PathLike or None): Input file, which the workers open themselves.
+            None (data already in memory) limits the search to the first GPU.
+        gulps (list[Gulp]): Gulps to search.
+        config (dict): Runtime config.
+        gpus (list[int]): GPU indexes.
+        prefetch (bool): Read the next gulp in a background thread.
+
+    Returns:
+        pd.DataFrame: Hits of all gulps, in gulp order.
+    """
+    if len(gpus) > 1 and filename is None:
+        log_pipeline.warning("Several GPUs need a file path as input; using the first GPU only")
+        gpus = gpus[:1]
+    gpus = gpus[:max(len(gulps), 1)]
+
+    if len(gpus) == 1:
+        tables = search_gulps(ds, gulps, config, gpu_id=gpus[0], prefetch=prefetch)
+    else:
+        shares = np.array_split(np.arange(len(gulps)), len(gpus))
+        ctx = multiprocessing.get_context('spawn')      # CUDA does not survive a fork
+        with ProcessPoolExecutor(max_workers=len(gpus), mp_context=ctx) as pool:
+            futures = [
+                pool.submit(_gulp_worker, os.fspath(filename), config, [gulps[i] for i in share], gpu,
+                            prefetch, int(share[0]), len(gulps), proglog.level)
+                for gpu, share in zip(gpus, shares)
+            ]
+            tables = [t for t in (f.result() for f in futures) if len(t) > 0]
+    if not tables:
+        return create_empty_hits_table(sk_col=_has_ddsk(config))
+    return pd.concat(tables, ignore_index=True)
+
+
+def _classify(hits: pd.DataFrame, conf: dict, telescope: str | int | None) -> pd.DataFrame:
+    """Group and label hits as the ``classification`` config section says."""
+    if not conf.get('enabled', False):
+        return hits
+    hits = classify_hits(
+        hits,
+        catalogs=conf.get('catalogs', 'satellites'),
+        telescope=telescope,
+        drift_tol=float(conf.get('drift_tol', 0.05)),
+        comb_gap_mhz=float(conf.get('comb_gap_mhz', 1.0)),
+        sparse_gap_khz=float(conf.get('sparse_gap_khz', 50.0)),
+        spacing_tol_hz=float(conf.get('spacing_tol_hz', 15.0)),
+    ).reset_index(drop=True)
+    n_components = int(hits['component_id'].nunique()) if len(hits) > 0 else 0
+    n_known = int((hits['rfi_source'] != '').sum()) if len(hits) > 0 else 0
+    log_classification.info(f"{len(hits)} hits in {n_components} components ({n_known} matched known carriers)")
+    return hits
+
+
+def _screen(hits: pd.DataFrame, conf: dict, telescope: str | int | None) -> pd.DataFrame:
+    """Apply the RFI screening rules of the ``screening`` config section."""
+    if not (conf.get('enabled', False) and conf.get('rules')):
+        return hits
+    n_before = len(hits)
+    hits = screen_hits(
+        hits, conf['rules'], telescope=telescope,
+        drop=bool(conf.get('drop', False)),
+        reject_nan=bool(conf.get('reject_nan', True)),
+    ).reset_index(drop=True)
+    n_pass = int(hits['screen_pass'].sum()) if 'screen_pass' in hits.columns else len(hits)
+    log_screening.info(f"{n_pass}/{n_before} hits pass")
+    return hits
+
+
 @timeme
 def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             pipeline_config: dict | str | None = None,
@@ -1081,9 +1250,12 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         HitBrowser: HitBrowser pairing the input DataArray with the detected hits DataFrame.
 
     Raises:
-        ValueError: If an override name is unknown, if ``log_output=True`` or
-            ``log_config=True`` without ``filename_out``, or if the gulp overlap is half
-            the gulp size or more.
+        ValueError: If an override name is unknown, a rule set, catalog or flag file named
+            in the config cannot be loaded, ``log_output=True`` or ``log_config=True``
+            is given without ``filename_out``, or the gulp overlap is half the gulp size
+            or more.
+        FileExistsError: If ``filename_out`` is a hit database that already holds the
+            observation and ``overwrite_obs`` is off (checked before the search).
     """
     require_cupy("find_et")
     # None means "keep the config value" for these, so only pass the ones given
@@ -1094,6 +1266,11 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
     if screening is not _KEEP:
         overrides['screening'] = screening
     config = resolve_config(pipeline_config, set_values=set_values, **overrides)
+    # Find mistakes in rule files, catalogs and output options now, not after a long search
+    check_config_files(config)
+    output_type = _output_type(filename_out, filetype_out) if filename_out is not None else None
+    if overwrite_obs is _KEEP or overwrite_obs is None:
+        overwrite_obs = bool(config['output']['hit_database'].get('overwrite_obs', True))
 
     prev_pipeline_levels = None
     log_to_file = None
@@ -1105,154 +1282,50 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             prev_pipeline_levels = set_pipeline_log_level(logbook.WARNING)
 
         if log_output:
-            from logbook import FileHandler
             if isinstance(log_output, (str, os.PathLike)):
                 logfile_out = os.fspath(log_output)
             elif filename_out is not None:
-                logfile_out = os.path.splitext(filename_out)[0] + '.log'
+                logfile_out = _beside_output(filename_out, '.log')
             else:
                 raise ValueError("find_et: log_output=True requires filename_out or a log filename")
-            log_to_file = FileHandler(logfile_out, bubble=True)
+            log_to_file = logbook.FileHandler(logfile_out, bubble=True)
             log_to_file.format_string = FILE_LOG_FORMAT
             log_to_file.push_application()
-
-        if n_overlap is _KEEP or n_overlap is None:
-            n_overlap = config['pipeline'].get('n_overlap', 'auto')
 
         proglog.info(f"hyperseti version {HYPERSETI_VERSION}")
 
         ds = load_data(filename)
         opened_ds = not isinstance(filename, DataArray)
-        n_chan = ds.data.shape[2]
-        cfg_nfpc = config['observation'].get('nfpc', 'auto')
-        nfpc = get_nfpc(ds) if is_auto(cfg_nfpc) else int(cfg_nfpc)
-        gulp_is_auto = False
-        if gulp_size == 'auto' or gulp_size is None:
-            cfg_gulp = config['pipeline'].get('gulp_size', 'auto')
-            if cfg_gulp != 'auto' and cfg_gulp is not None:
-                gulp_size = int(cfg_gulp)
-            else:
-                gulp_is_auto = True
-                gulp_size = min(nfpc // 4, 2**18) if (nfpc is not None and nfpc >= 4) else 2**18
-                log_pipeline.debug(f"auto-selected gulp_size={gulp_size}")
-        gulp_size = int(gulp_size)
-        if gulp_size > n_chan:
-            log_pipeline.info(f"gulp_size ({gulp_size}) > channels in file ({n_chan}); using {n_chan}")
-            gulp_size = n_chan
-
-        whole_coarse = nfpc is not None and 0 < nfpc <= n_chan and gulp_size >= nfpc
-        overlap_is_auto = n_overlap is None or n_overlap == 'auto'
-        if gulp_size >= n_chan or whole_coarse:
-            n_overlap = 0
-        elif n_overlap is None or n_overlap == 'auto':
-            n_overlap = auto_overlap(ds, config)
-        n_overlap = int(n_overlap)
-        if gulp_is_auto:
-            gulp_size = _adjust_auto_gulp_size(gulp_size, nfpc, n_chan, n_overlap)
-        config = resolve_runtime_config(config, ds, gulp_size, n_overlap, nfpc=nfpc)
-        log_pipeline.debug(f"Resolved config: {config}")
-        for msg in config_warnings(config):
-            log_pipeline.warning(msg)
-
-        # plan_gulps aligns gulps to coarse channels; this warns if stride doesn't divide nfpc
-        check_gulp_size(nfpc, gulp_size, n_chan, n_overlap, overlap_is_auto=overlap_is_auto)
-        if gulp_size < n_chan and not whole_coarse and n_overlap >= gulp_size // 2:
-            raise ValueError(
-                f"find_et: gulp overlap ({n_overlap} channels) is too large for gulp_size {gulp_size}; "
-                f"use a larger gulp_size or a smaller max_dd"
-            )
-        gulps = plan_gulps(n_chan, gulp_size, n_overlap, nfpc=nfpc)
-        log_pipeline.info(f"{len(gulps)} gulps of {gulp_size} channels, overlap {n_overlap}")
+        input_path = os.fspath(filename) if isinstance(filename, (str, os.PathLike)) else None
+        if output_type in HIT_DATABASE_TYPES and not overwrite_obs:
+            _check_new_observation(filename_out, _observation_name(ds, obs_id, input_path))
+        config, gulps = _plan_search(ds, config, gulp_size, n_overlap)
 
         if log_config:
-            import yaml
             if filename_out is None:
                 raise ValueError("find_et: log_config=True requires filename_out")
-            config_out = os.path.splitext(filename_out)[0] + '.yaml'
+            config_out = _beside_output(filename_out, '.yaml')
             with open(config_out, 'w') as yaml_out:
                 yaml.safe_dump(config, yaml_out, sort_keys=False)
 
-        gpus = as_gpu_list(gpu_id)
-        is_path = isinstance(filename, (str, os.PathLike))
-        if len(gpus) > 1 and not is_path:
-            log_pipeline.warning("Several GPUs need a file path as input; using the first GPU only")
-            gpus = gpus[:1]
-        gpus = gpus[:max(len(gulps), 1)]
-
-        if len(gpus) == 1:
-            out = search_gulps(ds, gulps, config, gpu_id=gpus[0], prefetch=prefetch)
-        else:
-            import multiprocessing
-            shares = np.array_split(np.arange(len(gulps)), len(gpus))
-            ctx = multiprocessing.get_context('spawn')
-            with ProcessPoolExecutor(max_workers=len(gpus), mp_context=ctx) as pool:
-                futures = [
-                    pool.submit(_gulp_worker, os.fspath(filename), config,
-                                [gulps[i] for i in share], gpu, prefetch,
-                                int(share[0]) if len(share) else 0, len(gulps), proglog.level)
-                    for gpu, share in zip(gpus, shares)
-                ]
-                out = [f.result() for f in futures]
-            out = [o for o in out if len(o) > 0]
-
-        sk_col = (config.get('dedoppler', {}).get('kernel', 'dedoppler') == 'ddsk')
-        dframe = pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=sk_col)
-        hs_final = config.get('hitsearch', {})
-        ib_final = hs_final.get('iterative_blanking', {})
-        comb_active = (
-            bool(hs_final.get('comb_blanking', {}).get('enabled', False))
-            and bool(ib_final.get('enabled', False))
-            and int(ib_final.get('max_iter', 1)) > 1
-        )
-        if comb_active:
+        dframe = _search_on_gpus(ds, input_path, gulps, config, as_gpu_list(gpu_id), prefetch)
+        if _comb_blanking_active(config):
             init_comb_columns(dframe)
-
         if sort_hits:
             dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
 
-        cls_conf = config.get('classification', None)
-        if cls_conf and cls_conf.get('enabled', False):
-            tel_cls = none_if_auto(config['observation'].get('telescope'))
-            if tel_cls is None:
-                tel_cls = ds.attrs.get('telescope_id', None)
-            dframe = classify_hits(
-                dframe,
-                catalogs=cls_conf.get('catalogs', 'satellites'),
-                telescope=tel_cls,
-                drift_tol=float(cls_conf.get('drift_tol', 0.05)),
-                comb_gap_mhz=float(cls_conf.get('comb_gap_mhz', 1.0)),
-                sparse_gap_khz=float(cls_conf.get('sparse_gap_khz', 50.0)),
-                spacing_tol_hz=float(cls_conf.get('spacing_tol_hz', 15.0)),
-            ).reset_index(drop=True)
-            n_comp = int(dframe['component_id'].nunique()) if len(dframe) > 0 else 0
-            n_id = int((dframe['rfi_source'] != '').sum()) if len(dframe) > 0 else 0
-            log_classification.info(f"{len(dframe)} hits in {n_comp} components ({n_id} matched known carriers)")
-
-        screen_conf = config.get('screening', None)
-        if screen_conf and screen_conf.get('enabled', False) and screen_conf.get('rules'):
-            tel = none_if_auto(config['observation'].get('telescope'))
-            if tel is None:
-                tel = ds.attrs.get('telescope_id', None)
-            n_before_screen = len(dframe)
-            dframe = screen_hits(
-                dframe, screen_conf['rules'], telescope=tel,
-                drop=bool(screen_conf.get('drop', False)),
-                reject_nan=bool(screen_conf.get('reject_nan', True)),
-            ).reset_index(drop=True)
-            n_pass = int(dframe['screen_pass'].sum()) if 'screen_pass' in dframe.columns else len(dframe)
-            log_screening.info(f"{n_pass}/{n_before_screen} hits pass")
+        cfg_telescope = none_if_auto(config['observation'].get('telescope'))
+        telescope = ds.attrs.get('telescope_id') if cfg_telescope is None else cfg_telescope
+        dframe = _classify(dframe, config.get('classification') or {}, telescope)
+        dframe = _screen(dframe, config.get('screening') or {}, telescope)
 
         # f_corrected: f_start in output.rest_frame (one correction for the observation)
-        from .barycentric import add_rest_frame, check_rest_frame
         add_rest_frame(dframe, ds, check_rest_frame(config['output'].get('rest_frame', 'barycentric')),
-                       telescope=none_if_auto(config['observation'].get('telescope')))
+                       telescope=cfg_telescope)
 
         if filename_out is not None:
-            if overwrite_obs is _KEEP or overwrite_obs is None:
-                overwrite_obs = bool(config['output']['hit_database'].get('overwrite_obs', True))
-            ftype = write_hit_output(dframe, filename_out, ds, config, filetype_out=filetype_out, obs_id=obs_id,
-                                     input_filename=os.fspath(filename) if is_path else None,
-                                     overwrite_obs=overwrite_obs)
+            ftype = write_hit_output(dframe, filename_out, ds, config, filetype_out=output_type, obs_id=obs_id,
+                                     input_filename=input_path, overwrite_obs=overwrite_obs)
             log_out.info(f"Wrote {len(dframe)} hits to {filename_out} ({ftype})")
             if config['output']['stamps'].get('enabled') and ftype != 'stamps':
                 stamps_out = stamps_filename(filename_out)

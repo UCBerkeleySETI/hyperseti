@@ -4,6 +4,8 @@ The modules below import CuPy (directly or through GPU-only hyperseti functions)
 are collected, so without a GPU they are left out rather than reported as errors. The rest
 of the suite (hit tables, I/O, plotting, cadence logic, config) runs on the CPU.
 """
+import pytest
+
 from hyperseti.gpu import HAS_CUPY
 
 GPU_ONLY_MODULES = [
@@ -32,3 +34,17 @@ GPU_ONLY_MODULES = [
 
 # Read by pytest during collection: paths relative to this directory
 collect_ignore = [] if HAS_CUPY else GPU_ONLY_MODULES
+
+
+@pytest.fixture(autouse=True)
+def restore_log_levels():
+    """Undo log level changes, so that a test never depends on which tests ran before it."""
+    from hyperseti import log
+
+    state = {name: getattr(log, name) for name in ('_default_level', '_level_explicitly_set', '_debug_names')}
+    levels = {logger: logger.level for logger in log._loggers.values()}
+    yield
+    for name, value in state.items():
+        setattr(log, name, value)
+    for logger in log._loggers.values():
+        logger.level = levels.get(logger, log._initial_level_for(logger.name))

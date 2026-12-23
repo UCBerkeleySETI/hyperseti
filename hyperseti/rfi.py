@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+from scipy.ndimage import binary_dilation
 
 from .data_array import DataArray
 from .dedoppler import drift_offsets, drift_to_shift
@@ -53,10 +54,12 @@ def sk_offset(data_array: DataArray, xp: ModuleType | None = None) -> np.ndarray
     if xp is None:
         xp = array_module(data_array.data)
     lvl_raw, scl_raw = pp['level'], pp['scale']
-    cache_key = (xp is np, id(lvl_raw), id(scl_raw))
     cached = pp.get('_sk_offset_cache')
-    if cached is not None and cached[0] == cache_key:
-        return cached[1]
+    if cached is not None:
+        # Compare the arrays themselves: an id() can be reused once an array is freed
+        cached_xp, cached_level, cached_scale, cached_offset = cached
+        if cached_xp == xp.__name__ and cached_level is lvl_raw and cached_scale is scl_raw:
+            return cached_offset
     lvl = xp.asarray(lvl_raw, dtype=xp.float32)
     scl = xp.asarray(scl_raw, dtype=xp.float32)
     if xp is np:
@@ -66,7 +69,7 @@ def sk_offset(data_array: DataArray, xp: ModuleType | None = None) -> np.ndarray
         off = xp.where(scl != 0, lvl / scl, xp.float32(0.0))
     off = xp.nan_to_num(off, nan=0.0, posinf=0.0, neginf=0.0)
     off = xp.ascontiguousarray(off, dtype=xp.float32)
-    pp['_sk_offset_cache'] = (cache_key, off)
+    pp['_sk_offset_cache'] = (xp.__name__, lvl_raw, scl_raw, off)
     return off
 
 
@@ -182,8 +185,7 @@ def block_sk(data_array: DataArray, n_chan_subband: int = 8192, n_dilate: int = 
 
         det = to_numpy(ratio > threshold)
         if n_dilate > 0 and det.any():
-            k = np.ones(2 * n_dilate + 1)
-            det = np.convolve(det.astype(float), k, mode='same') > 0
+            det = binary_dilation(det, iterations=n_dilate)
         bb_flag[b] = det
 
     return {'blk_sk': blk_sk, 'blk_sk_noclip': blk_sk_nc, 'bb_flag': bb_flag, 'n_chan_subband': nf}
