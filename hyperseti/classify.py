@@ -108,9 +108,9 @@ def load_catalog(catalog: dict | str | os.PathLike | list | tuple) -> list[dict]
         return [catalog]
 
     path = os.fspath(catalog)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):   # a directory named e.g. 'satellites' must not hide the bundled catalog
         cand = os.path.join(CATALOGS_DIR, path if path.endswith('.yaml') else path + '.yaml')
-        if os.path.exists(cand):
+        if os.path.isfile(cand):
             path = cand
         else:
             bundled = sorted(f[:-5] for f in os.listdir(CATALOGS_DIR) if f.endswith('.yaml'))
@@ -657,7 +657,9 @@ def identify_rfi_sources(
                         t > 0
                         and (k := round(c_sp / t)) >= 2
                         and k <= 12
-                        and abs(c_sp - k * t) <= min(25.0, k * tol_sp)
+                        # The tolerance grows with k, but stays well below half of t: if not, the
+                        # harmonics of a small t (GPS L2C: 50 Hz) would cover every spacing
+                        and abs(c_sp - k * t) <= min(25.0, k * tol_sp, 0.1 * t)
                         for t in target_sp
                     ):
                         matched_weight += 0.15

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
 from typing import Any, Callable
@@ -306,6 +307,9 @@ def _check_field(val: object, fspec: dict, fpath: str, errors: list[str]) -> Non
         if isinstance(val, float) and 'number' not in types:
             errors.append(f"'{fpath}' must be {types}, got float ({val!r})")
             return
+        if not math.isfinite(val):
+            errors.append(f"'{fpath}' must be finite, got {val}")
+            return
         if 'min' in fspec and val < fspec['min']:
             errors.append(f"'{fpath}' must be >= {fspec['min']}, got {val}")
         if 'max' in fspec and val > fspec['max']:
@@ -373,7 +377,7 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
 
     Args:
         config (dict): Canonical configuration dictionary (typically from ``merge_config``).
-        strict (bool): Unused placeholder retained for API clarity; unknown keys always error.
+        strict (bool): Ignored, kept so existing calls work; unknown keys are always errors.
         schema (dict): Schema to validate against. ``None`` means ``load_config_schema()``.
 
     Returns:
@@ -409,7 +413,8 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
     if be.get('enabled') is True and be.get('threshold') is None:
         errors.append("'preprocess.blank_extrema.threshold' is required when enabled is True")
     pf = pp.get('preflag', {}) if isinstance(pp.get('preflag'), dict) else {}
-    for i, rng in enumerate(pf.get('ranges') or []):
+    ranges = pf.get('ranges')
+    for i, rng in enumerate(ranges if isinstance(ranges, list) else []):
         if (isinstance(rng, dict) and _is_number(rng.get('f_lo')) and _is_number(rng.get('f_hi'))
                 and rng['f_lo'] > rng['f_hi']):
             errors.append(f"'preprocess.preflag.ranges[{i}]' needs f_lo <= f_hi, "
@@ -524,25 +529,37 @@ OBSERVATION_KEYS: dict[str, tuple[str, ...]] = {
 _MOVING_BANDPASS = ('moving_median', 'moving_average')
 
 
-def _expand_enable(coerce: Callable[[Any], Any] = bool,
-                   enable_keys: tuple[str, ...] | None = None) -> Callable[[Any], Any]:
+def _switch(val: Any) -> Any:
+    """Value of ``enabled`` for a scalar shorthand: null is off, anything but a bool fails validation."""
+    return False if val is None else val
+
+
+def _expand_enable(coerce: Callable[[Any], Any] = _switch, imply: bool = True) -> Callable[[Any], Any]:
     """Shorthand for a step with ``enabled``: a scalar sets it.
 
-    A mapping without ``enabled`` enables the step if it is non-empty (``enable_keys``
-    None) or if it sets one of ``enable_keys``.
+    With ``imply``, a non-empty mapping without ``enabled`` enables the step.
     """
     def expand(val: Any) -> Any:
         if not isinstance(val, dict):
             return {'enabled': coerce(val)}
-        if 'enabled' not in val and val and (enable_keys is None or any(k in val for k in enable_keys)):
+        if imply and val and 'enabled' not in val:
             return {**val, 'enabled': True}
         return val
     return expand
 
 
+def _expand_normalize(val: Any) -> Any:
+    """As ``_expand_enable()``, and a name selects the method (``normalize: std``)."""
+    if isinstance(val, str):
+        return {'enabled': True, 'method': val}
+    return _expand_enable()(val)
+
+
 def _expand_blank_edges(val: Any) -> Any:
     if isinstance(val, dict):
         return val
+    if val is True:         # the default number of channels
+        return {}
     return {'n_chan': 0} if (val is False or val is None) else {'n_chan': int(val)}
 
 
@@ -550,6 +567,8 @@ def _expand_blank_extrema(val: Any) -> Any:
     if not isinstance(val, dict):
         if val is False or val is None:
             return {'enabled': False, 'threshold': None}
+        if val is True:     # not a threshold: validation asks for one if it is unset
+            return {'enabled': True}
         return {'enabled': True, 'threshold': float(val)}
     if val.get('threshold') is not None and 'enabled' not in val:
         return {**val, 'enabled': True}
@@ -567,15 +586,9 @@ def _expand_screening(val: Any) -> Any:
 
 
 def _expand_classification(val: Any) -> Any:
-    if val is None or val is False:
-        return {'enabled': False}
-    if val is True:
-        return {'enabled': True}
     if isinstance(val, (str, list)):
         return {'enabled': True, 'catalogs': deepcopy(val)}
-    if isinstance(val, dict) and val and 'enabled' not in val:
-        return {**val, 'enabled': True}
-    return val
+    return _expand_enable()(val)
 
 
 def _expand_method_step(val: Any) -> Any:
@@ -583,7 +596,7 @@ def _expand_method_step(val: Any) -> Any:
     if isinstance(val, (str, list)):
         return {'enabled': True, 'method': deepcopy(val)}
     if not isinstance(val, dict):
-        return {'enabled': bool(val)}
+        return {'enabled': _switch(val)}
     if 'method' in val and val['method'] is None:       # method is never null: null = off
         val = {k: v for k, v in val.items() if k != 'method'}
         return {**val, 'enabled': False}
@@ -596,17 +609,17 @@ def _expand_method_step(val: Any) -> Any:
 # hyperseti 1.x / schema v1 paths are expanded first, so their migrations see mappings.
 SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     # schema v1 paths
-    'preprocess.sk_flag': _expand_enable(),
+    'preprocess.sk_flag': _expand_enable(coerce=bool),
     'preprocess.bandpass': lambda v: v if isinstance(v, dict) else {'method': v},
     'preprocess.blank_edges': _expand_blank_edges,
     'pipeline.n_boxcar': lambda v: 1 if v is None else v,
-    'pipeline.iterative_blanking': _expand_enable(),
+    'pipeline.iterative_blanking': _expand_enable(coerce=bool),
     # canonical paths
     'preprocess.preflag': _expand_enable(),
     'preprocess.preflag.edges': _expand_blank_edges,
     'preprocess.dc_spike': _expand_enable(coerce=lambda v: v),     # keeps 'auto'
     'preprocess.flagging': _expand_method_step,
-    'preprocess.normalize': _expand_enable(),
+    'preprocess.normalize': _expand_normalize,
     'preprocess.normalize.bandpass': _expand_method_step,
     'preprocess.blank_extrema': _expand_blank_extrema,
     'preprocess.block_sk': _expand_enable(),
@@ -615,8 +628,16 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'hitsearch.comb_blanking': _expand_enable(),
     'classification': _expand_classification,
     'screening': _expand_screening,
-    'output.stamps': _expand_enable(enable_keys=()),     # stamp options alone do not enable it
+    'output.stamps': _expand_enable(imply=False),        # stamp options alone do not enable it
 }
+
+# Steps that a mapping of any of their options enables. Setting one option by its dotted key
+# does not: 'hitsearch.iterative_blanking.padding' must not switch blanking back on.
+_ENABLED_BY_MAPPING = (
+    'preprocess.sk_flag', 'pipeline.iterative_blanking', 'preprocess.preflag', 'preprocess.dc_spike',
+    'preprocess.normalize', 'preprocess.block_sk', 'hitsearch.boxcar_search',
+    'hitsearch.iterative_blanking', 'hitsearch.comb_blanking', 'classification',
+)
 
 
 def _parent(cfg: dict, path: str, create: bool = False) -> tuple[dict | None, str]:
@@ -657,11 +678,22 @@ def _put(cfg: dict, path: str, val: Any) -> None:
         target.setdefault(leaf, val)
 
 
-def _apply_shorthands(cfg: dict) -> None:
+def _apply_shorthands(cfg: dict, option_only: frozenset[str] = frozenset()) -> None:
+    """Expand SHORTHANDS in place; mappings at the ``option_only`` paths do not imply ``enabled``."""
     for path, expand in SHORTHANDS.items():
         parent, leaf = _parent(cfg, path)
-        if parent is not None and leaf in parent:
-            parent[leaf] = expand(parent[leaf])
+        if parent is None or leaf not in parent:
+            continue
+        if path in option_only and isinstance(parent[leaf], dict):
+            continue
+        parent[leaf] = expand(parent[leaf])
+
+
+def _steps_set_by_option(set_values: dict[str, Any]) -> frozenset[str]:
+    """Steps in _ENABLED_BY_MAPPING that ``set_values`` reaches only through dotted option keys."""
+    def _set_whole(step: str) -> bool:
+        return any(step == key or step.startswith(key + '.') for key in set_values)
+    return frozenset(step for step in _ENABLED_BY_MAPPING if not _set_whole(step))
 
 
 def _quiet_if_produced(warn: Callable[[str], None], produced: set[str], path: str) -> Callable[[str], None]:
@@ -735,26 +767,24 @@ def _migrate_blank_hits(cfg: dict, warn: Callable[[str], None]) -> None:
         warn("'pipeline.n_blank' is deprecated; use 'hitsearch.iterative_blanking.max_iter' / 'enabled'.")
     ib = pl.get('iterative_blanking')
     ib_dict = dict(ib) if isinstance(ib, dict) else {}
-    if has_blank_hits:
-        bh = pl.pop('blank_hits')
-        if bh is None or bh is False:
-            ib_dict.setdefault('enabled', False)
-        elif isinstance(bh, dict):
+    blank_hits = pl.pop('blank_hits', None)
+    n_blank = pl.pop('n_blank', None)
+    if has_blank_hits and not blank_hits and not isinstance(blank_hits, dict):
+        ib_dict.setdefault('enabled', False)
+    else:
+        options = blank_hits if isinstance(blank_hits, dict) else {}
+        # blank_hits.n_blank took precedence over pipeline.n_blank
+        if 'n_blank' in options:
+            n_blank, has_n_blank = options['n_blank'], True
+        if has_n_blank:
+            max_iter = 1 if n_blank is None else int(n_blank)
+            # blank_hits asked for blanking, so there n_blank only sets the number of passes
+            ib_dict.setdefault('enabled', has_blank_hits or max_iter > 1)
+            ib_dict.setdefault('max_iter', max_iter)
+        elif has_blank_hits:
             ib_dict.setdefault('enabled', True)
-            if 'n_blank' in bh:
-                ib_dict.setdefault('max_iter', int(bh['n_blank']))
-            if 'padding' in bh:
-                ib_dict.setdefault('padding', int(bh['padding']))
-    if has_n_blank:
-        nb = pl.pop('n_blank')
-        nb_int = 1 if nb is None else int(nb)
-        if not has_blank_hits:
-            if nb_int <= 1:
-                ib_dict.setdefault('enabled', False)
-                ib_dict.setdefault('max_iter', 1)
-            else:
-                ib_dict.setdefault('enabled', True)
-                ib_dict.setdefault('max_iter', nb_int)
+        if 'padding' in options:
+            ib_dict.setdefault('padding', int(options['padding']))
     pl['iterative_blanking'] = ib_dict
 
 
@@ -874,7 +904,7 @@ def _nulls_to_auto(node: dict, spec: dict) -> None:
             node[key] = AUTO
 
 
-def migrate_config(raw: dict | None, warn: bool = True) -> dict:
+def migrate_config(raw: dict | None, warn: bool = True, option_only: frozenset[str] = frozenset()) -> dict:
     """Expand shorthands and migrate legacy keys into the canonical (schema v2) layout.
 
     Accepts hyperseti 1.x keys and the schema v1 layout of 2.0.0 development builds as
@@ -885,6 +915,9 @@ def migrate_config(raw: dict | None, warn: bool = True) -> dict:
         raw (dict): Partial or full config, in any accepted (current or legacy) form.
         warn (bool): Emit a DeprecationWarning for each legacy key (False for configs
             read back from hit databases, which cannot be edited).
+        option_only (frozenset of str): Paths of steps for which a mapping without
+            ``enabled`` leaves the step on or off as it was, instead of enabling it (used
+            for single options set by dotted key).
 
     Returns:
         dict: New config dictionary in the canonical layout.
@@ -903,7 +936,7 @@ def migrate_config(raw: dict | None, warn: bool = True) -> dict:
     if 'sk_flag' in cfg:
         produced.add('preprocess.sk_flag')
     _migrate_top_level_sk_flag(cfg, warn_fn)
-    _apply_shorthands(cfg)
+    _apply_shorthands(cfg, option_only)
     _apply_moves(cfg, LEGACY_MOVES, warn_fn, produced)
     if isinstance(cfg.get('preprocess'), dict) and 'poly_fit' in cfg['preprocess']:
         produced.add('preprocess.bandpass.poly_order')
@@ -911,14 +944,14 @@ def migrate_config(raw: dict | None, warn: bool = True) -> dict:
     if isinstance(cfg.get('pipeline'), dict) and ({'n_blank', 'blank_hits'} & set(cfg['pipeline'])):
         produced.add('pipeline.iterative_blanking')
     _migrate_blank_hits(cfg, warn_fn)
-    _apply_shorthands(cfg)
+    _apply_shorthands(cfg, option_only)
     produced = {p for p in produced if not any(p == w or p.startswith(w + '.') for w in written)}
     # schema v1 -> v2
     _migrate_observation(cfg, warn_fn)
     _migrate_v1_sk_flag(cfg, warn_fn, produced)
     _migrate_v1_bandpass(cfg, warn_fn, produced)
     _apply_moves(cfg, V1_MOVES, warn_fn, produced)
-    _apply_shorthands(cfg)
+    _apply_shorthands(cfg, option_only)
     _expand_sk_n_sigma(cfg)
     sections = load_config_schema()['sections']
     for sec, spec in sections.items():
@@ -928,10 +961,6 @@ def migrate_config(raw: dict | None, warn: bool = True) -> dict:
         if cfg[sec] == {} and isinstance(raw, dict) and raw.get(sec):
             del cfg[sec]
     return cfg
-
-
-# Former name, kept for code that imported it
-_normalize_config_input = migrate_config
 
 
 def parse_set_values(items: list[str] | tuple[str, ...] | None) -> dict[str, Any]:
@@ -965,6 +994,47 @@ def apply_set_values(cfg: dict, set_values: dict[str, Any] | None) -> dict:
         parent, leaf = _parent(cfg, path, create=True)
         parent[leaf] = deepcopy(val)
     return cfg
+
+
+# Command-line options shared by findET and hyperseti_check_config: attribute -> flat override
+_OVERRIDE_ARGS: dict[str, str] = {
+    'max_dd': 'max_dd', 'min_dd': 'min_dd', 'kernel': 'kernel', 'plan': 'plan',
+    'smearing_corr': 'apply_smearing_corr', 'threshold': 'threshold', 'n_boxcar': 'n_boxcar',
+}
+
+
+def add_override_args(parser: Any) -> None:
+    """Add the config override options (``--set``, ``--max-dd``, ``--threshold``, ...) to a parser.
+
+    Args:
+        parser (argparse.ArgumentParser or argument group): Parser to extend.
+    """
+    from argparse import BooleanOptionalAction
+    parser.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE",
+                        help="Set any config option by dotted key, e.g. --set dedoppler.plan=optimal "
+                             "(repeatable; VALUE is parsed as YAML). Applied after the other overrides.")
+    parser.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
+    parser.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
+    parser.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
+                        help="S/N detection threshold.")
+    parser.add_argument("--kernel", choices=["dedoppler", "ddsk"], default=None, help="Dedoppler kernel.")
+    parser.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
+    parser.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
+    parser.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
+                        help="Apply (or with --no-smearing-corr, skip) the Doppler smearing correction.")
+
+
+def overrides_from_args(args: Any) -> dict[str, Any]:
+    """Flat config overrides given on the command line (see ``add_override_args``).
+
+    Args:
+        args (argparse.Namespace): Parsed arguments.
+
+    Returns:
+        dict: ``{override name: value}`` for the options that were given.
+    """
+    given = {key: getattr(args, attr, None) for attr, key in _OVERRIDE_ARGS.items()}
+    return {key: val for key, val in given.items() if val is not None}
 
 
 def _find_keys(obj: Any, names: tuple[str, ...]) -> set[str]:
@@ -1002,6 +1072,8 @@ def _disabled_step_warnings(node: dict, default: dict, spec: dict, path: str, ou
         return
     if node.get('enabled') is False:
         changed = [k for k in node if k != 'enabled' and node[k] != default.get(k)]
+        if path == 'hitsearch.iterative_blanking.' and node.get('max_iter') == 1:
+            changed.remove('max_iter')      # one pass means no blanking (n_blank=1 sets both)
         if changed:
             out.append(f"'{path.rstrip('.')}' is disabled, so {', '.join(repr(k) for k in changed)} "
                        f"{'has' if len(changed) == 1 else 'have'} no effect")
@@ -1050,13 +1122,19 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
             out.append("'preprocess.flagging.sumthreshold.axes' sums along time, which also flags channels "
                        "crossed by slowly drifting signals (their flag_frac rises); 'frequency' does not")
 
+    hs = config.get('hitsearch', {})
+    ib, cb = hs.get('iterative_blanking') or {}, hs.get('comb_blanking') or {}
+    if (cb.get('enabled') and cb != defaults.get('hitsearch', {}).get('comb_blanking')
+            and not (ib.get('enabled') and ib.get('max_iter', 1) > 1)):
+        out.append("'hitsearch.comb_blanking' is changed but only used when "
+                   "'hitsearch.iterative_blanking' is enabled with max_iter above 1")
+
     scr = config.get('screening', {})
     if isinstance(scr, dict) and scr.get('enabled') and scr.get('rules'):
-        rules = scr['rules']
+        from .screening import load_rules
         try:
-            from .screening import load_rules
-            loaded = [load_rules(r) for r in rules] if isinstance(rules, (list, tuple)) else [load_rules(rules)]
-        except Exception:      # Unreadable rules are reported when screening runs
+            loaded = load_rules(scr['rules'])
+        except (OSError, ValueError, TypeError, yaml.YAMLError):    # reported by check_config_files
             loaded = []
         limits = _find_keys(loaded, ('blk_sk_limit', 'hit_sk_limit'))
         if 'blk_sk_limit' in limits and not (pp.get('block_sk') or {}).get('enabled'):
@@ -1201,13 +1279,15 @@ _MISSING_OVERRIDE = object()
 def _override_bandpass(cfg: dict, val: Any, poly_order: Any = None) -> None:
     """Apply the ``bandpass`` (and ``poly_fit``) flat overrides to a canonical config.
 
-    ``val`` is a method name, None (no flattening), a v1 or canonical mapping, or
+    ``val`` is a method name, None or a bool (off or on), a v1 or canonical mapping, or
     ``_MISSING_OVERRIDE`` when only ``poly_fit`` is given. Window options in a v1 mapping
     go to the block of the config's current moving method.
     """
     bp = cfg.setdefault('preprocess', {}).setdefault('normalize', {}).setdefault('bandpass', {})
     v1: dict[str, Any] = {} if poly_order is None else {'poly_order': int(poly_order)}
-    if isinstance(val, dict):
+    if isinstance(val, bool):
+        new = {**v1_bandpass_to_v2(v1), 'enabled': val}
+    elif isinstance(val, dict):
         if {'n_points', 'window_size', 'poly_order', 'n_iter', 'clip_sigma'} & set(val):
             v1.update(val)
             new = v1_bandpass_to_v2(v1, bp.get('method'))
@@ -1220,6 +1300,27 @@ def _override_bandpass(cfg: dict, val: Any, poly_order: Any = None) -> None:
     else:
         new = v1_bandpass_to_v2({**v1, 'method': val})
     bp.update(_deep_merge(bp, new))
+
+
+def _override_screening(cfg: dict, val: Any) -> None:
+    """Apply the ``screening`` flat override to a canonical config.
+
+    None or False switches screening off and resets its options; rules (a name or a list)
+    or a mapping change only what they give.
+    """
+    if val is None or val is False:
+        cfg['screening'] = deepcopy(DEFAULT_CONFIG['screening'])
+        return
+    if isinstance(val, tuple):
+        val = list(val)
+    if not isinstance(val, (str, list, dict)):
+        raise ValueError(f"screening override must be a rule name, list of names, dict, or None; "
+                         f"got {type(val).__name__}")
+    scr = deepcopy(_expand_screening(val))
+    telescope = scr.pop('telescope', None)      # schema v1 place of observation.telescope
+    if telescope is not None:
+        cfg.setdefault('observation', {})['telescope'] = telescope
+    cfg.setdefault('screening', {}).update(scr)
 
 
 def _apply_overrides(cfg: dict, overrides: dict) -> dict:
@@ -1236,25 +1337,7 @@ def _apply_overrides(cfg: dict, overrides: dict) -> dict:
         if key in ('bandpass', 'poly_fit'):
             continue        # applied above
         if key == 'screening':
-            if val is None or val is False:
-                cfg['screening'] = {'enabled': False, 'rules': None, 'drop': False, 'reject_nan': True}
-            elif isinstance(val, str):
-                cfg.setdefault('screening', {}).update({'enabled': True, 'rules': val, 'drop': False})
-            elif isinstance(val, (list, tuple)):
-                cfg.setdefault('screening', {}).update({'enabled': True, 'rules': list(val), 'drop': False})
-            elif isinstance(val, dict):
-                scr = deepcopy(val)
-                if scr.get('rules') and 'enabled' not in scr:
-                    scr['enabled'] = True
-                telescope = scr.pop('telescope', None)      # schema v1 place of observation.telescope
-                if telescope is not None:
-                    cfg.setdefault('observation', {})['telescope'] = telescope
-                cfg.setdefault('screening', {}).update(scr)
-            else:
-                raise ValueError(
-                    f"screening override must be a rule name, list of names, dict, or None; "
-                    f"got {type(val).__name__}"
-                )
+            _override_screening(cfg, val)
         elif key in _SHORTHAND_OVERRIDES:
             migrated = migrate_config(apply_set_values({}, {_SHORTHAND_OVERRIDES[key]: deepcopy(val)}), warn=False)
             cfg.update(_deep_merge(cfg, migrated))
@@ -1349,5 +1432,93 @@ def resolve_config(config: dict | str | os.PathLike | None = None, preset: str =
     if set_values:
         # Migrate the set values on their own, so a legacy key (or a shorthand such as
         # 'preprocess.sk_flag=false') replaces the value already in the full config
-        cfg = _deep_merge(cfg, migrate_config(apply_set_values({}, set_values)))
+        cfg = _deep_merge(cfg, migrate_config(apply_set_values({}, set_values),
+                                              option_only=_steps_set_by_option(set_values)))
     return merge_config(cfg)
+
+
+# Config overrides that are also arguments of find_et(), which resolves them against the data
+_FIND_ET_ARGUMENTS = ('gulp_size', 'n_overlap')
+
+
+def _split_config_overrides(kwargs: dict) -> tuple[dict, dict]:
+    """Split find_et keyword arguments into (config overrides, everything else)."""
+    names = {*_OVERRIDE_PATHS, *_SHORTHAND_OVERRIDES, 'bandpass', 'poly_fit', 'screening'}
+    names -= set(_FIND_ET_ARGUMENTS)
+    overrides = {k: v for k, v in kwargs.items() if k in names}
+    return overrides, {k: v for k, v in kwargs.items() if k not in names}
+
+
+def on_off_configs(pipeline_config: dict | str | os.PathLike | None, off_threshold: float | None,
+                   find_et_kwargs: dict) -> tuple[dict, dict, dict]:
+    """Configs for the ON and OFF scans of a cadence search.
+
+    Config overrides and ``set_values`` in ``find_et_kwargs`` are applied here, before the
+    OFF threshold. Left in the keyword arguments they would be applied again by ``find_et``
+    to every scan, and a ``threshold`` override would replace ``off_threshold``.
+
+    Args:
+        pipeline_config (dict, str, PathLike, or None): As for ``resolve_config``; ``None``
+            is the ``'cadence'`` preset.
+        off_threshold (float): S/N threshold for OFF scans. ``None`` means the ON threshold.
+        find_et_kwargs (dict): Keyword arguments given for ``find_et`` (not modified).
+
+    Returns:
+        tuple[dict, dict, dict]: ``(on_config, off_config, remaining_kwargs)``: two
+        independent canonical configs, and the keyword arguments still to pass to ``find_et``.
+
+    Raises:
+        ValueError: If the resulting config is invalid.
+    """
+    overrides, remaining = _split_config_overrides(find_et_kwargs)
+    set_values = remaining.pop('set_values', None)
+    on_config = resolve_config(resolve_config(pipeline_config, preset='cadence'),
+                               set_values=set_values, **overrides)
+    off_config = resolve_config(on_config, threshold=off_threshold)
+    return on_config, off_config, remaining
+
+
+def check_config_files(config: dict) -> None:
+    """Check the files and names a config refers to, so mistakes show up before a search.
+
+    Loads the preflag file(s) and ranges, carrier catalogs and screening rules of the steps
+    that are enabled, and looks up ``observation.telescope``.
+
+    Args:
+        config (dict): Canonical config (from ``merge_config`` or ``resolve_config``).
+
+    Raises:
+        ValueError: If a file cannot be found or read, its content is invalid, or the
+            telescope is unknown. The message lists every problem.
+    """
+    from .classify import load_catalog
+    from .preflag import preflag_ranges
+    from .screening import check_telescope, load_rules
+
+    def _check_catalogs(catalogs: Any) -> None:
+        for catalog in load_catalog(catalogs):
+            check_telescope(catalog.get('telescope'))
+
+    preflag = config.get('preprocess', {}).get('preflag', {})
+    classification = config.get('classification', {})
+    screening = config.get('screening', {})
+    checks: list[tuple[str, Callable[[Any], Any], Any]] = [
+        ('observation.telescope', check_telescope,
+         none_if_auto(config.get('observation', {}).get('telescope'))),
+    ]
+    if preflag.get('enabled'):
+        checks.append(('preprocess.preflag', preflag_ranges, preflag))
+    if classification.get('enabled'):
+        checks.append(('classification.catalogs', _check_catalogs, classification.get('catalogs')))
+    if screening.get('enabled') and screening.get('rules'):
+        checks.append(('screening.rules', load_rules, screening['rules']))
+
+    errors = []
+    for key, check, value in checks:
+        try:
+            check(value)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, yaml.YAMLError) as exc:
+            detail = '; '.join(line.strip() for line in str(exc).splitlines())
+            errors.append(f"'{key}': {detail}")
+    if errors:
+        raise ValueError("Invalid hyperseti config:\n  - " + "\n  - ".join(errors))

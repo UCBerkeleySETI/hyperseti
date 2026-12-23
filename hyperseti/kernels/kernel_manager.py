@@ -38,7 +38,6 @@ class KernelManager(ABC):
         self.name = name
         self._grid = None
         self._block = None
-        self._init_key = None
 
     def __repr__(self) -> str:
         return f"<KernelManager: {self.name}>"
@@ -75,7 +74,6 @@ class KernelManager(ABC):
     def free(self) -> None:
         """Drop workspace buffers (CuPy's pool can then reuse the memory)."""
         self.workspace.clear()
-        self._init_key = None
 
     @abstractmethod
     def init(self, *args, **kwargs) -> None:

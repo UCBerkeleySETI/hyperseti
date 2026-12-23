@@ -26,6 +26,9 @@ build:
     - findET = hyperseti.findET:cmd_tool
     - tsdat = hyperseti.tsdat:cmd_tool
     - hsconvert = hyperseti.convert:cmd_tool
+    - hyperseti_check_config = hyperseti.check_config:cmd_tool
+    - hyperseti_convert_hitdb = hyperseti.io.hit_db:cmd_convert
+    - hyperseti-mcp = hyperseti.mcp_server:main
 
 requirements:
   host:

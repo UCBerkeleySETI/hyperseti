@@ -55,6 +55,9 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - CI (`.github/workflows`): replaced `pytest-cov.yml` (Python 3.7–3.9) and `test_push.yml` with CPU tests on Python 3.11–3.13 via uv (`test/conftest.py` skips GPU-only modules without CuPy), full GPU tests on the self-hosted `nvidia-gpu` runner via pixi, docs builds, PyPI trusted publishing on GitHub releases, Docker image builds, and Dependabot updates.
 - Docker (`Dockerfile`): updated the image to `nvidia/cuda:12.6.3-runtime-ubuntu24.04` installing hyperseti from `uv.lock`, replacing the CuPy 9 image that installed turbo_seti files.
 - Docs, conda, and coverage config: updated Read the Docs to install the `docs` group from `uv.lock` (removing `docs/requirements.txt`), updated the conda recipe to read `[project]`, and moved coverage settings from `.coveragerc` into `pyproject.toml`.
+- Wheel (`.gitignore`): the built wheel now contains `version.py`; without it, the installed package could not be imported.
+- Conda recipe: added `pyarrow` and the `hyperseti_check_config`, `hyperseti_convert_hitdb`, and `hyperseti-mcp` commands.
+- CI: the CPU and GPU workflows now also run the MCP server tests.
 
 ### Fixes
 
@@ -66,6 +69,52 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `normalize()`: now raises `ValueError` for an unknown `noise` estimator with every bandpass method.
 - CPU `blank_hit()`: now follows `drift_offsets` like the GPU blanking and dedoppler kernels instead of truncating the offset at each time step.
 - `kernels/peak_finder.py`: removed the unused `filter_adjacent_kernel`.
+- Observation layout (`find_et`): `observation.nfpc` set in the config now reaches the `coarse_channel` columns and the `.dat` and `.hits` writers (`write_dat(nfpc=)`, `write_hits_capnp(nfpc=)`), which only saw the file header before.
+- Early errors (`find_et`): a missing rule set or catalog, an unknown telescope or output type, and an existing observation with `overwrite_obs=False` are now reported before the search starts, not after it.
+- Companion files (`find_et`): the `.yaml` and `.log` files are now written beside an output path that ends in a slash, not inside the hit database.
+- Subband spectral kurtosis (`rfi.block_sk`): no longer fails when a gulp has fewer subbands than the dilation width.
+- Kernel managers (`kernels/smear_corr.py`): fixed `info()` and `nbytes` after `reduce_max()`, and reuse after `free()`.
+- `DataArray.close()`: no longer unmaps `.fil` files while slices still point to them, which crashed Python.
+- `from_setigen` (`io/setigen.py`): uses the start time and source name of the frame, instead of 1970 and 'setigen data'.
+- `write_hits_capnp` (`io/hit_writers.py`): fixed empty stamps when only the hit table knows the coarse channels.
+- `write_dat` (`io/hit_writers.py`): `telescope=` now overrides a stored `f_corrected`.
+- `.dat`, `.hits`, and stamps writers: replace the output file only once the new one is complete, and refuse to overwrite the input file.
+- `HitDatabase`: keeps missing integers and booleans as missing (HDF5 stores those columns as floats) and raises `ValueError` when used after closing.
+- `HitDatabase` (HDF5 layout): keeps the old observation if an overwrite fails, refuses HDF5 files that are not hit databases (opening one could modify the raw data), and rejects `/` in a new `obs_id`. Conversion to HDF5 stores `/` as `%2F`.
+- `HitBrowser.filter()`, `summary()`, and hit plots: a missing `screen_pass` no longer counts as a pass.
+- `HitBrowser.extract_hit()`, `view_hit()`: cutouts now include the last channel of the drift path, so they are one channel wider.
+- `overlay_hits()`: drift paths on waterfalls now pass through the pixel centres; they were half a time step off.
+- `plot_cadence_diagnostics`, `view_hits`: no longer leave an empty figure open after an error.
+- `sigproc` (`thirdparty/sigproc.py`): names unknown header keywords in the error, fixes writing angle keywords, and removes `fix_header`, which failed for every type.
+- `inject_signals`: accepts integer data and returns `float32`.
+- `load_flag_file`: reads CSV files that start with a byte-order mark.
+- `from hyperseti import *`: works without CuPy.
+- Duplicate names (`find_et_batch`, `run_cadence`, `iter_find_et`): files that would be stored under the same name now raise `ValueError` before the search, instead of one replacing the other.
+- `check_config_files()` (`config.py`): added a check of the rule sets, catalogs, flag files, and telescope names that a config refers to. `find_et` runs it before a search, and `hyperseti_check_config` exits with status 1 if it fails. An unknown telescope name is now always an error.
+- Validation (`config.py`): rejects NaN, infinity, and scalar shorthands that have no meaning, such as `boxcar_search: 4`.
+- `bandpass=True` and `bandpass=False` overrides: now accepted.
+- `iter_find_et` (several GPUs): cancels the queued files after a failure.
+- `run_cadence` (`survey.py`): rejects `on_error='skip'`, since a cadence needs every scan.
+- `load_rules` (`screening.py`): checks the structure of rule sets, warns about unknown keys, and no longer confuses a directory with a bundled rule set of the same name.
+- `--out-dir` (`findET`): warns when it has no effect (one input file, or `--cadence`).
+- `find_et_cadence(db_out=)`: keeps the other observations in the database, which it used to delete, and takes `overwrite_obs`.
+- `find_et_cadence`: checks the event search method, its options, and the scan names before searching.
+- `check_cadence` (`cadence.py`): applies `rtol` to `foff`, so scans with different channel widths now raise an error.
+- HDBSCAN cadence search (`cadence_cluster.py`): works around a scikit-learn `TypeError` with recent NumPy versions (seen with 2.4.6), and keeps the `comb_spacing_hz` values from comb blanking.
+
+### MCP server
+
+- Queries (`read_hits`, `query_database`): accept only comparisons, arithmetic, and elementwise functions of columns. They could run arbitrary Python code before.
+- `HYPERSETI_MCP_ROOTS`: now applies to every path, including presets, rule sets, catalogs, flag files, and links to files outside the allowed directories.
+- `overrides` arguments: accept config options only.
+- `convert_hits`: never replaces its input or a hit database, and keeps the old output if the conversion fails.
+- `run_search`, `run_batch_search`, `search_cadence`: refuse existing observations before searching, and batch searches need files with distinct names.
+- `find_cadence_events`, `plot_event`: treat the first letter of the pattern as ON.
+- Plots: calls made at the same time no longer mix or blank their figures.
+- `screen_hits`, `classify_hits`: save only to `.csv` or a hit database.
+- `inspect_file`: recommends the gulp size that `find_et` would choose.
+- `list_files`: skips links outside the allowed directories and reports what it could not read as `unreadable`.
+- Tools that write files are marked as destructive, and searches release cached GPU memory when they finish.
 
 ### Search behaviour (changes results)
 
@@ -80,6 +129,20 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - Boxcar trials and smearing correction (`dedoppler.apply_matched_filter`, `kernels/smear_corr.py`): now run the dedoppler once per gulp (and blanking pass) and apply each boxcar width and smearing boxcar as a single convolved CUDA filter normalized by the root sum of squared weights, keeping S/N calibrated when both are enabled and removing the 'Not sure yet' warning; DDSK is computed on the unfiltered plane.
 - Moving-median bandpass (`normalize.moving_median_bandpass`): added a mask-aware moving median with linear edge extrapolation and MAD noise estimation (`preprocess.bandpass.method: moving_median`, `noise_model: mad`) as the default bandpass, replacing the moving average for better robustness to strong narrowband signals and RFI (causing small S/N changes; `bandpass.method: moving_average` restores the previous behaviour).
 - Stepped plan docs: corrected the documentation to state that the `stepped` plan stops at `max_dd` rather than searching beyond it.
+- Track-overlap merging (`hits.merge_hits`): a weaker hit is dropped only if it is itself wide (at least `track_overlap_min_boxcar`). Before, a narrowband signal that crossed a strong wide one was dropped too, although such signals should be kept.
+- Skipping flagged gulps (`preprocess.flagging.max_flag_frac`): preflagged channels no longer count towards the flagged fraction of a gulp, so the clean part of a mostly preflagged gulp is now searched instead of skipped.
+- Numeric telescope IDs (`coarse_channel.telescope_id`): `'6'` and `6.0` are now accepted, which changes `f_corrected` for files or configs that give the ID in that form.
+- `--n-overlap` (`findET`): now defaults to `pipeline.n_overlap` from the config, which it used to override with `auto`.
+- `off_threshold` (`run_cadence`, `find_et_cadence`): is kept when `threshold` or `set_values` is also given. Before, the OFF scans were searched at the ON threshold.
+- `--set` and `set_values` (config): setting one option of a disabled step no longer switches the step on. For example, `hitsearch.iterative_blanking.padding` leaves blanking off.
+- Shorthands (config): `edges: true` uses the default 32 channels (was 1), `normalize: std` selects that method, and `blank_extrema: true` needs a threshold (was 1.0).
+- `--screening` (`findET`, `find_et`): keeps the `drop` setting of the config, and `--set screening.*` takes precedence over it.
+- Legacy `blank_hits` (config): keeps an `n_blank` given beside it.
+- `screen_hits` (`screening.py`): a missing `in_bb_segment` now counts as False instead of True.
+- Comb blanking (`comb.harvest_comb_teeth`): keeps the representative hit of a comb whose hits also fall in a neighbouring drift cluster. Before, whole combs could disappear from the hit table.
+- OFF-scan combs (`seticore` and `hdbscan` cadence searches): every tooth of a regularly spaced comb that comb blanking reduced to one hit now counts as an OFF hit, so signals on a comb seen in OFF scans no longer pass as events.
+- Chance combs (`hdbscan` cadence search, `comb_max_chance`): a comb must now be unlikely to be a chance alignment of unrelated tracks (probability at most 0.01). Before, any three aligned tracks made a comb, so a clean signal could be vetoed as `comb_rfi`; with 100 OFF tracks within 250 kHz at its drift rate, this happened in about 30% of simulated cases and now in none of 208. Real combs of three teeth in a crowded band may no longer be recognised; `comb_max_chance=None` restores the previous behaviour.
+- Carrier catalogs (`classify.identify_rfi_sources`): the tolerance for harmonics of a tone spacing is at most 10% of the spacing, so `GPS_L2C` no longer matches almost any comb.
 
 ### New features
 

@@ -33,6 +33,8 @@ from ..coarse_channel import get_nfpc
 from ..dedoppler import drift_offsets, drift_to_shift
 from ..gpu import to_numpy
 from ..log import get_logger
+from ._atomic import atomic_write
+
 logger = get_logger('hyperseti.io.hit_writers')
 
 CAPNP_SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hit.capnp')
@@ -88,18 +90,25 @@ def drift_steps(drift_rate: np.ndarray, n_time: int, tsamp: float, foff_mhz: flo
     return np.round(np.asarray(drift_rate) * (n_pow2 - 1) * tsamp / (foff_mhz * 1e6)).astype('int32')
 
 
-def _coarse_index(hits: pd.DataFrame, nfpc: int | None) -> tuple[np.ndarray, np.ndarray]:
-    """ (coarse channel, index within coarse channel) for each hit """
-    if (
+def _coarse_index(hits: pd.DataFrame, data_nfpc: int | None,
+                  nfpc: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """ (coarse channel, index within coarse channel) for each hit
+
+    From nfpc if it is given, else from the hit table's own columns, else from data_nfpc
+    (the value for the input data). With none of these, the band is one coarse channel.
+    """
+    if nfpc is not None:
+        data_nfpc = nfpc
+    elif (
         'coarse_channel' in hits.columns
         and 'coarse_channel_idx' in hits.columns
         and (hits['coarse_channel'] >= 0).all()
     ):
         return hits['coarse_channel'].to_numpy(), hits['coarse_channel_idx'].to_numpy()
     ch = hits['channel_idx'].to_numpy()
-    if nfpc is None:
+    if data_nfpc is None:
         return np.zeros_like(ch), ch
-    return ch // nfpc, ch % nfpc
+    return ch // data_nfpc, ch % data_nfpc
 
 
 def _col_or(hits: pd.DataFrame, name: str, default: float, dtype: str = 'float64') -> np.ndarray:
@@ -300,7 +309,8 @@ def format_dat_row(tophit_count: int, drift_rate: float, snr: float, f_start: fl
 def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
               max_drift_rate: float | u.Quantity | None=None,
               extra_columns: bool=False, barycentric: bool=True, obs_length: float | None=None,
-              telescope: str | int | None=None, rest_frame: str | None=None) -> None:
+              telescope: str | int | None=None, rest_frame: str | None=None,
+              nfpc: int | None=None) -> None:
     """ Write hits as a turboSETI-format .dat file
 
     Args:
@@ -317,11 +327,18 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
                             source position and a known telescope), False the topocentric
         rest_frame (str): 'barycentric', 'lsrk' or 'topocentric' frame for Corrected_Frequency.
                           A hit table that already has ``f_corrected`` in that frame
-                          (``hits.attrs['rest_frame']``, set by find_et) is used as is.
+                          (``hits.attrs['rest_frame']``, set by find_et) is used as is,
+                          unless ``telescope`` is given.
         obs_length (float): observation length (s) for the header. Defaults to
                             N_time * tsamp of the data.
         telescope (str or int): telescope name or sigproc ID, overriding the file's
                                 telescope_id for the barycentric correction
+        nfpc (int or None): fine channels per coarse channel, for Coarse_Channel_Number and
+                            Index. None uses the hit table's coarse_channel columns, else
+                            the value from the file header or known channelisations.
+
+    Raises:
+        ValueError: if filename is the input data file.
 
     Notes:
         Uncorrected_Frequency is the frequency at the first timestep (f_start).
@@ -345,11 +362,11 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
         ra_str = sc.ra.to_string(unit=u.hour, sep='hms', precision=4) if sc is not None else '0.0'
         dec_str = sc.dec.to_string(unit=u.deg, sep='dms', precision=4) if sc is not None else '0.0'
 
-        cc, idx = _coarse_index(hits, md['nfpc'])
+        cc, idx = _coarse_index(hits, md['nfpc'], nfpc)
         f_start = hits['f_start'].to_numpy(dtype='float64')
         f_lo, f_hi = signal_frequency_range(hits, md['n_time'], md['tsamp'], md['foff'])
         frame = _resolve_rest_frame(rest_frame, barycentric)
-        if 'f_corrected' in hits.columns and hits.attrs.get('rest_frame') == frame:
+        if telescope is None and 'f_corrected' in hits.columns and hits.attrs.get('rest_frame') == frame:
             f_corr = hits['f_corrected'].to_numpy(dtype='float64')
         elif len(hits) == 0:
             f_corr = f_start
@@ -357,7 +374,7 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
             f_corr, _ = dat_corrected_frequency(f_start, ds, telescope=telescope, rest_frame=frame)
         n_per_cc = pd.Series(cc).map(pd.Series(cc).value_counts()).to_numpy()
 
-        with open(filename, 'w') as fh:
+        with atomic_write(filename, input_filename=ds._filename) as tmp, open(tmp, 'w') as fh:
             write_dat_header(fh, md['filename'], md['source_name'], md['tstart'], ra_str, dec_str,
                              md['tsamp'], md['foff'], max_drift_rate, obs_length, extra_columns)
             blk = _col_or(hits, 'blk_sk', 0.0)
@@ -472,7 +489,7 @@ def _load_capnp_schema() -> ModuleType:
 
 
 def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray | str | os.PathLike,
-                     stamp_margin: int=40, include_data: bool=True) -> None:
+                     stamp_margin: int=40, include_data: bool=True, nfpc: int | None=None) -> None:
     """ Write hits as a seticore-compatible Cap'n Proto .hits file
 
     Each hit is a Hit message (Signal + Filterbank), written back-to-back as seticore
@@ -486,6 +503,9 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
         stamp_margin (int): extra channels either side of the drift path in each stamp
                             (seticore uses 40)
         include_data (bool): include the filterbank stamp (Filterbank.data)
+        nfpc (int or None): fine channels per coarse channel. None uses the hit table's
+                            coarse_channel columns, else the value from the file header or
+                            known channelisations.
 
     Notes:
         Signal.incoherentPower: for multi-beam data, the sum over beams of the power along
@@ -493,17 +513,23 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
         present), normalised as Signal.power. For single-beam data it equals power.
 
         Signal.driftSteps follows seticore (drift_steps()), and each stamp covers that
-        drift +/- stamp_margin channels, clipped to the hit's coarse channel.
+        drift +/- stamp_margin channels, clipped to the hit's coarse channel (to the band
+        if the coarse channel width is unknown).
 
     Raises:
+        ValueError: if filename is the input data file.
         ImportError: if pycapnp is not installed.
     """
     hit_capnp = _load_capnp_schema()
     ds, owned = _as_data_array(data)
     try:
         md = _obs_metadata(ds)
-        nfpc = md['nfpc'] or md['n_chan']
-        cc, idx = _coarse_index(hits, md['nfpc'])
+        cc, idx = _coarse_index(hits, md['nfpc'], nfpc)
+        coarse_start = hits['channel_idx'].to_numpy(dtype='int64') - idx
+        coarse_width = nfpc or md['nfpc']
+        if coarse_width is None or (idx >= coarse_width).any():
+            # Unknown, or the table was made with wider coarse channels than the header says
+            coarse_width = md['n_chan']
         dsteps = drift_steps(hits['drift_rate'].to_numpy(), md['n_time'], md['tsamp'], md['foff'])
         beams = _col_or(hits, 'beam_idx', 0, 'int64')
         power = _col_or(hits, 'power', 0.0, 'float64')
@@ -514,7 +540,7 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
         else:
             inc_power = incoherent_power(hits, ds, baseline_margin=stamp_margin)
 
-        with open(filename, 'wb') as fh:
+        with atomic_write(filename, input_filename=ds._filename) as tmp, open(tmp, 'wb') as fh:
             for ii, row in enumerate(hits.itertuples(index=False)):
                 msg = hit_capnp.Hit.new_message()
                 sig = msg.init('signal')
@@ -530,9 +556,10 @@ def write_hits_capnp(hits: pd.DataFrame, filename: str | os.PathLike, data: Data
                 sig.incoherentPower = float(inc_power[ii])
 
                 # Stamp: drift path +/- margin, clipped to the coarse channel and total channels
-                c0 = int(cc[ii]) * nfpc
+                c0 = int(coarse_start[ii])
                 lo = max(min(idx[ii], idx[ii] + dsteps[ii]) - stamp_margin, 0)
-                hi = min(max(idx[ii], idx[ii] + dsteps[ii]) + stamp_margin + 1, nfpc, md['n_chan'] - c0)
+                hi = min(max(idx[ii], idx[ii] + dsteps[ii]) + stamp_margin + 1,
+                         coarse_width, md['n_chan'] - c0)
                 fb = msg.init('filterbank')
                 fb.sourceName = str(md['source_name'])
                 fb.fch1 = float(md['fch1'] + (c0 + lo) * md['foff'])

@@ -114,10 +114,7 @@ def sk_flag(data_array: DataArray, n_sigma: float | None = None,
     if flag_lower:
         mask |= (log_sk < mean_log - (std_log * n_sigma_lower)) | (~xp.isfinite(log_sk))
 
-    if pad_mask and mask.shape[-1] > 1:
-        # Copy before ORing to avoid overlapping-slice GPU data races, and pad only along frequency (-1)
-        padded = mask.copy()
-        padded[..., 1:] |= mask[..., :-1]
-        padded[..., :-1] |= mask[..., 1:]
-        mask = padded
+    if pad_mask:
+        from .flagging import pad_flags      # flagging imports this module
+        mask = pad_flags(mask, 1)
     return mask

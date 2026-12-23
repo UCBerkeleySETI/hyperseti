@@ -103,7 +103,7 @@ def test_find_et_log_output_no_duplicates_and_yaml_channels(tmp_path, capsys):
     from hyperseti.pipeline import find_et
 
     rng = np.random.default_rng(42)
-    data = rng.normal(100.0, 1.0, size=(8, 1, 256)).astype(np.float32)
+    data = rng.gamma(2.0, 1.0, size=(8, 1, 256)).astype(np.float32)     # SK near 1, so not flagged
     da = DataArray(
         data,
         dims=('time', 'beam_id', 'frequency'),

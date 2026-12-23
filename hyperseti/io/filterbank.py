@@ -3,8 +3,8 @@ import os
 import numpy as np
 
 from ..thirdparty import sigproc
-from ..dimension_scale import TimeScale, DimensionScale
 from ..data_array import DataArray
+from ._header import data_array_from_header
 
 # Map sigproc 'nbits' header value to numpy dtype (same convention as blimpy).
 # Sub-byte widths (1, 2, 4 bits) cannot be memory-mapped, so are not supported.
@@ -41,7 +41,7 @@ def from_fil(filename: str | os.PathLike, mode: str='r') -> DataArray:
         'frequency') and units 'counts'.
 
     Raises:
-        ValueError: if the header's nbits is not 8, 16 or 32.
+        ValueError: if the header's nbits is not 8, 16 or 32, or a header keyword is unknown.
 
     Notes:
         Data keep the file's native dtype (uint8, uint16 or float32), as set by
@@ -69,26 +69,4 @@ def from_fil(filename: str | os.PathLike, mode: str='r') -> DataArray:
 
     data = np.memmap(filename=filename, dtype=NBITS_TO_DTYPE[nbits], mode=mode, offset=hdrlen, shape=shape)
 
-    source = hdr.get('source_name', 'UNKNOWN')
-    if isinstance(source, bytes):
-        source = source.decode('utf-8', errors='replace')
-    attrs = {'name': os.path.basename(filename),
-             'source': source}
-    if 'src_raj' in hdr and 'src_dej' in hdr:
-        from astropy.coordinates import SkyCoord   # slow import, only when needed
-        attrs['sky_coord'] = SkyCoord(hdr['src_raj'], hdr['src_dej'])
-    # Optional header values used for coarse channel / telescope-specific processing
-    for key in ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam'):
-        if key in hdr:
-            attrs[key] = int(hdr[key])
-
-    dims  = ('time', 'beam_id', 'frequency')
-    scales = {
-        'time':      TimeScale('time', hdr['tstart'], hdr['tsamp'], data.shape[0], time_format='mjd', time_delta_format='sec'),
-        'beam_id':   DimensionScale('beam_id', 0, 1, data.shape[1], units=''),
-        'frequency': DimensionScale('frequency', hdr['fch1'], hdr['foff'], data.shape[2], units='MHz')
-    }
-
-    d = DataArray(data, dims, scales, attrs, units='counts')
-    d._filename = filename
-    return d
+    return data_array_from_header(data, hdr, filename, default_source='UNKNOWN')

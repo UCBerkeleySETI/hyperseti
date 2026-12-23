@@ -130,7 +130,7 @@ def main():
     # 5. Equivalent GPU cadence workflow on real HDF5/Filterbank files:
     #
     # from hyperseti.cadence import find_et_cadence
-    # config['dedoppler']['plan'] = 'optimal'   # Recommended for accurate drift extrapolation
+    # config = hyperseti.default_config('cadence')   # 'optimal' plan, for accurate drift extrapolation
     # events, scans = find_et_cadence(
     #     ['on1.h5', 'off1.h5', 'on2.h5', 'off2.h5', 'on3.h5', 'off3.h5'],
     #     config,

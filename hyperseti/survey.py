@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from .config import resolve_config
+from .config import check_config_files, on_off_configs, resolve_config
 from .gpu import as_gpu_list
 from .log import get_logger, set_pipeline_log_level
 
@@ -96,7 +96,7 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
 
     Raises:
         ValueError: If on_error is not 'raise' or 'skip', or ``per_file_configs`` length
-            differs from ``filenames``.
+            differs from ``filenames``, or two inputs have the same per-file output name.
     """
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
@@ -106,6 +106,7 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
     if per_file_configs is not None and len(per_file_configs) != len(filenames):
         raise ValueError("per_file_configs must match filenames in length")
     default_cfg = resolve_config(pipeline_config) if per_file_configs is None else None
+    _check_unique_names(filenames, lambda fn: _per_file_output(fn, out_dir, per_file_type), 'output file')
     configs = per_file_configs if per_file_configs is not None else [default_cfg] * len(filenames)
     gpus = as_gpu_list(gpu_id)
     if out_dir is not None:
@@ -143,17 +144,55 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
                         _per_file_output(fn, out_dir, per_file_type)): fn
             for fn, cfg in zip(filenames, configs)
         }
-        for fut in as_completed(futures):
-            fn = futures[fut]
-            try:
-                res = fut.result()
-                res['error'] = None
-            except Exception as err:   # noqa: BLE001
-                res = _failed(fn, err)
-            yield res
+        try:
+            for fut in as_completed(futures):
+                fn = futures[fut]
+                try:
+                    res = fut.result()
+                    res['error'] = None
+                except Exception as err:   # noqa: BLE001
+                    res = _failed(fn, err)
+                yield res
+        except BaseException:      # a failed search, or the caller stopped iterating
+            pool.shutdown(wait=False, cancel_futures=True)      # drop the files not started yet
+            raise
 
 
 _SUMMARY_COLUMNS = ['filename', 'obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu', 'error']
+
+
+def _obs_id(filename: str | os.PathLike) -> str:
+    """Observation name of an input file in a hit database: its basename."""
+    return os.path.basename(os.fspath(filename))
+
+
+def _check_unique_names(filenames: list[str | os.PathLike], name_of: Callable[[str | os.PathLike], str | None],
+                        what: str) -> None:
+    """Raise ValueError if two input files would be stored under the same name."""
+    first: dict[str, str] = {}
+    for fn in filenames:
+        name = name_of(fn)
+        if name is None:
+            continue
+        if name in first:
+            raise ValueError(f"{first[name]} and {os.fspath(fn)} would both be written as {what} '{name}': "
+                             f"rename one, or search them separately")
+        first[name] = os.fspath(fn)
+
+
+def _store_hits(filename_out: str | os.PathLike, res: dict, overwrite_obs: bool) -> None:
+    """Add one iter_find_et result to a hit database, under the input file's basename.
+
+    Raises:
+        FileExistsError: If the observation is already there and overwrite_obs is False.
+    """
+    from .io.hit_db import HitDatabase
+    obs_id = _obs_id(res['filename'])
+    with HitDatabase(filename_out, mode='a') as db:
+        if obs_id in db.list_obs() and not overwrite_obs:
+            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
+        db.add_obs(obs_id, res['hits'], input_filename=res['filename'], config=res['config'],
+                   overwrite=overwrite_obs)
 
 
 def _check_existing_obs(filename_out: str | os.PathLike, filenames: list[str | os.PathLike],
@@ -165,7 +204,7 @@ def _check_existing_obs(filename_out: str | os.PathLike, filenames: list[str | o
     with HitDatabase(filename_out, mode='r') as db:
         existing = set(db.list_obs())
     for fn in filenames:
-        obs_id = os.path.basename(os.fspath(fn))
+        obs_id = _obs_id(fn)
         if obs_id in existing:
             raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
 
@@ -199,26 +238,25 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
     Raises:
         FileExistsError: If overwrite_obs is False and filename_out already holds an
             observation with the same obs_id.
-        ValueError: If on_error is not 'raise' or 'skip'.
+        ValueError: If on_error is not 'raise' or 'skip', two inputs have the same basename
+            (with filename_out) or the same per-file output, or the config is invalid.
     """
-    from .io.hit_db import HitDatabase
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
     config = resolve_config(pipeline_config)
+    check_config_files(config)
+    if filename_out is not None:
+        _check_unique_names(filenames, _obs_id, 'observation')
     if overwrite_obs is None:
         overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
     _check_existing_obs(filename_out, filenames, overwrite_obs)
     rows = []
     for res in iter_find_et(filenames, config, gpu_id=gpu_id, out_dir=out_dir,
                             per_file_type=per_file_type, on_error=on_error, **find_et_kwargs):
-        obs_id = os.path.basename(res['filename'])
+        obs_id = _obs_id(res['filename'])
         hits = res['hits']
         if filename_out is not None and hits is not None:
-            with HitDatabase(filename_out, mode='a') as db:
-                if obs_id in db.list_obs() and not overwrite_obs:
-                    raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-                db.add_obs(obs_id, hits, input_filename=res['filename'], config=res.get('config', config),
-                           overwrite=overwrite_obs)
+            _store_hits(filename_out, res, overwrite_obs)
         rows.append({
             'filename': res['filename'], 'obs_id': obs_id,
             'n_hits': len(hits) if hits is not None else np.nan,
@@ -255,39 +293,39 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
         events_out (str): optional CSV file for the events table.
         overwrite_obs (bool): replace an observation already in ``filename_out``. None
             means ``output.hit_database.overwrite_obs`` of the config (default True).
-        **find_et_kwargs: passed to find_et.
+        **find_et_kwargs: passed to find_et. Config overrides (threshold, max_dd, set_values, ...)
+            apply to every scan, except that off_threshold sets the threshold of OFF scans.
 
     Returns:
         (pd.DataFrame, list of hyperseti.cadence.Scan): events table and the scans.
+
+    Raises:
+        FileExistsError: If overwrite_obs is False and filename_out already holds a scan.
+        ValueError: If the pattern does not match the number of files, two scans have the
+            same basename (with filename_out), the config is invalid, or on_error is given
+            as anything but 'raise'.
     """
-    from copy import deepcopy
     from .cadence import Scan, find_events, parse_cadence
     from .io import load_data
-    from .io.hit_db import HitDatabase
 
+    if find_et_kwargs.get('on_error', 'raise') != 'raise':
+        raise ValueError("run_cadence needs the hits of every scan: on_error must be 'raise'")
     filenames = [os.fspath(f) for f in filenames]
     on_flags = parse_cadence(pattern, len(filenames))
-    config = resolve_config(pipeline_config, preset='cadence')
+    config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
+    check_config_files(config)
+    if filename_out is not None:
+        _check_unique_names(filenames, _obs_id, 'observation')
     if overwrite_obs is None:
         overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
     _check_existing_obs(filename_out, filenames, overwrite_obs)
-    off_config = deepcopy(config)
-    if off_threshold is not None:
-        off_config['hitsearch']['threshold'] = off_threshold
-
     file_configs = [config if is_on else off_config for is_on in on_flags]
-    cfg_by_file = dict(zip(filenames, file_configs))
     hits = {}
     for res in iter_find_et(filenames, gpu_id=gpu_id, per_file_configs=file_configs, **find_et_kwargs):
         fn = res['filename']
         hits[fn] = res['hits']
         if filename_out is not None:
-            obs_id = os.path.basename(fn)
-            with HitDatabase(filename_out, mode='a') as db:
-                if obs_id in db.list_obs() and not overwrite_obs:
-                    raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-                db.add_obs(obs_id, res['hits'], input_filename=fn, config=res.get('config', cfg_by_file[fn]),
-                           overwrite=overwrite_obs)
+            _store_hits(filename_out, res, overwrite_obs)
 
     scans = []
     for fn, is_on in zip(filenames, on_flags):

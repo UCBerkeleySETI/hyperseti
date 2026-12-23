@@ -39,22 +39,27 @@ TELESCOPE_IDS = {
 }
 
 
-def telescope_id(name_or_id: str | int | None) -> int | None:
+def telescope_id(name_or_id: str | int | float | None) -> int | None:
     """ Convert a telescope name (e.g. 'GBT') or sigproc ID to a sigproc telescope ID
 
     Args:
-        name_or_id (str, int or None): telescope name (case, spaces, '_' and '-' are
-            ignored; see TELESCOPE_IDS) or an integer sigproc ID (returned unchanged).
+        name_or_id (str, int, float or None): telescope name (case, spaces, '_' and '-'
+            are ignored; see TELESCOPE_IDS), or a sigproc ID as an integer, a whole float
+            (6.0) or a string of digits ('6').
 
     Returns:
         int or None: sigproc telescope ID, or None if name_or_id is None.
 
     Raises:
-        ValueError: if the name is not in TELESCOPE_IDS.
+        ValueError: if the name is not in TELESCOPE_IDS, or a float is not whole.
     """
     if name_or_id is None or isinstance(name_or_id, bool):
         return None
     if isinstance(name_or_id, (int, np.integer)):
+        return int(name_or_id)
+    if isinstance(name_or_id, (float, np.floating)) and float(name_or_id).is_integer():
+        return int(name_or_id)
+    if isinstance(name_or_id, str) and name_or_id.strip().isdecimal():
         return int(name_or_id)
     key = str(name_or_id).lower().replace(' ', '').replace('_', '').replace('-', '')
     if key not in TELESCOPE_IDS:

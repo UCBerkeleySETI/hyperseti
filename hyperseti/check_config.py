@@ -10,7 +10,8 @@ Usage::
 
 Colour is plain ANSI (no extra dependency). It is off when output is not a terminal, when
 ``NO_COLOR`` is set, or with ``--no-color``; ``FORCE_COLOR`` or ``--color`` turn it on.
-The exit status is 0 for a valid config and 1 for an invalid one (or an unknown --explain key).
+The exit status is 0 for a valid config and 1 for an invalid one (including a rules, catalog or
+flag file that cannot be loaded), or for an unknown --explain key.
 """
 from __future__ import annotations
 
@@ -18,14 +19,14 @@ import os
 import sys
 import textwrap
 import warnings
-from argparse import ArgumentParser, BooleanOptionalAction, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from typing import IO
 
 import yaml
 
-from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, config_warnings, field_types,
-                     is_auto, is_schema_node, load_config_schema, node_children, parse_set_values,
-                     resolve_config, schema_node)
+from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
+                     config_warnings, field_types, is_auto, is_schema_node, load_config_schema,
+                     node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
 from .version import HYPERSETI_VERSION
 
 HELP_EPILOGUE = """
@@ -121,6 +122,8 @@ def _hint(fspec: dict) -> str:
         parts.append(f">= {fspec['min']}")
     if 'gt' in fspec:
         parts.append(f"> {fspec['gt']}")
+    if 'max' in fspec:
+        parts.append(f"<= {fspec['max']}")
     return '; '.join(parts)
 
 
@@ -412,17 +415,7 @@ def build_parser() -> ArgumentParser:
     p.add_argument("--preset", default='standard', choices=sorted(CONFIG_PRESETS),
                    help="Preset used when no config is given. Default: standard.")
     g = p.add_argument_group("overrides (as findET)")
-    g.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE",
-                   help="Set any option by dotted key, e.g. dedoppler.plan=optimal (repeatable; "
-                        "VALUE is parsed as YAML).")
-    g.add_argument("--max-dd", type=float, default=None, help="Maximum drift rate (Hz/s).")
-    g.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s).")
-    g.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None, help="S/N threshold.")
-    g.add_argument("--kernel", choices=["dedoppler", "ddsk"], default=None, help="Dedoppler kernel.")
-    g.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
-    g.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
-    g.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
-                   help="Apply (or skip) the Doppler smearing correction.")
+    add_override_args(g)
     o = p.add_argument_group("output")
     o.add_argument("--changed-only", "-c", action="store_true",
                    help="Show only values that differ from the defaults.")
@@ -457,21 +450,15 @@ def check(args_ns, out: IO[str], err: IO[str]) -> int:
     c_out = Style(use_color(out, args_ns.color))
     c_err = Style(use_color(err, args_ns.color))
 
-    overrides = {}
-    for attr, key in (('max_dd', 'max_dd'), ('min_dd', 'min_dd'), ('kernel', 'kernel'), ('plan', 'plan'),
-                      ('smearing_corr', 'apply_smearing_corr'), ('threshold', 'threshold'),
-                      ('n_boxcar', 'n_boxcar')):
-        val = getattr(args_ns, attr, None)
-        if val is not None:
-            overrides[key] = val
-
     source = args_ns.config or f"preset '{args_ns.preset}'"
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
         try:
             set_values = parse_set_values(getattr(args_ns, 'set_values', None))
-            cfg = resolve_config(args_ns.config, preset=args_ns.preset, set_values=set_values, **overrides)
-        except (ValueError, FileNotFoundError, TypeError, yaml.YAMLError) as exc:
+            cfg = resolve_config(args_ns.config, preset=args_ns.preset, set_values=set_values,
+                                 **overrides_from_args(args_ns))
+            check_config_files(cfg)
+        except (ValueError, OSError, TypeError, yaml.YAMLError) as exc:
             _print_errors(c_err, source, exc, err)
             return 1
     deprecations = [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)]

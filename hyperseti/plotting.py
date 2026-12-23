@@ -594,13 +594,40 @@ def plot_spectrum(data_array: DataArray, xaxis: str = 'channel', beam_id: int = 
     return fig, ax
 
 
+def bool_column(hits: pd.DataFrame, col: str) -> np.ndarray:
+    """Return a hit table column as a bool array; missing values are False.
+
+    Args:
+        hits (pd.DataFrame): Hit table.
+        col (str): Column name, e.g. 'screen_pass'.
+
+    Returns:
+        np.ndarray: Boolean array, one value per hit.
+    """
+    return hits[col].eq(True).fillna(False).to_numpy(dtype=bool)
+
+
+def _note(ax: Axes, text: str) -> None:
+    """Write a message in the middle of an axes, e.g. when there is nothing to plot."""
+    ax.text(0.5, 0.5, text, transform=ax.transAxes, ha='center', va='center')
+
+
+def _finish_figure(fig: Figure, title: str | None, fontsize: float = 11, top: float = 0.94) -> None:
+    """Lay out a figure, leaving room above ``top`` for a figure title if there is one."""
+    if title:
+        fig.suptitle(title, fontsize=fontsize)
+        fig.tight_layout(rect=[0, 0, 1, top])
+    else:
+        fig.tight_layout()
+
+
 def _hit_column(hits: pd.DataFrame, col: str) -> np.ndarray:
     """Return a hit table column as a float64 array."""
     return hits[col].to_numpy(dtype='float64')
 
 
 def _hit_x(hits: pd.DataFrame, pa: PlotAxes, xaxis: str, dt_s=0.0) -> np.ndarray:
-    """Plot x of each hit at elapsed time dt_s (s) into the plotted observation."""
+    """Plot x of each hit's drift path, dt_s seconds after the centre of the first time step."""
     drift = _hit_column(hits, 'drift_rate') if 'drift_rate' in hits.columns else np.zeros(len(hits))
     if xaxis in ('channel', 'channel_offset') and 'channel_idx' in hits.columns:
         df_hz = pa.f_step_mhz * 1e6
@@ -616,7 +643,7 @@ def _has_extent(hits: pd.DataFrame) -> bool:
 
 
 def _hit_extent_x(hits: pd.DataFrame, pa: PlotAxes, xaxis: str, dt_s: float) -> tuple:
-    """Plot x of the lower and upper signal extent of each hit at elapsed time dt_s."""
+    """Plot x of each hit's lower and upper signal extent, with dt_s as for `_hit_x`."""
     ex_l = np.nan_to_num(_hit_column(hits, 'extent_lower'))
     ex_u = np.nan_to_num(_hit_column(hits, 'extent_upper'))
     if xaxis in ('channel', 'channel_offset') and 'channel_idx' not in hits.columns:
@@ -656,8 +683,8 @@ def overlay_hits(hits: pd.DataFrame | pd.Series | None, xaxis: str | None = None
 
     On a dedoppler plot (yaxis 'driftrate' or 'driftidx') each hit is a marker at its
     (frequency, drift rate). On a waterfall ('timestep' or 'time_elapsed') each hit is its
-    drift path across the plotted observation, starting from a marker at t=0. On a
-    plot_spectrum plot each hit is a vertical line.
+    drift path across the plotted observation, with a marker at its frequency in the first
+    time step. On a plot_spectrum plot each hit is a vertical line.
 
     Args:
         hits (pd.DataFrame or pd.Series): Hits, with f_start, drift_rate and (optionally)
@@ -720,7 +747,7 @@ def overlay_hits(hits: pd.DataFrame | pd.Series | None, xaxis: str | None = None
         norm = Normalize(vmin, vmax)
         colors = plt.get_cmap(cmap)(norm(values))
 
-    x0 = _hit_x(hits, pa, xaxis)
+    x0 = _hit_x(hits, pa, xaxis)      # at the centre of the first time step
 
     if yaxis in DRIFT_YAXES:
         if yaxis == 'driftidx' and pa.drift_rates is None:
@@ -744,27 +771,31 @@ def overlay_hits(hits: pd.DataFrame | pd.Series | None, xaxis: str | None = None
             duration = float(hits['duration'].iloc[0])
         else:
             raise ValueError("overlay_hits: cannot draw drift paths without the observation length")
-        x1 = _hit_x(hits, pa, xaxis, dt_s=duration)
+        # f_start applies to the centre of the first row, half a time step below the top edge
+        t_top = -0.5 * (pa.tsamp or 0.0)
+        t_bottom = duration + t_top
+        x_top, x_bottom = _hit_x(hits, pa, xaxis, t_top), _hit_x(hits, pa, xaxis, t_bottom)
         y0, y1 = pa.time_to_y(0.0, yaxis), pa.time_to_y(duration, yaxis)
+        y_marker = np.full(len(hits), pa.time_to_y(-t_top, yaxis))
 
         if color_by is None:
             # One Line2D for all hits (NaN-separated segments) keeps large overlays fast
             n = len(hits)
-            xs = np.column_stack([x0, x1, np.full(n, np.nan)]).ravel()
+            xs = np.column_stack([x_top, x_bottom, np.full(n, np.nan)]).ravel()
             ys = np.tile([y0, y1, np.nan], n)
             ax.plot(xs, ys, linestyle=linestyle, color=c, linewidth=linewidth, alpha=alpha, **kwargs)
         else:
             from matplotlib.collections import LineCollection
-            segs = np.stack([np.column_stack([x0, np.full(len(hits), y0)]),
-                             np.column_stack([x1, np.full(len(hits), y1)])], axis=1)
+            segs = np.stack([np.column_stack([x_top, np.full(len(hits), y0)]),
+                             np.column_stack([x_bottom, np.full(len(hits), y1)])], axis=1)
             ax.add_collection(LineCollection(segs, colors=colors, linestyles=linestyle,
                                              linewidths=linewidth, alpha=alpha, **kwargs))
-        ax.scatter(x=x0, y=np.full(len(hits), y0), marker=marker, c=colors, alpha=alpha, clip_on=False)
-        label_xy = (x0, np.full(len(hits), y0))
+        ax.scatter(x=x0, y=y_marker, marker=marker, c=colors, alpha=alpha, clip_on=False)
+        label_xy = (x0, y_marker)
         if show_extent and _has_extent(hits):
             from matplotlib.collections import PolyCollection
-            xl0, xu0 = _hit_extent_x(hits, pa, xaxis, 0.0)
-            xl1, xu1 = _hit_extent_x(hits, pa, xaxis, duration)
+            xl0, xu0 = _hit_extent_x(hits, pa, xaxis, t_top)
+            xl1, xu1 = _hit_extent_x(hits, pa, xaxis, t_bottom)
             polys = [[(a, y0), (b, y0), (d, y1), (e, y1)] for a, b, d, e in zip(xl0, xu0, xu1, xl1)]
             ax.add_collection(PolyCollection(polys, facecolors=colors if color_by else c,
                                              edgecolors='none', alpha=0.2))
@@ -813,7 +844,7 @@ def plot_hits(hits: pd.DataFrame, x: str = 'f_start', y: str = 'drift_rate',
     """
     fig, ax = _get_ax(ax)
     if hits is None or len(hits) == 0:
-        ax.text(0.5, 0.5, "No hits", transform=ax.transAxes, ha='center', va='center')
+        _note(ax, "No hits")
         return fig, ax
 
     kwargs.setdefault('s', 12)
@@ -887,6 +918,52 @@ def _normalize_cutout_snr(cutout: DataArray, beam_id: int) -> DataArray:
     return cutout
 
 
+def _read_event_cutout(scan: Scan, f_lo: float, f_hi: float, data_dir: str | os.PathLike | None,
+                       data_array: DataArray | None) -> DataArray | None:
+    """Read a scan's channels between f_lo and f_hi (MHz) into memory; None if outside its band."""
+    i_a = int(round((f_lo - scan.fch1) / scan.foff))
+    i_b = int(round((f_hi - scan.fch1) / scan.foff))
+    chan_lo = max(0, min(i_a, i_b))
+    chan_hi = min(scan.n_chan, max(i_a, i_b) + 1)
+    if chan_hi <= chan_lo:
+        return None
+
+    from .io.load_data import load_data
+    ds = data_array if data_array is not None else load_data(scan.resolve_path(data_dir))
+    try:
+        cutout = ds.sel({'frequency': slice(chan_lo, chan_hi)}, space='cpu')
+        cutout.data = np.array(cutout.data)   # Own the data, so the file can be closed
+    finally:
+        if data_array is None:
+            ds.close()
+    return cutout
+
+
+def _shared_clim(cutouts: list[DataArray | None], beam_ids: list[int], percentile: tuple[float, float],
+                 plot_kwargs: dict) -> tuple[float, float] | None:
+    """Colour limits (vmin, vmax) from the percentiles of all cutouts together, as plotted."""
+    transform = plot_kwargs.get('transform', plot_kwargs.get('apply_transform'))
+    images = [
+        _prepare_image(
+            cutout, beam_id, _resolve_fbin(plot_kwargs.get('fbin'), cutout.shape[-1]),
+            plot_kwargs.get('fbin_func', 'max'), transform, plot_kwargs.get('log', False),
+        ).ravel()
+        for cutout, beam_id in zip(cutouts, beam_ids) if cutout is not None
+    ]
+    if not images:
+        return None
+    lo, hi = np.nanpercentile(np.concatenate(images), percentile)
+    return float(lo), float(hi)
+
+
+def _event_panel_title(idx: int, scan: Scan, matched_hit: pd.Series | None, t0_mjd: float) -> str:
+    """Title of one plot_event panel: ON/OFF, source, time since the first scan, matched hit."""
+    title = f"{'ON' if scan.is_on else 'OFF'} [{idx}] {scan.source} (+{(scan.tstart - t0_mjd) * 86400.0:.0f} s)"
+    if matched_hit is not None and 'snr' in matched_hit.index and 'drift_rate' in matched_hit.index:
+        title += f" | SNR={float(matched_hit['snr']):.1f}, dr={float(matched_hit['drift_rate']):.3f} Hz/s"
+    return title
+
+
 def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
                padding: int = 128, data_arrays: list[DataArray] | None = None,
                data_dir: str | os.PathLike | None = None, xaxis: str = 'frequency',
@@ -929,8 +1006,6 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
         ValueError: If scans or events are empty, data_arrays does not match scans, or
             event_id is not found.
     """
-    from .io.load_data import load_data
-
     if len(scans) == 0:
         raise ValueError("plot_event: scans list is empty")
     if events is None or len(events) == 0:
@@ -969,61 +1044,31 @@ def plot_event(events: pd.DataFrame, scans: list[Scan], event_id: int = 0,
     # Read all cutouts first, so share_clim can set one colour scale before drawing
     cutouts = []
     for idx, scan in enumerate(scans):
-        i_a = int(round((f_win_lo - scan.fch1) / scan.foff))
-        i_b = int(round((f_win_hi - scan.fch1) / scan.foff))
-        chan_lo = max(0, min(i_a, i_b))
-        chan_hi = min(scan.n_chan, max(i_a, i_b) + 1)
-        if chan_hi <= chan_lo:
-            cutouts.append(None)   # Event window falls outside this scan's band
-            continue
-
-        owned = data_arrays is None
-        ds = data_arrays[idx] if not owned else load_data(scan.resolve_path(data_dir))
-        try:
-            cutout = ds.sel({'frequency': slice(chan_lo, chan_hi)}, space='cpu')
-            cutout.data = np.array(cutout.data)   # Own the data, so the file can be closed
-        finally:
-            if owned:
-                ds.close()
-        if idx not in matched_by_scan and cutout.data.ndim == 3 and beam_ids[idx] >= cutout.shape[1]:
-            beam_ids[idx] = 0
-        if normalize:
-            cutout = _normalize_cutout_snr(cutout, beam_ids[idx])
+        cutout = _read_event_cutout(scan, f_win_lo, f_win_hi, data_dir,
+                                    data_array=None if data_arrays is None else data_arrays[idx])
+        if cutout is not None:
+            if idx not in matched_by_scan and cutout.data.ndim == 3 and beam_ids[idx] >= cutout.shape[1]:
+                beam_ids[idx] = 0
+            if normalize:
+                cutout = _normalize_cutout_snr(cutout, beam_ids[idx])
         cutouts.append(cutout)
 
     show_colorbar = kwargs.pop('show_colorbar', True)
     if share_clim and percentile is not None:
-        fbin_opt = kwargs.get('fbin', None)
-        fbin_func_opt = kwargs.get('fbin_func', 'max')
-        transform_opt = kwargs.get('transform', kwargs.get('apply_transform'))
-        stack = [
-            _prepare_image(
-                co, b, _resolve_fbin(fbin_opt, co.shape[-1]), fbin_func_opt,
-                transform_opt, kwargs.get('log', False),
-            ).ravel()
-            for co, b in zip(cutouts, beam_ids) if co is not None
-        ]
-        if stack:
-            lo, hi = np.nanpercentile(np.concatenate(stack), percentile)
-            kwargs.setdefault('vmin', float(lo))
-            kwargs.setdefault('vmax', float(hi))
+        clim = _shared_clim(cutouts, beam_ids, percentile, kwargs)
+        if clim is not None:
+            kwargs.setdefault('vmin', clim[0])
+            kwargs.setdefault('vmax', clim[1])
         percentile = None
 
     im = None
     t_cadence0 = scans[0].tstart
     for idx, (scan, cutout) in enumerate(zip(scans, cutouts)):
         ax = axes[idx]
-        tag = 'ON' if scan.is_on else 'OFF'
-        dt_rel = (scan.tstart - t_cadence0) * 86400.0
-        panel_title = f"{tag} [{idx}] {scan.source} (+{dt_rel:.0f} s)"
-        if idx in matched_by_scan:
-            m = matched_by_scan[idx]
-            if 'snr' in m.index and 'drift_rate' in m.index:
-                panel_title += f" | SNR={float(m['snr']):.1f}, dr={float(m['drift_rate']):.3f} Hz/s"
-        ax.set_title(panel_title.strip(), loc='left', fontsize=9.5)
+        ax.set_title(_event_panel_title(idx, scan, matched_by_scan.get(idx), t_cadence0),
+                     loc='left', fontsize=9.5)
         if cutout is None:
-            ax.text(0.5, 0.5, "Event frequency outside this scan's band",
-                    transform=ax.transAxes, ha='center', va='center')
+            _note(ax, "Event frequency outside this scan's band")
             continue
 
         imshow_waterfall(
@@ -1111,12 +1156,86 @@ def plot_waterfall_and_dedopp(waterfall: DataArray, dedopp: DataArray, ddsk: Dat
         for ax in axes:
             overlay_hits(hits, ax=ax, show_extent=True)
 
-    if title is not None:
-        fig.suptitle(title, fontsize=11)
-        fig.tight_layout(rect=[0, 0, 1, 0.94])
-    else:
-        fig.tight_layout()
+    _finish_figure(fig, title)
     return fig, tuple(axes)
+
+
+def _finite_column(hits: pd.DataFrame, col: str) -> np.ndarray:
+    """Finite values of a hit table column."""
+    values = _hit_column(hits, col)
+    return values[np.isfinite(values)]
+
+
+def _histogram(ax: Axes, values: np.ndarray, color: str) -> None:
+    """Histogram with a bin count that grows with the number of values."""
+    n_bins = min(40, max(5, int(np.sqrt(values.size)) + 2))
+    ax.hist(values, bins=n_bins, color=color, edgecolor='white', alpha=0.85)
+
+
+def _plot_snr_histogram(ax: Axes, hits: pd.DataFrame) -> None:
+    """S/N distribution (log count) with the median marked."""
+    if 'snr' in hits.columns:
+        snr = _finite_column(hits, 'snr')
+        if snr.size > 0:
+            _histogram(ax, snr, 'steelblue')
+            ax.set_yscale('log')
+            med_snr = float(np.median(snr))
+            ax.axvline(med_snr, color='darkorange', ls='--', lw=1.2, label=f"median={med_snr:.1f}")
+            ax.legend(fontsize=8)
+    else:
+        _note(ax, "Missing snr column")
+    ax.set_xlabel("S/N")
+    ax.set_ylabel("Count")
+    ax.set_title("S/N distribution", fontsize=10)
+
+
+def _plot_drift_histogram(ax: Axes, hits: pd.DataFrame) -> None:
+    """Drift rate distribution with a line at zero drift."""
+    if 'drift_rate' in hits.columns:
+        drift = _finite_column(hits, 'drift_rate')
+        if drift.size > 0:
+            _histogram(ax, drift, 'teal')
+            ax.axvline(0.0, color='crimson', ls=':', lw=1.2, label="0 Hz/s")
+            ax.legend(fontsize=8)
+    else:
+        _note(ax, "Missing drift_rate column")
+    ax.set_xlabel("Drift rate (Hz/s)")
+    ax.set_ylabel("Count")
+    ax.set_title("Drift rate distribution", fontsize=10)
+
+
+def _plot_sk_or_boxcar(ax: Axes, hits: pd.DataFrame) -> None:
+    """Spectral kurtosis (hit_sk, else ddsk) vs S/N, or boxcar_size vs S/N without SK columns."""
+    y_col = next((col for col in ('hit_sk', 'ddsk', 'boxcar_size') if col in hits.columns), None)
+    if y_col is None or 'snr' not in hits.columns:
+        _note(ax, "No SK / boxcar columns")
+        return
+
+    snr, y = _hit_column(hits, 'snr'), _hit_column(hits, y_col)
+    ok = np.isfinite(snr) & np.isfinite(y) & (snr > 0)
+    ax.set_xlabel("S/N")
+    ax.set_ylabel(y_col)
+    if y_col == 'boxcar_size':
+        ok &= y > 0
+        ax.set_title("Boxcar width vs S/N", fontsize=10)
+    else:
+        ax.axhline(1.0, color='gray', ls='--', lw=1.0, alpha=0.7)
+        ax.set_title(f"{y_col} vs S/N", fontsize=10)
+    if not ok.any():
+        return
+
+    if y_col != 'boxcar_size' and 'screen_pass' in hits.columns:
+        passed = bool_column(hits, 'screen_pass')
+        for sel, size, color, alpha, label in ((ok & ~passed, 18, 'crimson', 0.7, 'Screened out'),
+                                               (ok & passed, 22, 'seagreen', 0.85, 'Pass')):
+            if sel.any():
+                ax.scatter(snr[sel], y[sel], s=size, c=color, alpha=alpha, label=label)
+        ax.legend(fontsize=8)
+    else:
+        ax.scatter(snr[ok], y[ok], s=18, c='slateblue', alpha=0.8)
+    ax.set_xscale('log')
+    if np.min(y[ok]) > 0:
+        ax.set_yscale('log')
 
 
 def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (12, 8),
@@ -1125,7 +1244,7 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
 
     Panels:
       - Top-left: Frequency vs drift rate scatter colored by S/N.
-      - Top-right: S/N distribution (log count) with median & max markers.
+      - Top-right: S/N distribution (log count) with a median marker.
       - Bottom-left: Drift rate distribution with zero-drift reference line.
       - Bottom-right: Spectral kurtosis (``hit_sk`` or ``ddsk``) vs S/N
         (or ``boxcar_size`` vs S/N if SK columns are absent).
@@ -1141,96 +1260,17 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
     fig, axes = plt.subplots(2, 2, figsize=figsize)
     if hits is None or len(hits) == 0:
         for ax in axes.ravel():
-            ax.text(0.5, 0.5, "No hits", transform=ax.transAxes, ha='center', va='center')
-        if title:
-            fig.suptitle(title, fontsize=12)
-        fig.tight_layout()
-        return fig, axes
-
-    # 1. Frequency vs drift rate
-    if 'f_start' in hits.columns and 'drift_rate' in hits.columns:
-        plot_hits(hits, ax=axes[0, 0], log_color=True)
+            _note(ax, "No hits")
     else:
-        axes[0, 0].text(0.5, 0.5, "Missing f_start / drift_rate", transform=axes[0, 0].transAxes, ha='center', va='center')
-    axes[0, 0].set_title("Hits in (frequency, drift rate)", fontsize=10)
-
-    # 2. SNR histogram
-    ax_snr = axes[0, 1]
-    if 'snr' in hits.columns:
-        snr = hits['snr'].to_numpy(dtype='float64')
-        snr = snr[np.isfinite(snr)]
-        if snr.size > 0:
-            n_bins = min(40, max(5, int(np.sqrt(snr.size)) + 2))
-            ax_snr.hist(snr, bins=n_bins, color='steelblue', edgecolor='white', alpha=0.85)
-            ax_snr.set_yscale('log')
-            med_snr = float(np.median(snr))
-            ax_snr.axvline(med_snr, color='darkorange', ls='--', lw=1.2, label=f"median={med_snr:.1f}")
-            ax_snr.legend(fontsize=8)
-    else:
-        ax_snr.text(0.5, 0.5, "Missing snr column", transform=ax_snr.transAxes, ha='center', va='center')
-    ax_snr.set_xlabel("S/N")
-    ax_snr.set_ylabel("Count")
-    ax_snr.set_title("S/N distribution", fontsize=10)
-
-    # 3. Drift rate histogram
-    ax_dr = axes[1, 0]
-    if 'drift_rate' in hits.columns:
-        dr = hits['drift_rate'].to_numpy(dtype='float64')
-        dr = dr[np.isfinite(dr)]
-        if dr.size > 0:
-            n_bins = min(40, max(5, int(np.sqrt(dr.size)) + 2))
-            ax_dr.hist(dr, bins=n_bins, color='teal', edgecolor='white', alpha=0.85)
-            ax_dr.axvline(0.0, color='crimson', ls=':', lw=1.2, label="0 Hz/s")
-            ax_dr.legend(fontsize=8)
-    else:
-        ax_dr.text(0.5, 0.5, "Missing drift_rate column", transform=ax_dr.transAxes, ha='center', va='center')
-    ax_dr.set_xlabel("Drift rate (Hz/s)")
-    ax_dr.set_ylabel("Count")
-    ax_dr.set_title("Drift rate distribution", fontsize=10)
-
-    # 4. SK vs SNR (or boxcar_size fallback)
-    ax_sk = axes[1, 1]
-    sk_col = 'hit_sk' if 'hit_sk' in hits.columns else ('ddsk' if 'ddsk' in hits.columns else None)
-    if sk_col is not None and 'snr' in hits.columns:
-        x_vals = hits['snr'].to_numpy(dtype='float64')
-        y_vals = hits[sk_col].to_numpy(dtype='float64')
-        fin = np.isfinite(x_vals) & np.isfinite(y_vals) & (x_vals > 0)
-        if 'screen_pass' in hits.columns and fin.any():
-            sp = hits['screen_pass'].to_numpy(dtype=bool)
-            if (fin & ~sp).any():
-                ax_sk.scatter(x_vals[fin & ~sp], y_vals[fin & ~sp], s=18, c='crimson', alpha=0.7, label='Screened out')
-            if (fin & sp).any():
-                ax_sk.scatter(x_vals[fin & sp], y_vals[fin & sp], s=22, c='seagreen', alpha=0.85, label='Pass')
-            ax_sk.legend(fontsize=8)
-        elif fin.any():
-            ax_sk.scatter(x_vals[fin], y_vals[fin], s=18, c='slateblue', alpha=0.8)
-        ax_sk.axhline(1.0, color='gray', ls='--', lw=1.0, alpha=0.7)
-        if fin.any():
-            ax_sk.set_xscale('log')
-            if np.min(y_vals[fin]) > 0:
-                ax_sk.set_yscale('log')
-        ax_sk.set_xlabel("S/N")
-        ax_sk.set_ylabel(sk_col)
-        ax_sk.set_title(f"{sk_col} vs S/N", fontsize=10)
-    elif 'boxcar_size' in hits.columns and 'snr' in hits.columns:
-        x_vals = hits['snr'].to_numpy(dtype='float64')
-        y_vals = hits['boxcar_size'].to_numpy(dtype='float64')
-        fin = np.isfinite(x_vals) & np.isfinite(y_vals) & (x_vals > 0) & (y_vals > 0)
-        if fin.any():
-            ax_sk.scatter(x_vals[fin], y_vals[fin], s=18, c='slateblue', alpha=0.8)
-            ax_sk.set_xscale('log')
-            ax_sk.set_yscale('log')
-        ax_sk.set_xlabel("S/N")
-        ax_sk.set_ylabel("boxcar_size")
-        ax_sk.set_title("Boxcar width vs S/N", fontsize=10)
-    else:
-        ax_sk.text(0.5, 0.5, "No SK / boxcar columns", transform=ax_sk.transAxes, ha='center', va='center')
-
-    if title:
-        fig.suptitle(title, fontsize=12)
-        fig.tight_layout(rect=[0, 0, 1, 0.96])
-    else:
-        fig.tight_layout()
+        if 'f_start' in hits.columns and 'drift_rate' in hits.columns:
+            plot_hits(hits, ax=axes[0, 0], log_color=True)
+        else:
+            _note(axes[0, 0], "Missing f_start / drift_rate")
+        axes[0, 0].set_title("Hits in (frequency, drift rate)", fontsize=10)
+        _plot_snr_histogram(axes[0, 1], hits)
+        _plot_drift_histogram(axes[1, 0], hits)
+        _plot_sk_or_boxcar(axes[1, 1], hits)
+    _finish_figure(fig, title, fontsize=12, top=0.96)
     return fig, axes
 
 
@@ -1256,17 +1296,13 @@ def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (1
 
     fig, (ax_bar, ax_sc) = plt.subplots(1, 2, figsize=figsize)
     if len(hits) == 0:
-        ax_bar.text(0.5, 0.5, "No hits", transform=ax_bar.transAxes, ha='center', va='center')
-        ax_sc.text(0.5, 0.5, "No hits", transform=ax_sc.transAxes, ha='center', va='center')
-        if title:
-            fig.suptitle(title, fontsize=11)
-            fig.tight_layout(rect=[0, 0, 1, 0.94])
-        else:
-            fig.tight_layout()
+        _note(ax_bar, "No hits")
+        _note(ax_sc, "No hits")
+        _finish_figure(fig, title)
         return fig, (ax_bar, ax_sc)
 
-    flags = hits['screen_flags'].to_numpy(dtype='int64')
-    sp = hits['screen_pass'].to_numpy(dtype=bool)
+    flags = hits['screen_flags'].fillna(0).to_numpy(dtype='int64')
+    sp = bool_column(hits, 'screen_pass')
     names = ['PASSED'] + list(SCREEN_FLAGS.keys())
     counts = [int(sp.sum())] + [int(((flags & bit) != 0).sum()) for bit in SCREEN_FLAGS.values()]
     colors = ['seagreen'] + ['indianred'] * len(SCREEN_FLAGS)
@@ -1294,11 +1330,7 @@ def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (1
     ax_sc.legend(fontsize=8.5)
     ax_sc.set_title("Screened hits in (frequency, drift rate)", fontsize=10)
 
-    if title:
-        fig.suptitle(title, fontsize=11)
-        fig.tight_layout(rect=[0, 0, 1, 0.94])
-    else:
-        fig.tight_layout()
+    _finish_figure(fig, title)
     return fig, (ax_bar, ax_sc)
 
 
@@ -1317,25 +1349,23 @@ def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[f
     Returns:
         (fig, axes): Matplotlib figure and tuple ``(ax_fd, ax_prop)``.
     """
+    is_empty = labeled_hits is None or len(labeled_hits) == 0
+    if not is_empty:
+        required = {'is_event', 'is_rfi', 'rfi_reason', 'f_start', 'drift_rate'}
+        missing = required - set(labeled_hits.columns)
+        if missing:
+            raise ValueError(f"plot_cadence_diagnostics missing required columns {sorted(missing)}")
+
     fig, (ax_fd, ax_prop) = plt.subplots(1, 2, figsize=figsize)
-    if labeled_hits is None or len(labeled_hits) == 0:
-        for ax in (ax_fd, ax_prop):
-            ax.text(0.5, 0.5, "No hits", transform=ax.transAxes, ha='center', va='center')
-        if title:
-            fig.suptitle(title, fontsize=11)
-            fig.tight_layout(rect=[0, 0, 1, 0.94])
-        else:
-            fig.tight_layout()
+    if is_empty:
+        _note(ax_fd, "No hits")
+        _note(ax_prop, "No hits")
+        _finish_figure(fig, title)
         return fig, (ax_fd, ax_prop)
 
-    required = {'is_event', 'is_rfi', 'rfi_reason', 'f_start', 'drift_rate'}
-    missing = required - set(labeled_hits.columns)
-    if missing:
-        raise ValueError(f"plot_cadence_diagnostics missing required columns {sorted(missing)}")
-
     df = labeled_hits
-    categories = np.where(df['is_event'].to_numpy(dtype=bool), 'event',
-                          np.where(df['is_rfi'].to_numpy(dtype=bool),
+    categories = np.where(bool_column(df, 'is_event'), 'event',
+                          np.where(bool_column(df, 'is_rfi'),
                                    df['rfi_reason'].astype(str).to_numpy(), 'unmatched_on'))
     styles = [
         ('off_scan', 'lightgray', 'o', 12, 0.5),
@@ -1379,21 +1409,5 @@ def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[f
     ax_prop.set_title(f"Signal property space ({y_prop_label} vs drift)", fontsize=10)
     ax_prop.legend(fontsize=8, loc='best')
 
-    if title:
-        fig.suptitle(title, fontsize=11)
-        fig.tight_layout(rect=[0, 0, 1, 0.94])
-    else:
-        fig.tight_layout()
+    _finish_figure(fig, title)
     return fig, (ax_fd, ax_prop)
-
-
-def _resolve_scan_path(scan, data_dir):
-    """Path to a scan's file, looked up in data_dir if it has moved."""
-    if hasattr(scan, 'resolve_path'):
-        return scan.resolve_path(data_dir)
-    path = scan.filename
-    if data_dir is not None:
-        candidate = os.path.join(os.fspath(data_dir), os.path.basename(path))
-        if os.path.exists(candidate):
-            path = candidate
-    return path

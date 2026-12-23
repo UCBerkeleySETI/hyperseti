@@ -58,11 +58,12 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         or channel_idx_a == channel_idx_b
 
     is dropped. When ``track_duration`` and ``f_step_hz`` are given, weaker
-    wide-boxcar hits (``boxcar_b >= max(boxcar_a, track_overlap_min_boxcar)``)
-    whose linear time-frequency drift track overlaps the stronger hit's footprint
-    (within half the combined boxcar width plus 1 channel) are also dropped. This
-    removes sidelobe duplicates created when a wide boxcar at a steep drift rate
-    (often pinned at ``±max_drift``) sweeps across a bright signal.
+    wide-boxcar hits (``boxcar_b >= track_overlap_min_boxcar``) whose linear
+    time-frequency drift track passes within ``boxcar_a + boxcar_b + 1`` channels of
+    the stronger hit's track are also dropped. This removes sidelobe duplicates
+    created when a wide boxcar at a steep drift rate (often pinned at
+    ``±max_drift``) sweeps across a bright signal. Weaker narrow hits are kept, so a
+    narrowband signal that crosses strong wide RFI is not lost.
 
     Args:
         hitlist (pd.DataFrame): Hits with ``snr``, ``driftrate_idx``, ``channel_idx``
@@ -117,7 +118,9 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
     order = np.lexsort((cidx, beam))
     cidx_s, didx_s, box_s = cidx[order], didx[order], box[order]
     c_end_s = c_end[order] if use_track_overlap else None
-    radius = int(box.max()) + 1 + max_shift
+    # Furthest apart two matching hits can start: the tolerance, plus (for tracks that
+    # drift in opposite directions and meet at the end) both of their drifts
+    radius = 2 * int(box.max()) + 1 + 2 * max_shift if use_track_overlap else int(box.max()) + 1
     beam_gap = int(cidx.max() - cidx.min()) + 2 * radius + 1
     key = beam[order] * beam_gap + (cidx_s - cidx.min())
     lo = np.searchsorted(key, key - radius, side='left')
@@ -144,10 +147,8 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
             d1 = c_end_s[a:b] - c_end_s[s]
             min_dist = np.where(d0 * d1 <= 0, 0.0, np.minimum(np.abs(d0), np.abs(d1)))
             overlap_tol = (box_s[a:b] + box_s[s]) + 1.0
-            wide_enough = (box_s[a:b] >= int(track_overlap_min_boxcar)) | (
-                int(box_s[s]) >= int(track_overlap_min_boxcar)
-            )
-            matched |= wide_enough & (min_dist <= overlap_tol)
+            is_wide = box_s[a:b] >= int(track_overlap_min_boxcar)
+            matched |= is_wide & (min_dist <= overlap_tol)
         alive[a:b] &= ~matched
 
     hits = hitlist.iloc[keep].copy()

@@ -140,7 +140,7 @@ def sumthreshold(data_array: DataArray, axes: str = 'frequency', threshold: floa
         Boolean channel mask (True = flagged): (N_channel,) for one beam, else
         (N_beam, N_channel), on the data's backend.
     """
-    from ..normalize import moving_median_bandpass
+    from ..normalize import MAD_TO_STD, moving_median_bandpass
 
     data = data_array.data
     xp = array_module(data)
@@ -160,7 +160,7 @@ def sumthreshold(data_array: DataArray, axes: str = 'frequency', threshold: floa
             out[b] = True
             continue
         med = xp.median(vals)
-        sigma = 1.4826 * xp.median(xp.abs(vals - med))
+        sigma = MAD_TO_STD * xp.median(xp.abs(vals - med))
         if not bool(sigma > 0):
             logger.warning("sumthreshold: zero noise estimate; no channels flagged")
             continue

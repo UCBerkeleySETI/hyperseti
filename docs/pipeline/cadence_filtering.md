@@ -76,7 +76,7 @@ $[\min(i_0, i_1), \max(i_0, i_1)]$.
 
 ### 2. Forward ON-scan extrapolation
 
-Starting from each candidate hit $(f_0, \dot{f}_0)$ in the first ON scan (which must be scan 0), the algorithm
+Starting from each candidate hit $(f_0, \dot{f}_0)$ in the first ON scan, the algorithm
 extrapolates its linear trajectory to the start time $t_s$ of every ON scan:
 
 $$f_{\text{exp}}(t_s) = f_0 + \dot{f}_0 (t_s - t_0)$$
@@ -101,6 +101,12 @@ and widens it by `wiggle_off` channels on either side to $[\text{lo} - \text{wig
 Using a sorted interval index (`_ScanChannelIndex`), it counts how many hits in each scan have a drift interval
 overlapping that widened band. The candidate is accepted as an event only if every ON scan has count 1 and every
 OFF scan has count 0.
+
+Comb blanking (`hitsearch.comb_blanking`, on in the `cadence` preset) keeps one hit per frequency comb. The other
+teeth of an OFF-scan comb are therefore rebuilt from its `comb_f_min`, `comb_f_max`, and `comb_spacing_hz` columns, and
+each one counts as an OFF hit. The widened band covers all the channels that a signal drifts through during the
+cadence, so an OFF comb with a spacing narrower than this band vetoes every candidate within its span. Dense packs
+without a regular spacing cannot be rebuilt.
 
 ### Limitations of box-overlap vetoing
 
@@ -265,6 +271,13 @@ teeth in the comb often appear in OFF scans.
 4. It ranks valid combs (those with at least `comb_min_size` distinct teeth) by member count, breaks ties toward
    smaller $s$, and assigns tracks to combs greedily.
 
+In a crowded band, unrelated tracks often line up by accident. `find_frequency_combs` therefore estimates the
+probability that a track lies on such a comb by chance, from the density of nearby tracks with a similar drift rate
+and spectral kurtosis, and discards combs for which it exceeds `comb_max_chance` (default 0.01). Two tracks always
+define a lattice, so only the teeth beyond the first two count as evidence. Three teeth are enough in a quiet band,
+but a band crowded with tracks at the same drift rate needs four or more. If the spacing
+is listed in `comb_spacings_hz`, one track defines the lattice, so every tooth but the first counts. Set `comb_max_chance=None` to accept every comb with `comb_min_size` teeth.
+
 Any comb containing at least one OFF-contaminated track vetoes all its member tracks as `comb_rfi`, including
 ON-only teeth. Purely ON-only multi-tone signals, such as a spacecraft carrier and its two modulation
 sidebands, are preserved unless you explicitly configure `max_on_only_comb_size`.
@@ -288,7 +301,8 @@ Every hit receives a diagnostic status (`rfi_reason`). The statuses, in order of
 
 1. `off_scan`: the hit belongs to an OFF scan.
 2. `zero_drift`: the hit is an ON hit with $|\dot{f}| \le \text{zero\_drift\_tol}$.
-3. `off_match`: the hit belongs to an OFF-contaminated track or matched an OFF hit in the pre-filter.
+3. `off_match`: the hit belongs to an OFF-contaminated track or matched an OFF hit in the pre-filter, or a tooth of a comb that
+   comb blanking reduced to one OFF hit.
 4. `comb_rfi`: the hit belongs to an OFF-contaminated frequency comb (or an oversized ON-only comb).
 5. `property_rfi`: the hit belongs to an OFF-contaminated property cluster.
 6. `too_many_on_hits`: the hit belongs to a track that exceeds `max_hits_per_on_scan`.
@@ -303,10 +317,10 @@ The table below compares the two methods.
 
 | Aspect | `seticore` | `hdbscan` |
 |---|---|---|
-| Trajectory comparison | Forward extrapolation from scan 0 to scan start times | Symmetric pairwise comparison at time midpoints |
+| Trajectory comparison | Forward extrapolation from the first ON scan to scan start times | Symmetric pairwise comparison at time midpoints |
 | Accelerating signals ($\ddot{f} \neq 0$) | Needs larger `drift_tol` / `wiggle_on` | Zero midpoint bias for constant $\ddot{f}$ |
 | Crossing OFF hits (different drift / SK) | Vetoes ON track if drift paths overlap in channel window | Separated into distinct tracks; no false veto |
-| Multi-beam isolation | Isolates ON matches and OFF vetoes per `beam_idx` | Clusters across all hits unless `beam_idx` is added to features |
+| Multi-beam isolation | Isolates ON matches and OFF vetoes per `beam_idx` | Labels each `beam_idx` separately |
 | Spectral kurtosis & extra features | Not used | Used in track clustering, combs, and property clustering |
 | Non-local RFI (combs, property clusters) | Not detected | Vetoed via Stage 2 combs and Stage 3 property HDBSCAN |
 | Hit-level diagnostics | Returns surviving event rows only | `label_hits()` annotates every hit with cluster, comb, and `rfi_reason` |

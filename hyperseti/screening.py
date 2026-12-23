@@ -93,6 +93,61 @@ _FLOAT_PARAMS = (
 _BOOL_PARAMS = ('drop_zero_drift', 'reject')
 
 
+# Keys a rule set and a region may hold
+_RULE_SET_KEYS = {'name', 'telescope', 'defaults', 'regions', 'multibeam', 'description'}
+_REGION_KEYS = {*DEFAULT_PARAMS, 'name', 'telescope', 'f_lo', 'f_hi'}
+
+
+def check_telescope(tel) -> None:
+    """ Check a telescope name, sigproc ID, or list of these
+
+    Args:
+        tel (str, int, list, tuple or None): telescope(s) as given in a rule set, a carrier
+            catalog or the config. None is allowed.
+
+    Raises:
+        ValueError: If a name is not in coarse_channel.TELESCOPE_IDS.
+    """
+    for t in tel if isinstance(tel, (list, tuple)) else [tel]:
+        _parse_tel_id(t)
+
+
+def _multibeam_params(mb: dict | None) -> dict:
+    """ A rule set's multibeam section with defaults filled in (ValueError if it is invalid) """
+    if mb is not None and not isinstance(mb, dict):
+        raise ValueError(f"multibeam section must be a mapping, got {type(mb).__name__}")
+    params = {**MULTIBEAM_DEFAULTS, **(mb or {})}
+    unknown = set(params) - set(MULTIBEAM_DEFAULTS)
+    if unknown:
+        raise ValueError(f"Unknown multibeam rule parameters {sorted(unknown)} "
+                         f"(known: {sorted(MULTIBEAM_DEFAULTS)})")
+    if params['min_beams'] is not None and int(params['min_beams']) < 2:
+        raise ValueError("multibeam min_beams must be >= 2")
+    return params
+
+
+def _check_rule_set(rules: object, source: str) -> dict:
+    """ Return a rule set after checking its structure; ``source`` names it in errors """
+    if not isinstance(rules, dict):
+        raise ValueError(f"{source} must be a mapping, got {type(rules).__name__}")
+    unknown = set(rules) - _RULE_SET_KEYS
+    if unknown:
+        logger.warning(f"{source}: ignoring unknown key(s) {sorted(map(str, unknown))} "
+                       f"(known: {sorted(_RULE_SET_KEYS)})")
+    if not isinstance(rules.get('defaults') or {}, dict):
+        raise ValueError(f"{source}: defaults must be a mapping")
+    regions = rules.get('regions') or []
+    if not isinstance(regions, (list, tuple)):
+        raise ValueError(f"{source}: regions must be a list")
+    for reg in regions:
+        if not isinstance(reg, dict) or reg.get('f_lo') is None or reg.get('f_hi') is None:
+            raise ValueError(f"{source}: a region needs f_lo and f_hi (MHz), got {reg!r}")
+        check_telescope(reg.get('telescope'))
+    check_telescope(rules.get('telescope'))
+    _multibeam_params(rules.get('multibeam'))
+    return rules
+
+
 def load_rules(rules: dict | str | os.PathLike | list | tuple) -> dict | list[dict]:
     """ Load a rule set from a dict, a YAML file path, or the name of a bundled rule set
 
@@ -107,40 +162,27 @@ def load_rules(rules: dict | str | os.PathLike | list | tuple) -> dict | list[di
     Raises:
         FileNotFoundError: If a path or name matches neither an existing file nor a
             bundled rule set.
+        ValueError: If a rule set is not a mapping, or has an invalid region, multibeam
+            section or telescope.
     """
     if isinstance(rules, dict):
-        return rules
+        return _check_rule_set(rules, f"Rule set '{rules.get('name', 'rules')}'")
     if isinstance(rules, (list, tuple)):
         return [load_rules(r) for r in rules]
     path = os.fspath(rules)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         path = os.path.join(RULES_DIR, path if path.endswith('.yaml') else path + '.yaml')
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         bundled = sorted(f[:-5] for f in os.listdir(RULES_DIR) if f.endswith('.yaml'))
         raise FileNotFoundError(f"Rule set '{rules}' not found (bundled: {bundled})")
     with open(path) as fh:
-        return yaml.safe_load(fh)
+        return _check_rule_set(yaml.safe_load(fh), f"Rule set '{rules}'")
 
 
 def _parse_tel_id(t) -> int | None:
-    """Parse a telescope name or sigproc ID into an int ID, or None if missing/NaN."""
-    if t is None:
+    """Parse a telescope name or sigproc ID into an int ID, or None if missing (None, NaN or blank)."""
+    if t is None or pd.isna(t) or (isinstance(t, str) and not t.strip()):
         return None
-    try:
-        if pd.isna(t):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if isinstance(t, (float, np.floating)):
-        if float(t).is_integer():
-            return int(t)
-        raise ValueError(f"Unknown telescope '{t}'")
-    if isinstance(t, str):
-        s = t.strip()
-        if not s:
-            return None
-        if s.lstrip('+-').isdigit():
-            return int(s)
     return telescope_id(t)
 
 
@@ -294,14 +336,7 @@ def multibeam_coincidence(hits: pd.DataFrame, freq_tol_hz: float = 10.0, drift_t
 
 def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray) -> None:
     """ Multibeam checks from a rule set's multibeam section; adds ``mb_*`` columns, sets flags bits in place """
-    cfg = dict(MULTIBEAM_DEFAULTS)
-    cfg.update(mb or {})
-    unknown = set(cfg) - set(MULTIBEAM_DEFAULTS)
-    if unknown:
-        raise ValueError(f"Unknown multibeam rule parameters {sorted(unknown)} "
-                         f"(known: {sorted(MULTIBEAM_DEFAULTS)})")
-    if cfg['min_beams'] is not None and int(cfg['min_beams']) < 2:
-        raise ValueError("multibeam min_beams must be >= 2")
+    cfg = _multibeam_params(mb)
     n_beams, contrast = multibeam_coincidence(hits, float(cfg['freq_tol_hz']), float(cfg['drift_tol']),
                                               group_by=cfg['group_by'])
     hits['mb_n_beams'] = n_beams
@@ -310,6 +345,48 @@ def _apply_multibeam(hits: pd.DataFrame, mb: dict, flags: np.ndarray) -> None:
         flags[n_beams >= int(cfg['min_beams'])] |= SCREEN_FLAGS['multibeam']
     if cfg['min_snr_contrast'] is not None:
         flags[contrast < float(cfg['min_snr_contrast'])] |= SCREEN_FLAGS['beam_contrast']
+
+
+def _region_params(rules: dict, f_lo_hit: np.ndarray, tel_ids_arr: np.ndarray,
+                   tel_valid: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """ Rule parameters for each hit: the defaults, overridden by matching regions in file order
+
+    Args:
+        rules (dict): rule set.
+        f_lo_hit (np.ndarray): lowest frequency touched by each hit (MHz).
+        tel_ids_arr (np.ndarray): telescope ID of each hit.
+        tel_valid (np.ndarray): False where the telescope is unknown.
+
+    Returns:
+        (params, in_region): one array per parameter in DEFAULT_PARAMS (NaN where a float
+        parameter is unset), and a mask of the hits that lie in any region.
+    """
+    n = len(f_lo_hit)
+    defaults = rules.get('defaults') or {}
+    unknown = set(defaults) - set(DEFAULT_PARAMS)
+    if unknown:
+        logger.warning(f"screen_hits: ignoring unknown rule defaults key(s) {sorted(unknown)}")
+    base = {**DEFAULT_PARAMS, **defaults}
+    params = {k: np.full(n, np.nan if base[k] is None else float(base[k])) for k in _FLOAT_PARAMS}
+    params.update({k: np.full(n, bool(base[k])) for k in _BOOL_PARAMS})
+
+    in_region = np.zeros(n, dtype=bool)
+    for reg in rules.get('regions') or []:
+        unknown = set(reg) - _REGION_KEYS
+        if unknown:
+            logger.warning(f"screen_hits: ignoring unknown region key(s) {sorted(unknown)} "
+                           f"in region {reg.get('name', '<unnamed>')}")
+        sel = (f_lo_hit >= reg['f_lo']) & (f_lo_hit <= reg['f_hi'])
+        if reg.get('telescope') is not None:
+            sel &= _applies_mask(reg['telescope'], tel_ids_arr, tel_valid, n)
+        in_region |= sel
+        for k in _FLOAT_PARAMS:
+            if k in reg:
+                params[k][sel] = np.nan if reg[k] is None else float(reg[k])
+        for k in _BOOL_PARAMS:
+            if k in reg:
+                params[k][sel] = bool(reg[k])
+    return params, in_region
 
 
 def screen_hits(
@@ -340,8 +417,7 @@ def screen_hits(
 
     Raises:
         FileNotFoundError: If a rule set cannot be found (see load_rules).
-        ValueError: If a multibeam section has unknown parameters or min_beams < 2, or a
-            telescope name is unknown.
+        ValueError: If a rule set is invalid (see load_rules) or a telescope name is unknown.
     """
     rules = load_rules(rules)
     if isinstance(rules, list):
@@ -377,46 +453,7 @@ def screen_hits(
         f_lo_hit = np.minimum(f_lo_hit, hits['f_end'].to_numpy(dtype='float64'))
     drift = hits['drift_rate'].to_numpy(dtype='float64')
 
-    # Per-hit parameters: typed vectors initialized from defaults, then matching regions in order
-    base = dict(DEFAULT_PARAMS)
-    defaults = rules.get('defaults', {}) or {}
-    unknown_defaults = set(defaults) - set(DEFAULT_PARAMS)
-    if unknown_defaults:
-        logger.warning(f"screen_hits: ignoring unknown rule defaults key(s) {sorted(unknown_defaults)}")
-    base.update(defaults)
-    params = {}
-    for k in _FLOAT_PARAMS:
-        val = np.nan if base[k] is None else float(base[k])
-        params[k] = np.full(n, val, dtype='float64')
-    for k in _BOOL_PARAMS:
-        params[k] = np.full(n, bool(base[k]), dtype=bool)
-
-    special = np.zeros(n, dtype=bool)
-    known_region_keys = set(DEFAULT_PARAMS) | {'name', 'telescope', 'f_lo', 'f_hi'}
-    for reg in rules.get('regions', []) or []:
-        unknown_reg = set(reg) - known_region_keys
-        if unknown_reg:
-            logger.warning(f"screen_hits: ignoring unknown region key(s) {sorted(unknown_reg)} "
-                           f"in region {reg.get('name', '<unnamed>')}")
-        tel = reg.get('telescope', None)
-        sel = (f_lo_hit >= reg['f_lo']) & (f_lo_hit <= reg['f_hi'])
-        if tel is not None:
-            sel &= _applies_mask(tel, tel_ids_arr, tel_valid, n)
-        if not sel.any():
-            continue
-        special |= sel
-        for k in _FLOAT_PARAMS:
-            if k in reg:
-                params[k][sel] = np.nan if reg[k] is None else float(reg[k])
-        for k in _BOOL_PARAMS:
-            if k in reg:
-                params[k][sel] = bool(reg[k])
-
-    def _col(name):
-        """Column as float64 array, or None if the hit table lacks it."""
-        if name in hits.columns:
-            return hits[name].to_numpy(dtype='float64')
-        return None
+    params, special = _region_params(rules, f_lo_hit, tel_ids_arr, tel_valid)
 
     def _limit(name):
         """(set, limit) for a per-hit parameter: set is False and limit inf where it is None."""
@@ -424,30 +461,27 @@ def screen_hits(
         has = ~np.isnan(v)
         return has, np.where(has, v, np.inf)
 
+    def _check_limit(column, limit, flag, inclusive=True):
+        """Set ``flag`` where ``column`` reaches (or, if not inclusive, exceeds) its limit."""
+        has, lim = _limit(limit)
+        if column not in hits.columns:
+            if n > 0 and has.any():
+                logger.warning(f"screen_hits: no {column} column, skipping {limit} check")
+            return
+        values = hits[column].to_numpy(dtype='float64')
+        bad = has & ((values >= lim) if inclusive else (values > lim))
+        if reject_nan:
+            bad |= has & np.isnan(values)
+        flags[bad] |= SCREEN_FLAGS[flag]
+
     flags[params['reject']] |= SCREEN_FLAGS['region_reject']
-
-    blk = _col('blk_sk')
-    has, lim = _limit('blk_sk_limit')
-    if blk is not None:
-        bad = has & (blk >= lim)
-        if reject_nan:
-            bad |= has & np.isnan(blk)
-        flags[bad] |= SCREEN_FLAGS['blk_sk']
-    elif has.any():
-        logger.warning("screen_hits: no blk_sk column, skipping block SK check")
-
-    hsk = _col('hit_sk')
-    has, lim = _limit('hit_sk_limit')
-    if hsk is not None:
-        bad = has & (hsk >= lim)
-        if reject_nan:
-            bad |= has & np.isnan(hsk)
-        flags[bad] |= SCREEN_FLAGS['hit_sk']
-    elif has.any():
-        logger.warning("screen_hits: no hit_sk column, skipping hit SK check")
+    _check_limit('blk_sk', 'blk_sk_limit', 'blk_sk')
+    _check_limit('hit_sk', 'hit_sk_limit', 'hit_sk')
+    _check_limit('flag_frac', 'max_flag_frac', 'flag_frac', inclusive=False)
 
     has_bb_col = 'in_bb_segment' in hits.columns
-    in_bb = hits['in_bb_segment'].to_numpy(dtype=bool) if has_bb_col else np.zeros(n, dtype=bool)
+    # Tables without block_sk leave NaN here when combined with ones that have it: not flagged
+    in_bb = hits['in_bb_segment'].eq(True).fillna(False).to_numpy(dtype=bool) if has_bb_col else np.zeros(n, dtype=bool)
     has_lo, lo = _limit('zero_drift_low')
     has_hi, hi = _limit('zero_drift_high')
     if not has_bb_col and n > 0 and (has_lo | has_hi).any():
@@ -463,14 +497,6 @@ def screen_hits(
     tol_raw = params['zero_drift_tol']
     tol = np.where(np.isnan(tol_raw), DEFAULT_PARAMS['zero_drift_tol'], tol_raw)
     flags[dz & (np.abs(drift) < tol)] |= SCREEN_FLAGS['zero_drift']
-
-    ff = _col('flag_frac')
-    has, lim = _limit('max_flag_frac')
-    if ff is not None:
-        bad = has & (ff > lim)
-        if reject_nan:
-            bad |= has & np.isnan(ff)
-        flags[bad] |= SCREEN_FLAGS['flag_frac']
 
     if rules.get('multibeam', None) is not None and n > 0 and applies.any():
         if applies.all():

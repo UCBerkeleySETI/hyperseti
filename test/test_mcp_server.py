@@ -429,3 +429,310 @@ def test_search_needs_gpu(monkeypatch, small_h5):
     assert res.is_error and 'GPU' in res.content[0].text
     res_b = call('run_batch_search', paths=[str(small_h5)])
     assert res_b.is_error and 'GPU' in res_b.content[0].text
+
+
+# ---------------------------------------------------------------- paths, queries and outputs
+
+@pytest.fixture
+def rooted(tmp_path, monkeypatch):
+    """Directories (inside, outside) of HYPERSETI_MCP_ROOTS, with a hit table inside."""
+    root, outside = tmp_path / 'root', tmp_path / 'outside'
+    root.mkdir()
+    outside.mkdir()
+    (root / 'hits.csv').write_text(open(VOYAGER_CSV).read())
+    monkeypatch.setenv('HYPERSETI_MCP_ROOTS', str(root))
+    return root, outside
+
+
+def tone_h5(path, seed=1, tone=True):
+    """A small file (16 time steps, 32768 channels), with a drifting tone if ``tone``."""
+    data = np.random.default_rng(seed).normal(100, 5, (16, 1, 2**15)).astype('float32')
+    if tone:
+        data[np.arange(16), 0, 5000 + np.arange(16)] += 100
+    with h5py.File(path, 'w') as h5:
+        d = h5.create_dataset('data', data=data)
+        d.attrs.update({'tstart': 60000.0, 'tsamp': 18.25, 'fch1': 1500.0, 'foff': -2.7939677e-6,
+                        'source_name': 'TEST', 'telescope_id': 6})
+    return str(path)
+
+
+SEARCH = {'max_dd': 1.0, 'threshold': 15}
+
+
+@pytest.mark.parametrize('query', [
+    "@os.system('touch {marker}') == 0",
+    "@hits.to_csv('{marker}') == None",
+    "@df.to_csv('{marker}') == None",
+    "snr.to_csv('{marker}') == None",
+    "snr.__class__ == 1",
+    "__import__('os').system('touch {marker}') == 0",
+    "rfi == '`' or @os.system('touch {marker}') == 0 or rfi == '`'",
+    "snr > '''\n@os.system('touch {marker}')\n'''",
+    "snr[0] > 1",
+    "",
+    "snr",
+    "snr >",
+])
+def test_queries_cannot_run_code(tmp_path, query):
+    from hyperseti.io import HitDatabase
+    import pandas as pd
+    db_path, marker = tmp_path / 'hits.hitdb', tmp_path / 'marker'
+    with HitDatabase(db_path, mode='a') as db:
+        db.add_obs('x', pd.read_csv(VOYAGER_CSV))
+    query = query.replace('{marker}', str(marker))
+    calls = [call('query_database', db_path=str(db_path), query=query),
+             call('read_hits', hits_path=VOYAGER_CSV, query=query)]
+    assert not marker.exists()
+    if query:       # an empty query means no query
+        assert all(res.is_error and 'query' in res.content[0].text for res in calls)
+
+
+@pytest.mark.parametrize('query', [
+    '9**99999999 > snr', '9**9**9 > snr', '((9**32)**32)**32 > snr', "'a' * 10 == 'b'", '[1] * 10 == snr',
+])
+def test_queries_cannot_exhaust_the_server(query):
+    """Constant arithmetic has no size limit in Python, so these could hang the server."""
+    res = call('read_hits', hits_path=VOYAGER_CSV, query=query)
+    assert res.is_error and 'query' in res.content[0].text
+
+
+@pytest.mark.parametrize('query', ['10**(snr / 1000) > 1', 'snr**2 > 10**3', 'snr**-1 < 1'])
+def test_queries_allow_powers(query):
+    assert ok('read_hits', hits_path=VOYAGER_CSV, query=query)['hits']
+
+
+@pytest.mark.parametrize('query, n_expected', [
+    ('snr > 229 and abs(drift_rate) > 0.05', None),
+    ('(snr > 229) & ~(beam_idx == 1)', None),
+    ('f_start * 2 - 1 > 16000 or snr ** 2 < 0', 3),
+    ('channel_idx in [659989, 5]', 1),
+    ('channel_idx not in (659989, 5)', 2),
+    ('not snr < 0', 3),
+    ('8419.5 < f_start < 8419.55', None),
+    ('`odd name` == "a@b `c`"', 1),
+])
+def test_queries_supported(tmp_path, query, n_expected):
+    import pandas as pd
+    hits = pd.read_csv(VOYAGER_CSV)
+    hits['odd name'] = ['a@b `c`', 'x', 'y']
+    path = tmp_path / 'hits.csv'
+    hits.to_csv(path, index=False)
+    if n_expected is None:
+        n_expected = len(hits.query(query))
+    res = ok('read_hits', hits_path=str(path), query=query)
+    assert res['n_selected'] == n_expected
+    assert all('quoted_column' not in c for c in res['columns_available'])
+
+
+def test_roots_cover_every_path_option(rooted):
+    root, outside = rooted
+    (outside / 'cfg.yaml').write_text('dedoppler: {max_dd: 3.0}\n')
+    (outside / 'rules.txt').write_text('name: x\nregions: []\n')
+    (outside / 'flags.yaml').write_text('ranges: []\n')
+    (root / 'link.yaml').symlink_to(outside / 'cfg.yaml')
+    (root / 'cfg.yaml').write_text(f'preprocess: {{preflag: {{file: {outside}/flags.yaml}}}}\n')
+    refused = [
+        call('get_config', config_path=str(root / 'link.yaml')),
+        call('get_config', config_path=str(root / 'cfg.yaml')),
+        call('get_config', set_values={'preprocess.preflag.file': str(outside / 'flags.yaml')}),
+        call('get_config', set_values={'classification.catalogs': ['satellites', str(outside / 'cfg.yaml')]}),
+        call('get_config', overrides={'screening': str(outside / 'rules.txt')}),
+        call('screen_hits', hits_path=str(root / 'hits.csv'), rules=str(outside / 'rules.txt')),
+        call('classify_hits', hits_path=str(root / 'hits.csv'), catalogs=str(outside / 'cfg.yaml')),
+    ]
+    for res in refused:
+        assert res.is_error and 'HYPERSETI_MCP_ROOTS' in res.content[0].text
+    as_preset = ok('get_config', preset=str(outside / 'cfg.yaml'))
+    assert not as_preset['valid'] and 'Unknown preset' in as_preset['errors']
+    # Bundled names are not paths
+    assert ok('get_config', preset='gbt', set_values={'preprocess.preflag.file': 'gbt_known_rfi'})['valid']
+
+
+def test_overrides_are_config_options_only(rooted):
+    _, outside = rooted
+    for overrides in ({'log_output': str(outside / 'x.log')}, {'out_dir': str(outside / 'd')},
+                      {'filename_out': str(outside / 'x.csv')}, {'preset': 'gbt'}):
+        res = ok('get_config', overrides=overrides)
+        assert not res['valid'] and next(iter(overrides)) in res['errors']
+
+
+def test_error_messages_reach_the_client(tmp_path):
+    bad = tmp_path / 'bad.yaml'
+    bad.write_text('a: [1,\nb: }\n')
+    res = ok('get_config', config_path=str(bad))
+    assert not res['valid'] and 'line' in res['errors']
+    data = tone_h5(tmp_path / 'a.h5')
+    res = call('find_cadence_events', data_paths=[data, data], hits_paths=[VOYAGER_CSV] * 2,
+               pattern='AB', method_kwargs={'nope': 1})
+    assert res.is_error and 'nope' in res.content[0].text
+
+
+def test_list_files_symlinks_and_missing_roots(rooted, monkeypatch):
+    root, outside = rooted
+    (outside / 'secret.csv').write_text('a\n1\n')
+    (root / 'out').symlink_to(outside)
+    (root / 'secret.csv').symlink_to(outside / 'secret.csv')
+    (root / 'loop').symlink_to(root)
+    (root / 'self').symlink_to(root / 'self')
+    monkeypatch.setenv('HYPERSETI_MCP_ROOTS', f'{root}{os.pathsep}{root.parent}/missing')
+    res = ok('list_files', recursive=True)
+    assert [f['name'] for f in res['files']] == ['hits.csv'] and res['n_total'] == 1
+    assert res['unreadable'] == [str(root.parent / 'missing')]
+
+
+def test_convert_never_destroys_its_inputs_or_a_database(tmp_path):
+    import pandas as pd
+    from hyperseti.io import HitDatabase
+    data = tone_h5(tmp_path / 'a.h5')
+    hits = tmp_path / 'hits.csv'
+    hits.write_text(open(VOYAGER_CSV).read())
+    db = tmp_path / 'db.h5'
+    with HitDatabase(db, mode='a') as h:
+        h.add_obs('x', pd.read_csv(hits))
+    for out in (db, hits, tmp_path / 'a.h5'):
+        before = out.read_bytes()
+        for overwrite in (False, True):
+            res = call('convert_hits', hits_path=str(hits), data_path=data, to='dat',
+                       output_path=str(out), overwrite=overwrite)
+            assert res.is_error and out.read_bytes() == before
+
+    # A failed conversion keeps the previous output, and leaves no temporary file
+    old = tmp_path / 'old.dat'
+    old.write_text('old')
+    bad_hits = tmp_path / 'bad.csv'
+    bad_hits.write_text('a\n1\n')
+    names = sorted(os.listdir(tmp_path))
+    assert call('convert_hits', hits_path=str(bad_hits), data_path=data, to='dat',
+                output_path=str(old), overwrite=True).is_error
+    assert old.read_text() == 'old' and sorted(os.listdir(tmp_path)) == names
+    ok('convert_hits', hits_path=str(hits), data_path=data, to='dat', output_path=str(old), overwrite=True)
+    assert 'Top_Hit' in old.read_text()
+
+
+def test_annotated_hits_are_not_saved_as_dat(tmp_path):
+    out = tmp_path / 'o.dat'
+    res = call('screen_hits', hits_path=VOYAGER_CSV, output_path=str(out))
+    assert res.is_error and 'convert_hits' in res.content[0].text and not out.exists()
+
+
+def test_cadence_pattern_first_letter_is_on(tmp_path):
+    import pandas as pd
+    files = [tone_h5(tmp_path / f'{i}.h5', seed=i) for i in range(2)]
+    hits = pd.read_csv(VOYAGER_CSV)
+    hits.to_csv(tmp_path / 'on.csv', index=False)
+    hits.iloc[:0].to_csv(tmp_path / 'off.csv', index=False)
+    for pattern in ('AB', 'ab', 'XY'):
+        res = ok('find_cadence_events', data_paths=files, pattern=pattern,
+                 hits_paths=[str(tmp_path / 'on.csv'), str(tmp_path / 'off.csv')])
+        assert [s['role'] for s in res['scans']] == ['ON', 'OFF']
+
+
+def test_summary_is_valid_json_with_infinite_snr(tmp_path):
+    import pandas as pd
+    hits = pd.read_csv(VOYAGER_CSV)
+    hits.loc[0, 'snr'] = np.inf
+    path = tmp_path / 'inf.csv'
+    hits.to_csv(path, index=False)
+    text = call('read_hits', hits_path=str(path), summary_only=True).content[0].text
+    assert 'Infinity' not in text and 'NaN' not in text
+    assert json.loads(text)['summary']['snr']['max'] is None
+
+
+def test_inspect_file_recommends_the_auto_gulp_size(tmp_path):
+    from hyperseti.test_data import voyager_h5
+    assert ok('inspect_file', path=voyager_h5)['recommended_gulp_size'] == 2**18
+
+
+def test_tools_that_write_say_so():
+    async def _run():
+        async with Client(mcp) as client:
+            return (await client.list_tools()).tools
+    for tool in anyio.run(_run):
+        writes = {'overwrite', 'save_path', 'output_path'} & set(tool.input_schema['properties'])
+        assert tool.annotations.read_only_hint == (not writes), tool.name
+        assert tool.annotations.destructive_hint == bool(writes), tool.name
+
+
+def test_parallel_plots_do_not_mix(tmp_path):
+    data = tone_h5(tmp_path / 'a.h5')
+    requests = [{'data_path': data, 'reduce': reduce, 'dpi': 50} for reduce in ('mean', 'max', 'std')] * 2
+
+    async def _run(parallel):
+        out = [None] * len(requests)
+        async with Client(mcp) as client:
+            async def one(i):
+                res = await client.call_tool('plot_spectrum', requests[i])
+                assert not res.is_error, res.content[0].text
+                out[i] = res.content[0].data
+            if parallel:
+                async with anyio.create_task_group() as tg:
+                    for i in range(len(requests)):
+                        tg.start_soon(one, i)
+            else:
+                for i in range(len(requests)):
+                    await one(i)
+        return out
+    serial = anyio.run(_run, False)
+    assert len(set(serial)) == 3
+    assert anyio.run(_run, True) == serial
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_run_search_checks_outputs_before_searching(tmp_path, monkeypatch):
+    data = tone_h5(tmp_path / 'a.h5')
+    db = str(tmp_path / 's.hitdb')
+    assert ok('run_search', path=data, overrides=SEARCH, output_path=db)['n_hits'] >= 1
+    stamps = tmp_path / 'r.stamps.h5'
+    stamps.write_text('keep')
+
+    def _no_search(*args, **kwargs):
+        raise AssertionError('searched before checking the outputs')
+    monkeypatch.setattr('hyperseti.pipeline.search_gulps', _no_search)
+    res = call('run_search', path=data, overrides=SEARCH, output_path=db)
+    assert res.is_error and 'already holds' in res.content[0].text
+    res = call('run_search', path=data, overrides=SEARCH, output_path=str(tmp_path / 'r.csv'),
+               set_values={'output.stamps.enabled': True})
+    assert res.is_error and 'r.stamps.h5 exists' in res.content[0].text
+    assert stamps.read_text() == 'keep'
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_searches_release_gpu_memory(tmp_path):
+    import gc
+    import cupy as cp
+    pool = cp.get_default_memory_pool()
+    gc.collect()
+    pool.free_all_blocks()
+    before = pool.total_bytes()
+    ok('run_search', path=tone_h5(tmp_path / 'a.h5'), overrides=SEARCH)
+    assert pool.total_bytes() - before < 2**22
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_batch_search_output_checks(tmp_path):
+    (tmp_path / 'sub').mkdir()
+    files = [tone_h5(tmp_path / 'a.h5'), tone_h5(tmp_path / 'sub' / 'a.h5', seed=2)]
+    for overwrite in (False, True):
+        res = call('run_batch_search', paths=files, overrides=SEARCH, overwrite=overwrite,
+                   output_path=str(tmp_path / 'b.hitdb'))
+        assert res.is_error and "'a.h5'" in res.content[0].text
+    res = call('run_batch_search', paths=files[:1], overrides=SEARCH, output_path=str(tmp_path / 'b.csv'))
+    assert res.is_error and not (tmp_path / 'b.csv').exists()
+    # Without an output there is nothing to collide
+    assert ok('run_batch_search', paths=files, overrides=SEARCH)['n_succeeded'] == 2
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_search_cadence_keeps_other_observations(tmp_path):
+    import pandas as pd
+    from hyperseti.io import HitDatabase
+    files = [tone_h5(tmp_path / 'on.h5'), tone_h5(tmp_path / 'off.h5', tone=False)]
+    db_out = tmp_path / 'survey.hitdb'
+    with HitDatabase(db_out, mode='a') as db:
+        db.add_obs('earlier', pd.read_csv(VOYAGER_CSV))
+    for overwrite in (False, True):
+        res = ok('search_cadence', paths=files, pattern='AB', overrides=SEARCH, db_out=str(db_out),
+                 overwrite=overwrite)
+        assert res['n_events'] == 1
+        with HitDatabase(db_out) as db:
+            assert set(db.list_obs()) == {'earlier', 'on.h5', 'off.h5'}

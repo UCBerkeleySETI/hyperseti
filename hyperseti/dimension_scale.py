@@ -2,6 +2,7 @@ from __future__ import annotations
 from astropy.units import Unit, Quantity
 from astropy.time import Time, TimeDelta
 import numpy as np
+import operator
 from typing import Any, Callable
 
 def isscalar(x: Any) -> bool:
@@ -30,10 +31,7 @@ def issamelength(a: np.ndarray, b: np.ndarray) -> bool:
     Returns:
         bool: True if len(a) == len(b).
     """
-    if len(a) == len(b):
-        return True
-    else:
-        return False 
+    return len(a) == len(b)
 
 def to_quantity(x: np.ndarray, unit: str | Unit) -> Quantity:
     """ Force x to be astropy.Quantity
@@ -330,65 +328,41 @@ class DimensionScale(object):
         """ Reject NumPy array-function dispatch (NEP 18) cleanly with NotImplemented. """
         return NotImplemented
     
-    def __add__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
-        """ Implement element-wise addition support with unit handling
+    def _add_or_subtract(self, other: DimensionScale | Quantity | float,
+                         op: Callable[[Any, Any], Any]) -> DimensionScale:
+        """ Apply operator.add or operator.sub element-wise, with unit handling
 
-        A scalar shifts the start value; another DimensionScale of the same length adds
-        both start and step values.
+        A scalar shifts the start value; another DimensionScale of the same length is
+        combined with both start and step values.
         """
         if isscalar(other):
             if self.units is None:
                 if isinstance(other, Quantity):
-                    new_val = (self.val_start + other).value
-                    return DimensionScale(self.name, new_val, self.val_step, self.n_step, units=other.unit)
-                return DimensionScale(self.name, self.val_start + other, self.val_step, self.n_step, units=None)
-            other = to_quantity(other, self.units)
-            new_val = (self.val_start + other.value) * self.units
-            return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
+                    new_start = op(self.val_start, other).value
+                    return DimensionScale(self.name, new_start, self.val_step, self.n_step, units=other.unit)
+                return DimensionScale(self.name, op(self.val_start, other), self.val_step, self.n_step, units=None)
+            other_start = to_quantity(other, self.units).value
+            return DimensionScale(self.name, op(self.val_start, other_start), self.val_step, self.n_step,
+                                  units=self.units)
+
+        check_lengths(self, other)
+        other_start, other_step = other.val_start, other.val_step
+        if self.units is None or other.units is None:
+            if self.units != other.units:
+                raise ValueError(f"Incompatible units: {self.units!r} vs {other.units!r}")
         else:
-            check_lengths(self, other)
-            if self.units is None or other.units is None:
-                if self.units != other.units:
-                    raise ValueError(f"Incompatible units: {self.units!r} vs {other.units!r}")
-                return DimensionScale(
-                    self.name, self.val_start + other.val_start,
-                    self.val_step + other.val_step, self.n_step, units=None,
-                )
-            other_val = (other.val_start * other.units).to(self.units).value
-            other_val_step = (other.val_step * other.units).to(self.units).value
-            new_val      = (self.val_start + other_val) * self.units
-            new_val_step = (self.val_step + other_val_step) * self.units
-            return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
+            other_start = (other_start * other.units).to(self.units).value
+            other_step = (other_step * other.units).to(self.units).value
+        return DimensionScale(self.name, op(self.val_start, other_start), op(self.val_step, other_step),
+                              self.n_step, units=self.units)
+
+    def __add__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
+        """ Element-wise addition of a scalar or a DimensionScale of the same length """
+        return self._add_or_subtract(other, operator.add)
 
     def __sub__(self, other: DimensionScale | Quantity | float) -> DimensionScale:
-        """ Implement element-wise subtraction support with unit handling
-
-        A scalar shifts the start value; another DimensionScale of the same length
-        subtracts both start and step values.
-        """
-        if isscalar(other):
-            if self.units is None:
-                if isinstance(other, Quantity):
-                    new_val = (self.val_start - other).value
-                    return DimensionScale(self.name, new_val, self.val_step, self.n_step, units=other.unit)
-                return DimensionScale(self.name, self.val_start - other, self.val_step, self.n_step, units=None)
-            other = to_quantity(other, self.units)
-            new_val = (self.val_start - other.value) * self.units
-            return DimensionScale(self.name, new_val.value, self.val_step, self.n_step, units=new_val.unit)
-        else:
-            check_lengths(self, other)
-            if self.units is None or other.units is None:
-                if self.units != other.units:
-                    raise ValueError(f"Incompatible units: {self.units!r} vs {other.units!r}")
-                return DimensionScale(
-                    self.name, self.val_start - other.val_start,
-                    self.val_step - other.val_step, self.n_step, units=None,
-                )
-            other_val = (other.val_start * other.units).to(self.units).value
-            other_val_step = (other.val_step * other.units).to(self.units).value
-            new_val      = (self.val_start - other_val) * self.units
-            new_val_step = (self.val_step - other_val_step) * self.units
-            return DimensionScale(self.name, new_val.value, new_val_step.value, self.n_step, units=new_val.unit)
+        """ Element-wise subtraction of a scalar or a DimensionScale of the same length """
+        return self._add_or_subtract(other, operator.sub)
 
     def __mul__(self, other: DimensionScale | Quantity | float) -> DimensionScale | Quantity:
         """ Implement element-wise multiplication support with unit handling
@@ -466,14 +440,12 @@ class DimensionScale(object):
               val2: float | Quantity | None=None) -> int | np.ndarray | tuple[int, int]:
         """ Lookup the closest index where DimensionScale equals value 
         
-        Notes:
-            I don't recall why this originally supported val2, but left for legacy reasons.
-
         Args:
             val (float, np.ndarray or Quantity): value(s) to look up. A Quantity is
                 converted to the scale's units; plain numbers are assumed to be in them.
             val2 (float, Quantity or None): optional second scalar value; if given (and val
-                is scalar), the indexes of both are returned.
+                is scalar), the indexes of both are returned, so that [i, j) can be used to
+                slice the range val to val2.
 
         Returns:
             int, np.ndarray or (int, int): nearest index (int64 array for array input), or

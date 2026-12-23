@@ -7,7 +7,9 @@ Voyager carrier near 8419.5427 MHz (channel 659989) and telemetry sidebands
 +/- 8109 channels (~22.66 kHz) either side.
 
 The file is downloaded once from bldata.berkeley.edu and cached in ~/.hyperseti/cache.
-To use a local copy instead, set HYPERSETI_TEST_DATA to a directory containing it.
+To use a local copy instead, set HYPERSETI_VOYAGER_DIR (or HYPERSETI_TEST_DATA) to a
+directory containing it, or put it in ../../seti_benchmarking/voyager (relative to the
+repository root).
 A sigproc .fil copy and a frequency-flipped .h5 copy are generated lazily on demand.
 
 (The original test file, Voyager1.single_coarse.fine_res.h5 from 2016, was hosted on
@@ -16,9 +18,8 @@ blpd0.ssl.berkeley.edu, which is no longer reachable.)
 from types import SimpleNamespace
 import os
 
-import numpy as np
 import h5py
-import hdf5plugin
+import hdf5plugin  # registers the HDF5 compression filters
 from astropy.coordinates import Angle
 from astropy.utils.data import conf, download_file
 from astropy.config.paths import get_cache_dir
@@ -61,9 +62,9 @@ def _find_voyager_file(filename: str, data_dir: str | None = None, download: boo
         val = os.environ.get(env_var)
         if val:
             candidates.append(val)
-    # Check workspace-local seti_benchmarking/voyager relative to package root
-    repo_root = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-    candidates.append(os.path.join(repo_root, 'seti_benchmarking', 'voyager'))
+    # Workspace holding both seti_benchmarking/ and repos/hyperseti/
+    workspace = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+    candidates.append(os.path.join(workspace, 'seti_benchmarking', 'voyager'))
 
     for folder in candidates:
         local = os.path.join(folder, filename)
@@ -83,8 +84,8 @@ def find_voyager_cadence(data_dir: str | None = None, download: bool = True) -> 
     """Return file paths for all 6 scans of the Voyager 1 ABACAD GBT cadence.
 
     Each file is looked for in data_dir, then in the directories named by the
-    HYPERSETI_VOYAGER_DIR and HYPERSETI_TEST_DATA environment variables, then in a
-    seti_benchmarking/voyager directory next to the repository, and otherwise
+    HYPERSETI_VOYAGER_DIR and HYPERSETI_TEST_DATA environment variables, then in
+    ../../seti_benchmarking/voyager relative to the repository root, and otherwise
     downloaded into the astropy cache.
 
     Args:
