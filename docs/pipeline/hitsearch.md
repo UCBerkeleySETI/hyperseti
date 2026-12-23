@@ -95,20 +95,46 @@ Blanking stops early if an iteration finds no new hits, and each hit records the
 
 ```mermaid
 flowchart TD
-    prep["Preprocessed gulp"] --> flag_chk{"flagged_fraction > max_flag_frac?"}
-    flag_chk -->|"Yes"| skip["Skip dedoppler & hitsearch for flagged beam(s)"]
-    flag_chk -->|"No"| iter_start["Iteration blank_count = 1 .. max_iter"]
-    iter_start --> dd["Run dedoppler once on current gulp"]
-    dd --> box["For each boxcar width B: filter/smear_corr -> 3-stage GPU peak finder (max over drift, block-K max, min_fdistance NMS)"]
-    box --> merge["merge_hits across boxcar widths (merge_duplicates)"]
-    merge --> comb{"comb_blanking.enabled?"}
-    comb -->|"Yes"| harvest["harvest_comb_teeth: log-ACF comb detection + steady-ETI exemption gates"]
-    comb -->|"No"| stop_chk
-    harvest --> stop_chk{"New hits found and blank_count < max_iter?"}
-    stop_chk -->|"Yes"| blank["Measure signal_extent and zero hit drift paths (+ padding) in input gulp"]
-    blank --> iter_start
-    stop_chk -->|"No"| own["Concatenate owned hits across gulps"]
-    own --> post["Optional classify_hits & screen_hits -> add_rest_frame (f_corrected) -> write outputs / HitBrowser"]
+    prep(["<b>Preprocessed gulp</b><br/>(T, B, F) in S/N units"])
+    flag_chk{"flagged_fraction<br/>> max_flag_frac?"}
+    skip["<b>Skip gulp / beam(s)</b><br/>bypass dedoppler & hitsearch"]
+
+    subgraph iter_loop ["Iterative blanking loop (blank_count = 1 .. max_iter)"]
+        direction TB
+        dd["<b>Dedoppler</b><br/>run once on current gulp"]
+        box["<b>Boxcar & 3-stage GPU peak finder</b><br/>for each width B: filter/smear_corr → max over drift →<br/>block-K max → min_fdistance NMS"]
+        merge["<b>Merge duplicates</b><br/>merge_hits across boxcar widths"]
+        comb{"comb_blanking<br/>enabled?"}
+        harvest["<b>Comb-aware harvesting</b><br/>log-ACF lattice detection + steady-ETI exemption gates"]
+        stop_chk{"New hits found and<br/>blank_count < max_iter?"}
+        blank["<b>Blank hit drift tracks</b><br/>measure signal_extent & zero tracks (+ padding) in gulp"]
+
+        dd --> box --> merge --> comb
+        comb -->|"Yes"| harvest --> stop_chk
+        comb -->|"No"| stop_chk
+        stop_chk -->|"Yes"| blank --> dd
+    end
+
+    own["<b>Gulp ownership & concat</b><br/>keep hits whose drift midpoint lies inside gulp"]
+    post["<b>Post-processing</b> <i>(optional)</i><br/>classify_hits · screen_hits · add_rest_frame (f_corrected)"]
+    out(["<b>HitBrowser & outputs</b><br/>.hitdb (Parquet) · .csv · .dat · .hits · .stamps.h5"])
+
+    prep --> flag_chk
+    flag_chk -->|"Yes"| skip
+    flag_chk -->|"No"| dd
+    stop_chk -->|"No"| own --> post --> out
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef opt fill:#fffaf5,stroke:#a3948f,stroke-width:1.5px,stroke-dasharray:5 3,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+    classDef veto fill:#fdecea,stroke:#b84233,stroke-width:1.5px,color:#6e1f16
+
+    class prep,out io
+    class dd,box,merge,harvest,blank,own stage
+    class post opt
+    class flag_chk,comb,stop_chk decision
+    class skip veto
 ```
 
 ## Hit table columns

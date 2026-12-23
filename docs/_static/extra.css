@@ -73,9 +73,35 @@ footer p { color: var(--jet);}
 }
 
 pre.mermaid {
-    background: transparent;
-    border: none;
-    padding: 0;
+    background: #fffdfb;
+    border: 1px solid #e6dcd5;
+    border-radius: 6px;
+    padding: 1em 0.75em;
     text-align: center;
-    margin: 1.2em 0;
+    margin: 1.4em 0;
+    overflow-x: auto;
+}
+
+pre.mermaid svg {
+    max-width: 100%;
+    height: auto;
+}
+
+.rst-content .admonition.release-announcement {
+    background: #fdf6ec;
+    border-left: 4px solid var(--brown);
+}
+
+.rst-content .admonition.release-announcement .admonition-title {
+    background: var(--seal-brown-2);
+    color: #fffaf5;
+}
+
+.rst-content .admonition.release-announcement a {
+    color: var(--russet);
+    font-weight: 600;
+}
+
+.rst-content .admonition.release-announcement a:hover {
+    color: var(--sienna);
 }

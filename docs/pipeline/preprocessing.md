@@ -21,17 +21,48 @@ The [default settings](../usage/config.ipynb#the-default-settings) section lists
 
 ```mermaid
 flowchart TD
-    in_data["Raw gulp DataArray (T, B, F)"] --> s1["1. preflag: edge channels + flag files/ranges"]
-    s1 -->|"preflag mask"| s2["2. dc_spike: replace coarse-channel DC bin(s) with neighbor mean"]
-    s2 --> norm_chk{"normalize.enabled?"}
-    norm_chk -->|"Yes"| s3["3. flagging: sk / iqrm / sumthreshold (+ padding)"]
-    norm_chk -->|"No (steps 3 & 6 skipped)"| s5["5. blank_extrema (optional): zero samples > threshold"]
-    s1 -.->|"exclude from stats"| s4
-    s3 -->|"channel flag mask (kept in data; skip gulp if > max_flag_frac)"| s4["4. normalize: bandpass (moving_median / moving_average / poly) + noise (mad / std)"]
-    s2 --> s4
-    s4 -->|"zero preflagged channels"| s5
-    s5 --> s6["6. block_sk (optional): subband SK -> blk_sk & in_bb_segment"]
-    s6 --> out_data["Normalized gulp in S/N units + attrs['preprocess']"]
+    in_data(["<b>Raw gulp DataArray</b><br/>shape (T, B, F)"])
+
+    s1["<b>1. preflag</b><br/>coarse-channel edges + flag files / ranges"]
+    s2["<b>2. dc_spike</b><br/>replace coarse-channel DC bin(s) with neighbour mean"]
+    norm_chk{"normalize.enabled?"}
+
+    subgraph norm_path ["Normalization & flagging path"]
+        direction TB
+        s3["<b>3. flagging</b><br/>sk / iqrm / sumthreshold (+ padding)<br/><i>excluded from stats; kept in data</i>"]
+        skip_chk{"flagged fraction<br/>> max_flag_frac?"}
+        skip_gulp["<b>Skip gulp</b><br/>bypass dedoppler & hitsearch"]
+        s4["<b>4. normalize</b><br/>moving_median / moving_average / poly<br/>+ noise (mad / std) → S/N units"]
+    end
+
+    s5["<b>5. blank_extrema</b> <i>(optional)</i><br/>zero samples exceeding threshold"]
+    s6_chk{"normalize.enabled &<br/>block_sk.enabled?"}
+    s6["<b>6. block_sk</b> <i>(optional)</i><br/>subband SK → blk_sk & in_bb_segment"]
+    out_data(["<b>Preprocessed gulp</b><br/>S/N units + attrs['preprocess']"])
+
+    in_data --> s1 --> s2 --> norm_chk
+    norm_chk -->|"Yes"| s3
+    s3 --> skip_chk
+    skip_chk -->|"Yes"| skip_gulp
+    skip_chk -->|"No"| s4
+    s1 -.->|"exclude from stats &<br/>zero after normalize"| s4
+    s4 --> s5
+    norm_chk -->|"No (steps 3 & 6 skipped)"| s5
+    s5 --> s6_chk
+    s6_chk -->|"Yes"| s6 --> out_data
+    s6_chk -->|"No"| out_data
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef opt fill:#fffaf5,stroke:#a3948f,stroke-width:1.5px,stroke-dasharray:5 3,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+    classDef veto fill:#fdecea,stroke:#b84233,stroke-width:1.5px,color:#6e1f16
+
+    class in_data,out_data io
+    class s1,s2,s3,s4 stage
+    class s5,s6 opt
+    class norm_chk,skip_chk,s6_chk decision
+    class skip_gulp veto
 ```
 
 ## Preflag ranges and flag files

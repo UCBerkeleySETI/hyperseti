@@ -3,6 +3,14 @@ document.addEventListener("DOMContentLoaded", function () {
     mermaid.initialize({
       startOnLoad: true,
       theme: "base",
+      flowchart: {
+        curve: "basis",
+        htmlLabels: true,
+        padding: 14,
+        nodeSpacing: 36,
+        rankSpacing: 42,
+        useMaxWidth: true
+      },
       themeVariables: {
         primaryColor: "#fdf6ec",
         primaryTextColor: "#332e31",
@@ -11,8 +19,10 @@ document.addEventListener("DOMContentLoaded", function () {
         secondaryColor: "#f5ebe0",
         tertiaryColor: "#fffaf5",
         clusterBkg: "#faf6f2",
-        clusterBorder: "#a3948f",
-        fontFamily: "inherit"
+        clusterBorder: "#c4b5af",
+        edgeLabelBackground: "#ffffff",
+        fontFamily: "inherit",
+        fontSize: "14px"
       }
     });
   }

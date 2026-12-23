@@ -33,15 +33,34 @@ The `'seticore'` method (`SeticoreEventSearch`) implements the classical ON-OFF 
 multi-beam data (`beam_idx`).
 
 ```mermaid
-flowchart LR
-    hits["ON & OFF scan hit tables (check_cadence: foff, tsamp)"] --> grid["1. Project hits onto scan-0 channel grid [i0, i1]"]
-    grid --> extrap["2. Extrapolate each scan-0 ON hit (f0, fdot0) to every ON scan within w(t_s)"]
-    extrap --> on_chk{"Every ON scan has exactly 1 matching hit?"}
-    on_chk -->|"No"| drop1["Reject candidate"]
-    on_chk -->|"Yes"| env["3. Bound drift envelope [lo - wiggle_off, hi + wiggle_off]"]
-    env --> off_chk{"Zero overlapping OFF hits?"}
-    off_chk -->|"No (OFF veto)"| drop2["Reject candidate"]
-    off_chk -->|"Yes"| keep["Accept event"]
+flowchart TD
+    hits(["<b>ON & OFF scan hit tables</b><br/>check_cadence: matching foff & tsamp"])
+    grid["<b>1. Project onto scan-0 channel grid</b><br/>map each hit to integer interval [i0, i1]"]
+    extrap["<b>2. Forward ON-scan extrapolation</b><br/>project each scan-0 ON hit (f0, ḟ0) to every ON scan within w(t_s)"]
+    on_chk{"Every ON scan has<br/>exactly 1 match?"}
+    drop1["<b>Reject candidate</b><br/>missing or ambiguous ON match"]
+    env["<b>3. Bound drift envelope</b><br/>[lo − wiggle_off, hi + wiggle_off] across matched ON hits"]
+    off_chk{"Zero overlapping<br/>OFF-scan hits?"}
+    drop2["<b>Reject candidate</b><br/>OFF-scan interval veto"]
+    keep(["<b>Accept event</b><br/>write matched ON hits"])
+
+    hits --> grid --> extrap --> on_chk
+    on_chk -->|"No"| drop1
+    on_chk -->|"Yes"| env --> off_chk
+    off_chk -->|"No"| drop2
+    off_chk -->|"Yes"| keep
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+    classDef veto fill:#fdecea,stroke:#b84233,stroke-width:1.5px,color:#6e1f16
+    classDef accept fill:#eaf5ee,stroke:#2e7d4f,stroke-width:1.5px,color:#1b4d31
+
+    class hits io
+    class grid,extrap,env stage
+    class on_chk,off_chk decision
+    class drop1,drop2 veto
+    class keep accept
 ```
 
 ### 1. Grid projection
@@ -99,15 +118,53 @@ non-local signal-property clustering.
 
 ```mermaid
 flowchart TD
-    in_hits["ON & OFF scan hit tables (check_cadence)"] --> s0["Stage 0: prefilter_candidates O(N log N) at cadence midpoint"]
-    s0 --> s0_sub["Prune zero_drift -> check ON-scan support -> sorted OFF pre-veto (off_match) -> block split"]
-    s0_sub --> s1["Stage 1: cluster_tracks_hdbscan (midpoint diff Δf_mid, Δḟ, log1p(SK))"]
-    s1 --> s1_sub["Block-partitioned HDBSCAN + connected-component split -> summarize_tracks"]
-    s1_sub --> s2["Stage 2: find_frequency_combs -> OLS lattice f(k) = f0 + k*s"]
-    s2 -->|"OFF-contaminated comb"| v_comb["Veto all teeth as comb_rfi (ON-only multi-tone combs preserved)"]
-    s2 -->|"Surviving tracks"| s3["Stage 3: cluster_track_properties_hdbscan in (drift_rate, log1p(SK), ...)"]
-    s3 -->|"Cluster has >= property_min_off_tracks"| v_prop["Veto ON tracks as property_rfi"]
-    s3 -->|"Clean ON tracks"| out_ev["Label all hits (rfi_reason) & extract events (>= min_on_scans, best S/N per scan)"]
+    in_hits(["<b>ON & OFF scan hit tables</b><br/>check_cadence: matching foff & tsamp"])
+
+    subgraph s0_grp ["Stage 0 · O(N log N) pre-filtering"]
+        direction TB
+        s0["<b>prefilter_candidates</b><br/>project to cadence midpoint · prune zero_drift ·<br/>check ON support · sorted OFF pre-veto (off_match)"]
+    end
+
+    subgraph s1_grp ["Stage 1 · Midpoint track clustering"]
+        direction TB
+        s1["<b>cluster_tracks_hdbscan</b><br/>block-partitioned HDBSCAN on (Δf_mid, Δḟ, log1p(SK))<br/>+ connected-component split → summarize_tracks"]
+    end
+
+    subgraph s2_grp ["Stage 2 · Frequency comb veto"]
+        direction TB
+        s2["<b>find_frequency_combs</b><br/>OLS lattice fit f(k) = f0 + k·s across same-drift tracks"]
+        s2_chk{"Comb contains<br/>OFF track?"}
+        v_comb["<b>Veto comb teeth</b><br/>rfi_reason = comb_rfi"]
+        s2 --> s2_chk
+        s2_chk -->|"Yes"| v_comb
+    end
+
+    subgraph s3_grp ["Stage 3 · Non-local property clustering"]
+        direction TB
+        s3["<b>cluster_track_properties_hdbscan</b><br/>cluster in (drift_rate, log1p(SK), extra_features)"]
+        s3_chk{"Cluster has ≥<br/>property_min_off_tracks?"}
+        v_prop["<b>Veto ON tracks</b><br/>rfi_reason = property_rfi"]
+        s3 --> s3_chk
+        s3_chk -->|"Yes"| v_prop
+    end
+
+    out_ev(["<b>Label hits & extract events</b><br/>rfi_reason on all hits · clean ON tracks (≥ min_on_scans)<br/>best-S/N hit per (event_id, scan_idx)"])
+
+    in_hits --> s0 --> s1 --> s2
+    s2_chk -->|"No (ON-only preserved)"| s3
+    s3_chk -->|"No (clean ON track)"| out_ev
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+    classDef veto fill:#fdecea,stroke:#b84233,stroke-width:1.5px,color:#6e1f16
+    classDef accept fill:#eaf5ee,stroke:#2e7d4f,stroke-width:1.5px,color:#1b4d31
+
+    class in_hits io
+    class s0,s1,s2,s3 stage
+    class s2_chk,s3_chk decision
+    class v_comb,v_prop veto
+    class out_ev accept
 ```
 
 ### Stage 0: $O(N \log N)$ pre-filtering
