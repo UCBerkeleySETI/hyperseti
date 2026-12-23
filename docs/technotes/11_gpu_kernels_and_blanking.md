@@ -1,4 +1,6 @@
-# GPU kernel management, fused smearing–boxcar filtering, and iterative blanking
+# GPU kernels and blanking
+
+**kernel management, fused smearing–boxcar filtering, and iterative blanking**
 
 *Note ID: TN-11 · Published: 17 April 2023 · Prepared with AI assistance (Gemini Neon)*
 

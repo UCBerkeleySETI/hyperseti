@@ -1,4 +1,6 @@
-# Frequency-comb iterative blanking, morphology classification, and carrier identification
+# Comb-aware blanking and classification
+
+**frequency-comb iterative blanking, morphology classification, and carrier identification**
 
 *Note ID: TN-20 · Published: 22 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

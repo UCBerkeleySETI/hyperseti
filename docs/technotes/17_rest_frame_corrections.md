@@ -1,4 +1,6 @@
-# Rest-frame frequency corrections: barycentric, LSRK, and multiplicative Doppler factors
+# Rest-frame frequency corrections
+
+**barycentric, LSRK, and multiplicative Doppler factors**
 
 *Note ID: TN-17 · Published: 21 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

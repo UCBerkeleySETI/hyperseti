@@ -32,6 +32,18 @@ The `'seticore'` method (`SeticoreEventSearch`) implements the classical ON-OFF 
 `seticore2` (`find_events.cpp`), extended to operate on a common frequency grid and isolate beams in
 multi-beam data (`beam_idx`).
 
+```mermaid
+flowchart LR
+    hits["ON & OFF scan hit tables (check_cadence: foff, tsamp)"] --> grid["1. Project hits onto scan-0 channel grid [i0, i1]"]
+    grid --> extrap["2. Extrapolate each scan-0 ON hit (f0, fdot0) to every ON scan within w(t_s)"]
+    extrap --> on_chk{"Every ON scan has exactly 1 matching hit?"}
+    on_chk -->|"No"| drop1["Reject candidate"]
+    on_chk -->|"Yes"| env["3. Bound drift envelope [lo - wiggle_off, hi + wiggle_off]"]
+    env --> off_chk{"Zero overlapping OFF hits?"}
+    off_chk -->|"No (OFF veto)"| drop2["Reject candidate"]
+    off_chk -->|"Yes"| keep["Accept event"]
+```
+
 ### 1. Grid projection
 
 Each scan's hits are projected onto the first scan's channel grid so that scans need not start at the exact
@@ -84,6 +96,19 @@ causes two problems:
 The `'hdbscan'` method (`HDBSCANEventSearch`) addresses these limitations with a four-stage pipeline: fast
 kinematic pre-filtering, midpoint-frequency track clustering with HDBSCAN, frequency comb detection, and
 non-local signal-property clustering.
+
+```mermaid
+flowchart TD
+    in_hits["ON & OFF scan hit tables (check_cadence)"] --> s0["Stage 0: prefilter_candidates O(N log N) at cadence midpoint"]
+    s0 --> s0_sub["Prune zero_drift -> check ON-scan support -> sorted OFF pre-veto (off_match) -> block split"]
+    s0_sub --> s1["Stage 1: cluster_tracks_hdbscan (midpoint diff Δf_mid, Δḟ, log1p(SK))"]
+    s1 --> s1_sub["Block-partitioned HDBSCAN + connected-component split -> summarize_tracks"]
+    s1_sub --> s2["Stage 2: find_frequency_combs -> OLS lattice f(k) = f0 + k*s"]
+    s2 -->|"OFF-contaminated comb"| v_comb["Veto all teeth as comb_rfi (ON-only multi-tone combs preserved)"]
+    s2 -->|"Surviving tracks"| s3["Stage 3: cluster_track_properties_hdbscan in (drift_rate, log1p(SK), ...)"]
+    s3 -->|"Cluster has >= property_min_off_tracks"| v_prop["Veto ON tracks as property_rfi"]
+    s3 -->|"Clean ON tracks"| out_ev["Label all hits (rfi_reason) & extract events (>= min_on_scans, best S/N per scan)"]
+```
 
 ### Stage 0: $O(N \log N)$ pre-filtering
 

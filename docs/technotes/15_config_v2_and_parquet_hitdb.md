@@ -1,4 +1,6 @@
-# Pipeline-ordered configuration (schema v2) and Parquet hit databases
+# Configuration v2 and Parquet hit databases
+
+**pipeline-ordered configuration (schema v2) and Parquet hit databases**
 
 *Note ID: TN-15 · Published: 21 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

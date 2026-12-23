@@ -1,4 +1,6 @@
-# Porting `hyperseti` to the CyberEther flowgraph model: a design study
+# Porting `hyperseti` to CyberEther
+
+**a design study on the CyberEther flowgraph model**
 
 *Note ID: TN-13 · Published: 18 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

@@ -1,4 +1,6 @@
-# Mask-aware bandpass normalization, GPU RFI flagging, and preflagging
+# Normalization and GPU RFI flagging
+
+**mask-aware bandpass normalization, GPU RFI flagging, and preflagging**
 
 *Note ID: TN-16 · Published: 21 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

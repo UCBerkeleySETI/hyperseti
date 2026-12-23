@@ -1,4 +1,6 @@
-# Cadence event search, HDBSCAN RFI clustering, and rule-based screening
+# Cadence clustering and screening
+
+**cadence event search, HDBSCAN RFI clustering, and rule-based screening**
 
 *Note ID: TN-12 · Published: 17 December 2026 · Prepared with AI assistance (Gemini Neon)*
 
@@ -16,7 +18,9 @@ The `'hdbscan'` method (`HDBSCANEventSearch`, `hyperseti/cadence_cluster.py`) ad
 
 1. Stage 0 ($O(N \log N)$ pre-filtering): projects all hits to the cadence midpoint $t_{\text{cad,mid}}$, prunes zero-drift hits and ON groups spanning fewer than `min_on_scans` scans, and applies a fast sorted-sweep OFF pre-veto before clustering.
 2. Stage 1 (midpoint-frequency track clustering): represents each hit at its own scan midpoint $(t_i, f_i)$ and compares pairs at their shared midpoint $t_m = \frac{1}{2}(t_1 + t_2)$ via
+
    $$\Delta f_{\text{mid}} = (f_2 - f_1) - \frac{1}{2}(\dot{f}_1 + \dot{f}_2)(t_2 - t_1).$$
+
    For a signal with constant acceleration $f(t) = f_0 + \dot{f}_0 t + \frac{1}{2}\ddot{f} t^2$, the average drift over each scan equals the instantaneous drift at its midpoint, so $\Delta f_{\text{mid}} = 0$ identically. Pairwise track distance combines $\Delta f_{\text{mid}}$, drift difference, and stabilized spectral kurtosis $\log(1 + \max(\text{SK}, 0))$ in quadrature. Hits are partitioned into frequency blocks (dense precomputed HDBSCAN up to 3000 hits, Euclidean projected HDBSCAN above) and split into connected components under `max_distance` so transitive chaining cannot merge unrelated tracks.
 3. Stage 2 (frequency comb detection): `find_frequency_combs` links tracks sharing drift rate and spectral kurtosis onto regular lattices $f(k) = f_0 + k s$ via ordinary least-squares fitting and outlier rejection. Any comb containing at least one OFF-contaminated track vetoes all its teeth as `comb_rfi`, while purely ON-only multi-tone signals (such as Voyager 1's carrier and sidebands) are preserved unless `max_on_only_comb_size` is set.
 4. Stage 3 (non-local property clustering): `cluster_track_properties_hdbscan` ignores frequency altogether and clusters tracks in `(drift_rate, log1p(SK))` space (plus optional extra features), vetoing ON tracks that fall inside clusters containing at least `property_min_off_tracks` (default 2) OFF tracks as `property_rfi`.

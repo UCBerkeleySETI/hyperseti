@@ -10,8 +10,11 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 #
+import html
 import os
 import sys
+from docutils import nodes
+from docutils.parsers.rst import Directive
 sys.path.insert(0, os.path.abspath('..'))     # import hyperseti from the repository for autodoc
 
 # -- Project information -----------------------------------------------------
@@ -76,8 +79,13 @@ myst_enable_extensions = [
     'amsmath',
     'colon_fence',
 ]
+myst_fence_as_directive = ['mermaid']
 
 html_css_files = ["extra.css"]
+html_js_files = [
+    "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
+    "mermaid_init.js",
+]
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
@@ -141,5 +149,17 @@ def _clean_docstring(app, what, name, obj, options, lines):
     lines[:] = out
 
 
+class _MermaidDirective(Directive):
+    """Render ```mermaid fences and .. mermaid:: blocks for client-side Mermaid.js."""
+
+    has_content = True
+
+    def run(self):
+        code = html.escape('\n'.join(self.content))
+        node = nodes.raw('', f'<pre class="mermaid">\n{code}\n</pre>', format='html')
+        return [node]
+
+
 def setup(app):
+    app.add_directive('mermaid', _MermaidDirective)
     app.connect('autodoc-process-docstring', _clean_docstring)

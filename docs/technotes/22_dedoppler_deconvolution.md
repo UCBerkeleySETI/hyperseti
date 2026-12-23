@@ -1,4 +1,6 @@
-# Deconvolution, compressed sensing, and Radon invertibility in dedoppler space
+# Dedoppler deconvolution
+
+**deconvolution, compressed sensing, and Radon invertibility in dedoppler space**
 
 *Note ID: TN-22 · Published: 22 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

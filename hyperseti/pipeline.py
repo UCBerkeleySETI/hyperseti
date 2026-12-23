@@ -372,11 +372,6 @@ class GulpPipeline(object):
         """
         t0 = time.time()
         self._blank_mask = None
-        self.peaks = create_empty_hits_table(
-            sk_col=(self.config['dedoppler'].get('kernel', 'dedoppler') == 'ddsk')
-        )
-
-        self.preprocess()
 
         hs_conf = self.config.get('hitsearch', {})
         ib_conf = hs_conf.get('iterative_blanking', {})
@@ -391,9 +386,15 @@ class GulpPipeline(object):
         comb_enabled = bool(cb_conf.get('enabled', False)) and (n_blank > 1)
         comb_padding = int(cb_conf.get('padding', 3))
         comb_drift_history: dict[int, dict[int, int]] = {}
-        if comb_enabled:
-            # Cheap on the empty table; fixes comb_* column order. New rows are filled lazily.
-            init_comb_columns(self.peaks)
+
+        # The comb_* columns exist from the start, so comb results can be written with .at;
+        # rows added during the search leave them NaN until init_comb_columns fills them at the end.
+        self.peaks = _empty_peaks_table(
+            sk_col=(self.config['dedoppler'].get('kernel', 'dedoppler') == 'ddsk'),
+            comb_cols=comb_enabled,
+        )
+
+        self.preprocess()
 
         self._skipped_beams: set[int] = set()
         max_flag_frac = self.config.get('preprocess', {}).get('flagging', {}).get('max_flag_frac', 0.6)
@@ -500,8 +501,6 @@ class GulpPipeline(object):
                     sk_gate=float(cb_conf.get('sk_gate', 4.0)),
                     z_mod_gate=float(cb_conf.get('z_mod_gate', 3.0)),
                 )
-                if comb_res.rep_updates or comb_res.existing_updates:
-                    init_comb_columns(self.peaks)
                 for lbl, vals in comb_res.rep_updates.items():
                     for col, val in vals.items():
                         self.peaks.at[lbl, col] = val
@@ -559,6 +558,25 @@ class GulpPipeline(object):
         if comb_enabled:
             init_comb_columns(self.peaks)
         return self.peaks
+
+
+_EMPTY_PEAKS_TEMPLATES: dict[tuple[bool, bool], pd.DataFrame] = {}
+
+
+def _empty_peaks_table(sk_col: bool, comb_cols: bool) -> pd.DataFrame:
+    """Copy of a cached empty hit table, optionally with the typed ``comb_*`` columns.
+
+    Building the comb columns column by column costs ~2 ms per gulp, so the empty
+    template is built once per process and copied.
+    """
+    key = (bool(sk_col), bool(comb_cols))
+    tmpl = _EMPTY_PEAKS_TEMPLATES.get(key)
+    if tmpl is None:
+        tmpl = create_empty_hits_table(sk_col=sk_col)
+        if comb_cols:
+            init_comb_columns(tmpl)
+        _EMPTY_PEAKS_TEMPLATES[key] = tmpl
+    return tmpl.copy()
 
 
 def create_kernel_managers() -> dict[str, KernelManager]:

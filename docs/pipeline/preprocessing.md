@@ -19,6 +19,21 @@ zeroed after normalization; flagged channels stay in the data. Steps 3 and 6 run
 `normalize.enabled` is true, because both depend on the normalization statistics.
 The [default settings](../usage/config.ipynb#the-default-settings) section lists every setting and its default.
 
+```mermaid
+flowchart TD
+    in_data["Raw gulp DataArray (T, B, F)"] --> s1["1. preflag: edge channels + flag files/ranges"]
+    s1 -->|"preflag mask"| s2["2. dc_spike: replace coarse-channel DC bin(s) with neighbor mean"]
+    s2 --> norm_chk{"normalize.enabled?"}
+    norm_chk -->|"Yes"| s3["3. flagging: sk / iqrm / sumthreshold (+ padding)"]
+    norm_chk -->|"No (steps 3 & 6 skipped)"| s5["5. blank_extrema (optional): zero samples > threshold"]
+    s1 -.->|"exclude from stats"| s4
+    s3 -->|"channel flag mask (kept in data; skip gulp if > max_flag_frac)"| s4["4. normalize: bandpass (moving_median / moving_average / poly) + noise (mad / std)"]
+    s2 --> s4
+    s4 -->|"zero preflagged channels"| s5
+    s5 --> s6["6. block_sk (optional): subband SK -> blk_sk & in_bb_segment"]
+    s6 --> out_data["Normalized gulp in S/N units + attrs['preprocess']"]
+```
+
 ## Preflag ranges and flag files
 
 Some bands are known to hold interference before any data are read: satellite downlinks, radar or a

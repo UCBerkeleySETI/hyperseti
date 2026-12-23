@@ -1,4 +1,6 @@
-# Performance profiling and optimization on GBT L-band observations
+# GBT L-band performance optimization
+
+**performance profiling and optimization on GBT L-band observations**
 
 *Note ID: TN-18 · Published: 22 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

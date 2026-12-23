@@ -3,6 +3,22 @@
 Hyperseti searches for drifting signals with a brute-force dedoppler kernel that runs on the GPU. The same kernel
 can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes.
 
+```mermaid
+flowchart TD
+    gulp["Preprocessed gulp (T, B, F) in S/N units"] --> plan["Drift-rate plan: 'optimal' (uniform dd) or 'stepped' (doubling step every T trials)"]
+    plan --> kernel{"dedoppler.kernel"}
+    kernel -->|"'dedoppler'"| dd_sum["GPU dedoppler shift-and-sum along round(s * i / (N_time - 1))"]
+    kernel -->|"'ddsk'"| dd_sk["GPU dedoppler + path spectral kurtosis (dedopp_raw, dedopp_sk)"]
+    dd_sum --> plane["dedopp_raw (N_dd, B, F)"]
+    dd_sk --> plane
+    plane --> loop["For each boxcar width B in [1, 2, 4, ...]"]
+    loop --> filt_chk{"B > 1 or apply_smearing_corr?"}
+    filt_chk -->|"Yes"| sc["CUDA smear_corr: convolve width B with drift-row smearing S -> trapezoidal filter (L = B + S - 1)"]
+    filt_chk -->|"No (B = 1, smear off)"| raw["Use dedopp_raw directly"]
+    sc --> hs_in["Max-reduced (B, F) S/N & driftrate_idx -> Hitsearch"]
+    raw --> hs_in
+```
+
 ## DDSK kernel
 
 As [technote #4](https://github.com/UCBerkeleySETI/hyperseti/blob/master/docs/technotes/04_sk_flag.md) explains,
