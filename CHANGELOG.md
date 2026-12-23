@@ -101,6 +101,7 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `find_et_cadence`: checks the event search method, its options, and the scan names before searching.
 - `check_cadence` (`cadence.py`): applies `rtol` to `foff`, so scans with different channel widths now raise an error.
 - HDBSCAN cadence search (`cadence_cluster.py`): works around a scikit-learn `TypeError` with recent NumPy versions (seen with 2.4.6), and keeps the `comb_spacing_hz` values from comb blanking.
+- `injection_recovery` with comb blanking (`hyperseti/injection.py`): places signals so that `hitsearch.comb_blanking` (on by default) does not merge them. Before, signals sat at regular intervals, so comb blanking could take them for a comb of interference: in one test, 1 of 300 signals at S/N 100 counted as recovered, and now all 300 do. Signals now have random, seeded intervals, and a gulp holds at most `min_cluster_hits - 1` signals (3 by default) with nearly the same drift rate, because comb blanking also merges bright, slowly drifting tones at irregular intervals. Tests with comb blanking on therefore take more batches, and results for a given seed differ from before. Added a warning and `df.attrs['n_lost_to_combs']` for injections lost on a merged hit.
 
 ### MCP server
 
