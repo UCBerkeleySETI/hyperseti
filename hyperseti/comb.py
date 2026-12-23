@@ -49,6 +49,8 @@ from .rfi import n_accumulations, sk_offset
 logger = get_logger('hyperseti.comb')
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import cupy as cp
     from .kernels.signal_extent import SignalExtentMan
 
@@ -642,6 +644,7 @@ def harvest_comb_teeth(
     z_mod_gate: float = 3.0,
     min_pack_hits: int = 15,
     min_pack_sk: float = 6.0,
+    make_planes: Callable[[], tuple[DataArray, DataArray | None]] | None = None,
 ) -> CombHarvestResult:
     """Detect frequency combs / dense narrowband packs and harvest member teeth for blanking.
 
@@ -676,6 +679,9 @@ def harvest_comb_teeth(
         z_mod_gate (float): Template-projection threshold for the steady-ETI exemption gate.
         min_pack_hits (int): Minimum cluster hits required for non-periodic dense packs.
         min_pack_sk (float): Minimum median pack SK required to blank non-periodic dense packs.
+        make_planes (Callable | None): Function that returns ``(dedopp_raw, dedopp_sk)``. It is
+            called once, when a cluster is found that needs them; until then only the axes of
+            ``dedopp_raw`` are used, so that may be a ``drift_grid``.
 
     Returns:
         CombHarvestResult: Teeth DataFrame to blank plus collapse / update instructions.
@@ -779,6 +785,10 @@ def harvest_comb_teeth(
             lo_d = max(0, d0 - tol_d)
             hi_d = min(n_dopp - 1, d0 + tol_d)
             selected_cands.append((d0, cl_pos, med_ext, lo_d, hi_d))
+
+        if make_planes is not None:
+            dedopp_raw, dedopp_sk = make_planes()
+            make_planes = None
 
         # Build candidate rows and run one batched FFT ACF across all candidate drifts in this beam
         rows_list = [

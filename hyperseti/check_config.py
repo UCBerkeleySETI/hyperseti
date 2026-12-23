@@ -26,7 +26,7 @@ import yaml
 
 from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
                      config_warnings, field_types, is_auto, is_schema_node, load_config_schema,
-                     node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
+                     method_key, node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
 from .version import HYPERSETI_VERSION
 
 HELP_EPILOGUE = """
@@ -350,7 +350,7 @@ def explain(path: str, cfg: dict, c: Style) -> str:
                 lines += ['      ' + ln for ln in textwrap.wrap(child['description'], 88)]
         if methods:
             current = active_methods(_get_path(cfg, path) or {})
-            lines += ['', '  methods (selected by method):']
+            lines += ['', f'  methods (selected by {method_key(_get_path(cfg, path))}):']
             for key, child in methods.items():
                 state = c('selected', 'green') if key in current else c('not used', 'dim')
                 lines.append(f"  {c(key, 'bold')}  ({state}; {_count_leaves(child)} options)")

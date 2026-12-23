@@ -306,6 +306,28 @@ def _wrap_dedopp(data: np.ndarray | cp.ndarray, data_array: DataArray, dd_shifts
     )
 
 
+def drift_grid(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quantity | float | None = None,
+               plan: str = 'stepped') -> DataArray:
+    """Axes and metadata of the dedoppler plane of ``data_array``, without the plane.
+
+    For searches that report the best trials without storing the plane (``dedoppler.kernel: jetsum``).
+
+    Args:
+        data_array (DataArray): Data on the GPU, shape (time, beam_id, frequency).
+        max_dd (Quantity or float): Maximum drift rate in Hz/s.
+        min_dd (Quantity, float or None): Minimum drift rate in Hz/s (default ``-|max_dd|``).
+        plan (str): ``'stepped'`` or ``'optimal'``.
+
+    Returns:
+        DataArray: As returned by ``dedoppler``, but its data are a read-only view of a single
+        NaN, which takes no memory.
+    """
+    dd_shifts = _drift_trials(data_array, max_dd, min_dd, plan)
+    cupy = require_cupy("drift_grid")
+    empty = cupy.broadcast_to(cupy.full(1, cupy.nan, dtype='float32'), (len(dd_shifts), *data_array.shape[1:]))
+    return _wrap_dedopp(empty, data_array, dd_shifts)
+
+
 def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quantity | float | None = None,
               boxcar_size: int = 1, kernel: str = 'dedoppler',
               apply_smearing_corr: bool = False, plan: str = 'stepped',
@@ -324,7 +346,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
                            The DDSK / kurtosis output is always unfiltered.
         kernel (str): 'dedoppler' (path sum), 'ddsk' (path sum and spectral kurtosis, returned
                       as a tuple) or 'kurtosis' (spectral kurtosis only). The pipeline config
-                      (``dedoppler.kernel``) accepts only 'dedoppler' and 'ddsk'.
+                      (``dedoppler.kernel``) accepts 'dedoppler', 'ddsk' and 'jetsum'; 'jetsum'
+                      searches without this function (see ``GulpPipeline``).
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
         plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
         mm (DedopplerMan): Optional dedoppler kernel manager to reuse; a new one is

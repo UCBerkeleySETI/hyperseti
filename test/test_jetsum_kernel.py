@@ -1,0 +1,289 @@
+"""Tests of ``dedoppler.kernel: jetsum``, the search with the ESAM package."""
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+from astropy import units as u
+from astropy.time import Time
+
+from hyperseti.config import config_warnings, merge_config, resolve_config
+from hyperseti.data_array import from_metadata
+from hyperseti.dedoppler import drift_offsets
+from hyperseti.gpu import HAS_CUPY, cp, require_jetsum
+
+try:
+    require_jetsum()
+    HAS_JETSUM = True
+except ImportError:
+    HAS_JETSUM = False
+
+needs_jetsum = pytest.mark.skipif(not (HAS_CUPY and HAS_JETSUM), reason="needs CuPy and the ESAM package")
+
+N_TIME, N_CHAN = 16, 2**14
+TSAMP, FOFF = 18.253611008, -2.7939677238464355
+DRIFT_STEP = abs(FOFF) / ((N_TIME - 1) * TSAMP)        # Hz/s for a shift of one channel
+
+
+# ------------------------------------------------------------------ helpers
+def make_data(n_beam=1, seed=1):
+    """Unit-variance noise, shape (time, beam, channel)."""
+    return np.random.default_rng(seed).standard_normal((N_TIME, n_beam, N_CHAN)).astype('float32')
+
+
+def add_signal(x, chan, shift, amp, width=1, beam=0):
+    """Add ``amp`` to ``width`` channels per time sample, centred on a drift path that starts at ``chan``."""
+    start = chan - width // 2 + drift_offsets(shift, np.arange(N_TIME), N_TIME)
+    for t in range(N_TIME):
+        x[t, beam, start[t]:start[t] + width] += amp
+
+
+def to_data_array(x):
+    return from_metadata(cp.asarray(x), {
+        'dims': ('time', 'beam_id', 'frequency'),
+        'time_start': Time(59046.0, format='mjd'), 'time_step': TSAMP * u.s, 'beam_id_start': 0, 'beam_id_step': 1,
+        'frequency_start': 8421.0 * u.MHz, 'frequency_step': FOFF * u.Hz,
+    })
+
+
+def config(kernel='jetsum', n_boxcar=1, smearing='boxcar', **kwargs):
+    """Search settings for data that are already normalized."""
+    settings = {'max_dd': 2.0, 'threshold': 12, 'n_blank': 1, **kwargs}
+    return resolve_config('standard', kernel=kernel, n_boxcar=n_boxcar, normalize=False,
+                          set_values={'dedoppler.jetsum.smearing': smearing}, **settings)
+
+
+def search(x, **kwargs):
+    from hyperseti.pipeline import GulpPipeline
+    pipeline = GulpPipeline(to_data_array(x), config(**kwargs))
+    hits = pipeline.run().sort_values(['beam_idx', 'gulp_channel_idx'], ignore_index=True)
+    return hits, pipeline
+
+
+def crowded_data(n_beam=1):
+    """Tones and wide signals, at rest and drifting, including one at each edge of the band."""
+    x = make_data(n_beam)
+    for i, (shift, width) in enumerate([(0, 1), (12, 1), (-60, 1), (95, 2), (30, 12), (-20, 40), (0, 100)]):
+        add_signal(x, 1500 + 2000 * i, shift, 12 / width**0.5, width, beam=i % n_beam)
+    add_signal(x, 3, 0, 12)
+    add_signal(x, N_CHAN - 2, 0, 12)
+    return x
+
+
+# ------------------------------------------------------------------ configuration (CPU)
+def test_config_options():
+    cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}})
+    assert cfg['dedoppler']['jetsum'] == {'smearing': 'exact', 'planner': 'estimate'}
+    assert config_warnings(cfg) == []
+    with pytest.raises(ValueError, match='smearing'):
+        merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'smearing': 'none'}}})
+
+
+def test_config_warns_about_unused_options():
+    options = {'jetsum': {'smearing': 'boxcar'}}
+    unused = config_warnings(merge_config({'dedoppler': options}))
+    assert len(unused) == 1 and "'dedoppler.kernel' is 'ddsk'" in unused[0]
+    no_smearing = config_warnings(merge_config(
+        {'dedoppler': {**options, 'kernel': 'jetsum', 'apply_smearing_corr': False}}))
+    assert len(no_smearing) == 1 and 'apply_smearing_corr' in no_smearing[0]
+    assert config_warnings(merge_config({'dedoppler': {**options, 'kernel': 'jetsum'}})) == []
+
+
+def test_config_limits_boxcars():
+    boxcars = {'boxcar_search': {'enabled': True, 'n_trials': 12}}
+    merge_config({'hitsearch': boxcars})                        # fine for the other kernels
+    with pytest.raises(ValueError, match='n_trials'):
+        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': boxcars})
+
+
+def test_missing_package(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'jetsum', None)            # None makes the import fail
+    with pytest.raises(ImportError, match='telegraphic/ESAM'):
+        require_jetsum()
+
+
+# ------------------------------------------------------------------ search (GPU)
+@needs_jetsum
+@pytest.mark.parametrize('n_beam', [1, 3])
+@pytest.mark.parametrize('smearing_corr', [True, False])
+def test_same_hits_as_ddsk(n_beam, smearing_corr):
+    """With hyperseti's own smearing boxcar, the search gives the hit table of the ddsk kernel."""
+    x = crowded_data(n_beam)
+    ref, _ = search(x, kernel='ddsk', apply_smearing_corr=smearing_corr)
+    hits, _ = search(x, kernel='jetsum', apply_smearing_corr=smearing_corr)
+    assert len(ref) >= 5
+    assert set(hits.columns) == set(ref.columns)
+    pd.testing.assert_frame_equal(hits[ref.columns], ref, rtol=1e-4)
+
+
+@needs_jetsum
+@pytest.mark.parametrize('blanked', [False, True])
+def test_combined_filter_matches_smear_corr(blanked):
+    """The S/N of the best combination is the maximum over hyperseti's filtered planes."""
+    from hyperseti.dedoppler import apply_matched_filter, dedoppler
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    n_boxcar, threshold = 5, 8
+    x = crowded_data()
+    mask = None
+    if blanked:                                                 # every path crosses 3 blanked samples
+        mask = cp.zeros(x.shape, dtype=bool)
+        mask[4:7] = True
+        x[4:7] = 0
+    d = to_data_array(x)
+    cfg = config(n_boxcar=n_boxcar)
+    man = JetsumMan()
+    man.init(d, cfg)
+    narrow, wide = man.execute(d, threshold, mask)
+    assert int(narrow.width.max()) == 1
+
+    raw = dedoppler(d, max_dd=2.0, plan='stepped', blank_mask=mask)
+    planes = [cp.asnumpy(apply_matched_filter(raw, 2**i, smear=True).data)[:, 0] for i in range(n_boxcar)]
+    snr, trial, width = (cp.asnumpy(a)[0] for a in wide[:3])
+    # Away from the edges: a boxcar of width w at channel c is centred on c + w // 2
+    c = np.arange(300, N_CHAN - 300)
+    best = np.max([plane[:, c + 2**i // 2].max(axis=0) for i, plane in enumerate(planes)], axis=0)
+    above = best > threshold
+    assert above.sum() > 100
+    np.testing.assert_allclose(snr[c][above], best[above], rtol=2e-4)
+    chosen = np.array([planes[int(np.log2(width[i]))][trial[i], i + width[i] // 2] for i in c[above]])
+    np.testing.assert_allclose(chosen, best[above], rtol=2e-4)
+
+
+@needs_jetsum
+@pytest.mark.parametrize('smearing', ['exact', 'boxcar'])
+def test_drifting_tone_keeps_its_drift_rate(smearing):
+    """A wide boxcar at a lower drift rate must not displace a smeared narrow tone."""
+    from hyperseti.injection import inject_signals
+    # Drift of about 2.4 channels per time sample, as Voyager 1
+    x = make_data() * 0.05 + 1
+    d = inject_signals(to_data_array(x), {'channel': 8000, 'drift_rate': 36 * DRIFT_STEP, 'snr': 60.0})
+    y = (cp.asarray(d.data) - 1) / 0.05
+    hits, _ = search(cp.asnumpy(y), n_boxcar=8, smearing=smearing)
+    best = hits.loc[hits['snr'].idxmax()]
+    assert best['drift_rate'] == pytest.approx(36 * DRIFT_STEP, abs=1.5 * DRIFT_STEP)
+    assert best['boxcar_size'] <= 4
+
+
+@needs_jetsum
+def test_boxcar_search_keeps_narrow_hits():
+    """A tone beside brighter, wide interference is found with and without the boxcar search.
+
+    Only one hit is kept within ``min_fdistance`` in each pass, so the tone is lost if the best of
+    all widths is searched alone.
+    """
+    x = make_data()
+    add_signal(x, 8000, 0, 2.5, width=64)
+    add_signal(x, 8150, 40, 9.0)
+    for n_boxcar in (1, 7):
+        hits, _ = search(x, n_boxcar=n_boxcar, threshold=20)
+        near = hits[(hits['gulp_channel_idx'] - 8150).abs() <= 2]
+        assert len(near) == 1
+        assert near['drift_rate'].iloc[0] == pytest.approx(-40 * DRIFT_STEP, abs=1.5 * DRIFT_STEP)
+    assert hits['boxcar_size'].max() == 64
+
+
+@needs_jetsum
+def test_wide_signal_is_not_pulled_to_high_drift():
+    """A signal at rest that is wider than the widest boxcar is reported near zero drift."""
+    x = make_data()
+    add_signal(x, 8000, 0, 2.0, width=1200)
+    hits, _ = search(x, n_boxcar=4)
+    best = hits.loc[hits['snr'].idxmax()]
+    assert best['boxcar_size'] == 8
+    # Smearing is at most one channel for drifts below foff / tsamp
+    assert abs(best['drift_rate']) <= 2 * abs(FOFF) / TSAMP
+
+
+@needs_jetsum
+@pytest.mark.parametrize('n_blank', [1, 3])
+def test_combined_search_finds_all_signals(n_blank):
+    """The boxcar search finds what the ddsk kernel finds, with the same S/N and extent."""
+    x = crowded_data()
+    ref, _ = search(x, kernel='ddsk', n_boxcar=8, n_blank=n_blank)
+    hits, _ = search(x, n_boxcar=8, n_blank=n_blank)
+    for _, a in ref[ref['snr'] > 30].iterrows():
+        near = hits[(hits['gulp_channel_idx'] - a['gulp_channel_idx']).abs() <= max(a['boxcar_size'], 2)]
+        assert len(near), a
+        b = near.loc[near['snr'].idxmax()]
+        assert b['snr'] >= 0.999 * a['snr']
+        if b['boxcar_size'] == a['boxcar_size'] and b['gulp_channel_idx'] == a['gulp_channel_idx'] \
+                and b['driftrate_idx'] == a['driftrate_idx']:
+            assert abs(b['extent_lower'] - a['extent_lower']) <= 1
+            assert abs(b['extent_upper'] - a['extent_upper']) <= 1
+
+
+@needs_jetsum
+def test_combs_are_blanked():
+    """Comb blanking works as with ddsk, and computes the dedoppler planes only when it needs them."""
+    x = make_data()
+    add_signal(x, 8000, 20, 12)
+    _, pipeline = search(x, n_blank=2)
+    assert not hasattr(pipeline, 'dedopp_raw')
+
+    x = make_data()
+    for i in range(30):
+        add_signal(x, 1000 + 500 * i, 0, 12)
+    ref, _ = search(x, kernel='ddsk', n_blank=2, max_dd=0.5)
+    hits, pipeline = search(x, n_blank=2, max_dd=0.5)
+    assert ref['comb_n_teeth'].max() >= 25
+    assert hits['comb_n_teeth'].max() == ref['comb_n_teeth'].max()
+    assert hasattr(pipeline, 'dedopp_raw')
+
+
+@needs_jetsum
+def test_planes_of_stepwise_use():
+    """The pipeline stages can still be called one by one."""
+    from hyperseti.pipeline import GulpPipeline
+    pipeline = GulpPipeline(to_data_array(crowded_data()), config())
+    pipeline.dedoppler()
+    pipeline.filter_dedoppler()
+    pipeline.hitsearch()
+    assert pipeline.dedopp_sk is not None and 'ddsk' in pipeline.peaks and len(pipeline.peaks) > 3
+
+
+@needs_jetsum
+def test_plan_is_reused():
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    d = to_data_array(make_data())
+    man = JetsumMan()
+    man.init(d, config(n_boxcar=3))
+    search_, n = man.search, man.nbytes
+    man.init(d, config(n_boxcar=3))
+    assert man.search is search_ and man.nbytes == n > 0
+    man.init(d, config(n_boxcar=4))
+    assert man.search is not search_
+    man.free()
+    assert man.nbytes == 0
+
+
+@needs_jetsum
+def test_single_spectrum_is_rejected():
+    from hyperseti.pipeline import GulpPipeline
+    with pytest.raises(ValueError, match='at least 2 time samples'):
+        GulpPipeline(to_data_array(make_data()[:1]), config()).run()
+
+
+@needs_jetsum
+@pytest.mark.parametrize('plan', ['stepped', 'optimal'])
+@pytest.mark.parametrize('boxcar', [None, 1, 2, 5, 16])
+def test_same_filtered_plane_as_hyperseti(plan, boxcar):
+    """Trial by trial, jetsum's sums are the dedoppler plane, filtered for smearing and a boxcar (None: unfiltered)."""
+    from jetsum import NarrowbandSearch, plan_masks
+
+    from hyperseti.dedoppler import apply_matched_filter, dedoppler
+    from hyperseti.kernels.jetsum_search import search_config
+    d = to_data_array(crowded_data())
+    cfg = config(plan=plan, max_dd=2.0, apply_smearing_corr=boxcar is not None)
+    bank = NarrowbandSearch(search_config(d, cfg)).bank
+    if boxcar is not None:
+        bank = bank.widened(boxcar)
+    with plan_masks(bank, N_CHAN, 1, output='plane', normalize=True) as masks:
+        ours = cp.asnumpy(masks(cp.ascontiguousarray(d.data)))[:, 0]
+    theirs = dedoppler(d, max_dd=2.0, plan=plan)
+    if boxcar is not None:
+        theirs = apply_matched_filter(theirs, boxcar, smear=True)
+    theirs = cp.asnumpy(theirs.data)[:, 0]
+    # Paths cut off by the band edge are scaled differently, so compare away from the edges
+    inner = slice(400, -400)
+    assert ours.shape == theirs.shape
+    np.testing.assert_allclose(ours[:, inner], theirs[:, inner], atol=5e-4, rtol=5e-6)

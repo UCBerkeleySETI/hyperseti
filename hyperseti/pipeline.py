@@ -5,6 +5,7 @@ import os
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from copy import deepcopy
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
 import logbook
@@ -21,7 +22,7 @@ from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_boxcar, merge_config,
                      none_if_auto, resolve_config)
-from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_to_shift
+from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_grid, drift_to_shift
 from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
@@ -58,6 +59,7 @@ log_out = get_stage_logger('find_et', 'output')
 if TYPE_CHECKING:
     import setigen as stg
 
+    from .kernels.jetsum_search import BestTrials
     from .kernels.kernel_manager import KernelManager
 
 
@@ -89,7 +91,8 @@ class GulpPipeline(object):
             kernel_managers (dict): Kernel managers keyed ``'dedoppler'``,
                 ``'blank_hits'``, ``'peak_find'`` and ``'smear_corr'``, to reuse GPU
                 workspace across gulps. ``None`` means a new set
-                (``create_kernel_managers``).
+                (``create_kernel_managers``). A ``'jetsum'`` manager is added to the
+                dictionary if the config needs one.
         """
         require_cupy("GulpPipeline")
         if gpu_id is not None:
@@ -124,10 +127,14 @@ class GulpPipeline(object):
             log_hitsearch.debug(f"min_fdistance={min_fdistance} bins")
 
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
+        if _uses_jetsum(self.config) and 'jetsum' not in self.kernel_managers:
+            from .kernels.jetsum_search import JetsumMan        # jetsum is an optional dependency
+            self.kernel_managers['jetsum'] = JetsumMan()
 
         self.mask = None
         self.blk = None
         self._blank_mask = None
+        self._drift_grid = None
         self._blank_count = 1
         self._peaks_last_iter = None
         self._skipped_beams: set[int] = set()
@@ -279,9 +286,13 @@ class GulpPipeline(object):
 
         Sets ``self.dedopp_raw`` and ``self.dedopp`` (and ``self.dedopp_sk`` for the
         ``'ddsk'`` kernel, else ``None``). Samples blanked by earlier blanking
-        iterations are skipped.
+        iterations are skipped. The ``'jetsum'`` kernel searches without these planes; when
+        they are needed all the same, as for combs, they are those of ``'ddsk'``.
         """
         dd_conf = dict(self.config.get('dedoppler', {}))
+        dd_conf.pop('jetsum', None)         # options of the jetsum search, not of dedoppler()
+        if dd_conf.get('kernel') == 'jetsum':
+            dd_conf['kernel'] = 'ddsk'
         kernel = dd_conf.get('kernel', 'dedoppler')
         dd_conf['boxcar_size'] = 1
         dd_conf['apply_smearing_corr'] = False
@@ -320,8 +331,13 @@ class GulpPipeline(object):
         )
 
     def hitsearch(self, precomputed_max: tuple[cp.ndarray, cp.ndarray] | None = None,
-                  filter_spec: tuple[cp.ndarray, int] | None = None) -> None:
+                  filter_spec: tuple[cp.ndarray, int] | None = None,
+                  best_trials: BestTrials | None = None) -> None:
         """Run search for hits above threshold in dedoppler space.
+
+        Searches ``self.dedopp``, or per-channel maxima computed beforehand: those of one
+        boxcar width (``precomputed_max`` with ``filter_spec``, from ``SmearCorrMan``) or of
+        all widths together (``best_trials``, from ``JetsumMan``).
 
         New hits get a ``blank_count`` column and the hit features from
         ``hit_features``, and are appended to ``self.peaks``; they are also kept in
@@ -329,8 +345,19 @@ class GulpPipeline(object):
         """
         hs_conf = self.config['hitsearch']
         blank_count = self._blank_count
-        sk_data = self.dedopp_sk if _has_ddsk(self.config) else None
-        source = self.dedopp_raw if precomputed_max is not None else self.dedopp
+        extra = {}
+        if best_trials is None:
+            sk_data = self.dedopp_sk if _has_ddsk(self.config) else None
+            source = self.dedopp_raw if precomputed_max is not None else self.dedopp
+        else:
+            source, sk_data = self._drift_grid, None        # no planes: ddsk is added below
+            precomputed_max = (best_trials.snr, best_trials.trial, best_trials.rank)
+            jetsum = self.kernel_managers['jetsum']
+            extra = {
+                'refine_func': partial(jetsum.refine, self.data_array, best_trials, hs_conf.get('threshold', 10),
+                                       self._blank_mask),
+                'extent_func': partial(jetsum.extents, self.data_array, blank_mask=self._blank_mask),
+            }
 
         _peaks = hitsearch(
             source,
@@ -341,6 +368,7 @@ class GulpPipeline(object):
             mm_extent=self.kernel_managers.get('signal_extent'),
             precomputed_max=precomputed_max,
             filter_spec=filter_spec,
+            **extra,
         )
         self._peaks_last_iter = _peaks
 
@@ -350,6 +378,9 @@ class GulpPipeline(object):
                 _peaks, self.data_array, mask=self.mask, blk=self.blk,
                 blank_mask=self._blank_mask,
             )
+            if best_trials is not None:
+                # hit_sk is the same quantity as ddsk: the SK along the unfiltered drift path
+                _peaks.insert(_peaks.columns.get_loc('beam_idx') + 1, 'ddsk', _peaks['hit_sk'])
             if self._skipped_beams:
                 keep = ~_peaks['beam_idx'].isin(self._skipped_beams)
                 if not bool(keep.all()):
@@ -441,12 +472,33 @@ class GulpPipeline(object):
             )
         return skipped
 
+    def _search_jetsum(self) -> pd.DataFrame:
+        """Search the gulp with jetsum: every drift trial, smeared, with every boxcar width (see ``JetsumMan``).
+
+        Returns:
+            pd.DataFrame: The hits, which are also added to ``self.peaks``.
+        """
+        dd_conf = self.config['dedoppler']
+        if self._drift_grid is None:
+            self._drift_grid = drift_grid(self.data_array, dd_conf['max_dd'], dd_conf['min_dd'], dd_conf['plan'])
+        jetsum = self.kernel_managers['jetsum']
+        jetsum.init(self.data_array, self.config)
+        found = []
+        for best in jetsum.execute(self.data_array, threshold=float(self.config['hitsearch'].get('threshold', 10)),
+                                   blank_mask=self._blank_mask):
+            self.hitsearch(best_trials=best)
+            if self._peaks_last_iter is not None:
+                found.append(self._peaks_last_iter)
+        return pd.concat(found, ignore_index=True) if found else self.peaks.iloc[:0]
+
     def _search_boxcar_trials(self) -> pd.DataFrame:
         """Dedoppler the gulp once and search it with every boxcar width.
 
         Returns:
             pd.DataFrame: The hits of all widths, which are also added to ``self.peaks``.
         """
+        if _uses_jetsum(self.config):
+            return self._search_jetsum()
         smear = bool(self.config['dedoppler'].get('apply_smearing_corr', False))
         threshold = float(self.config['hitsearch'].get('threshold', 10))
         self.dedoppler()
@@ -497,13 +549,15 @@ class GulpPipeline(object):
         if not is_new.any():
             return None
         conf = self.config['hitsearch']['comb_blanking']
+        lazy = _uses_jetsum(self.config)        # no planes yet: compute them if there may be a comb
         result = harvest_comb_teeth(
-            self.dedopp_raw,
+            self._drift_grid if lazy else self.dedopp_raw,
             self.data_array,
             self.peaks[is_new],
             threshold=float(self.config['hitsearch'].get('threshold', 10)),
             existing_peaks=self.peaks[~is_new],
-            dedopp_sk=self.dedopp_sk,
+            dedopp_sk=None if lazy else self.dedopp_sk,
+            make_planes=self._comb_planes if lazy else None,
             blank_mask=self._blank_mask,
             drift_history=self._comb_drift_history,
             mm_extent=self.kernel_managers.get('signal_extent'),
@@ -533,6 +587,11 @@ class GulpPipeline(object):
         )
         return result.tooth_df
 
+    def _comb_planes(self) -> tuple[DataArray, DataArray]:
+        """Dedoppler and spectral kurtosis planes of the gulp, for comb blanking after a jetsum search."""
+        self.dedoppler()
+        return self.dedopp_raw, self.dedopp_sk
+
     def _blank(self, hits: pd.DataFrame, comb_teeth: pd.DataFrame | None) -> None:
         """Zero the drift paths of hits and comb teeth, and mark them in ``self._blank_mask``."""
         hs_conf = self.config['hitsearch']
@@ -549,8 +608,13 @@ class GulpPipeline(object):
 
 
 def _has_ddsk(config: dict) -> bool:
-    """True if the dedoppler kernel also gives the spectral kurtosis (``ddsk`` hit column)."""
-    return config.get('dedoppler', {}).get('kernel', 'dedoppler') == 'ddsk'
+    """True if the search also gives the spectral kurtosis (``ddsk`` hit column)."""
+    return config.get('dedoppler', {}).get('kernel', 'dedoppler') in ('ddsk', 'jetsum')
+
+
+def _uses_jetsum(config: dict) -> bool:
+    """True if the gulp is searched with jetsum instead of hyperseti's own kernels."""
+    return config.get('dedoppler', {}).get('kernel') == 'jetsum'
 
 
 def _comb_blanking_active(config: dict) -> bool:

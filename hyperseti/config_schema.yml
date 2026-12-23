@@ -328,9 +328,12 @@ sections:
     fields:
       kernel:
         type: str
-        allowed: [ddsk, dedoppler]
+        allowed: [ddsk, dedoppler, jetsum]
         default: ddsk
-        description: "'ddsk' computes drift-path spectral kurtosis (hit_sk, used by screening) alongside the sum; 'dedoppler' is sum only."
+        description: >-
+          'ddsk' computes drift-path spectral kurtosis (hit_sk, used by screening) alongside the sum;
+          'dedoppler' is sum only; 'jetsum' searches all boxcar widths together with the smearing
+          correction, using ESAM, and gives the spectral kurtosis of each hit (needs the jetsum package).
       max_dd:
         type: number
         default: 10.0
@@ -348,6 +351,25 @@ sections:
         type: bool
         default: true
         description: Recover S/N lost to Doppler smearing within an integration.
+    methods:
+      jetsum:
+        description: Options of the 'jetsum' kernel.
+        fields:
+          smearing:
+            type: str
+            allowed: [exact, boxcar]
+            default: exact
+            description: >-
+              Smearing correction, if apply_smearing_corr is true. 'exact' sums the channels that the
+              tone crosses in each integration; 'boxcar' is the correction of the other kernels, a
+              boxcar as wide as the drift in one integration.
+          planner:
+            type: str
+            allowed: [estimate, measure, patient]
+            default: estimate
+            description: >-
+              How jetsum chooses the steps of its sums. 'measure' and 'patient' time them on the GPU
+              first, which takes up to a few seconds and pays off only in long searches.
 
   hitsearch:
     description: Peak finding in dedoppler space, with optional boxcar width trials and iterative blanking.

@@ -54,6 +54,27 @@ def require_cupy(feature: str = "GPU operations") -> ModuleType:
     return cp
 
 
+def require_jetsum() -> ModuleType:
+    """Return the jetsum module, used by ``dedoppler.kernel: jetsum``, or raise a clear ImportError.
+
+    Returns:
+        ModuleType: the imported ``jetsum`` module.
+
+    Raises:
+        ImportError: if jetsum is not installed, or is older than version 0.5.0.
+    """
+    try:
+        import jetsum
+    except ImportError as err:
+        raise ImportError(
+            "dedoppler.kernel 'jetsum' needs the ESAM package jetsum. Install it with "
+            "'pip install git+https://github.com/telegraphic/ESAM'."
+        ) from err
+    if not hasattr(jetsum.MaskBank, 'to_tracks'):       # new in 0.5.0
+        raise ImportError(f"dedoppler.kernel 'jetsum' needs jetsum 0.5.0 or later, not {jetsum.__version__}")
+    return jetsum
+
+
 def is_cupy_array(arr: Any) -> bool:
     """Return True if arr is a cupy.ndarray.
 

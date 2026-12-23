@@ -54,6 +54,13 @@ conda activate hyper
 pip install git+https://github.com/UCBerkeleySETI/hyperseti
 ```
 
+The optional `jetsum` kernel (`dedoppler.kernel: jetsum`), for fast searches over many boxcar widths, needs one
+more package:
+
+```bash
+pip install git+https://github.com/telegraphic/ESAM
+```
+
 #### From a clone, for development
 
 hyperseti uses [uv](https://docs.astral.sh/uv/) or [pixi](https://pixi.sh) for development

@@ -96,11 +96,13 @@ for other names it keeps the configured value. To set any other option, pass
 
 | Key | Default | Meaning |
 |---|---|---|
-| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only |
+| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only; `jetsum` searches all boxcar widths together with the smearing correction (faster with many boxcars; needs `pip install git+https://github.com/telegraphic/ESAM`) |
 | `max_dd` | 10.0 | Largest drift rate searched, Hz/s |
 | `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
 | `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |
 | `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
+| `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` is the correction of the other kernels |
+| `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first; for long searches |
 
 ## hitsearch
 

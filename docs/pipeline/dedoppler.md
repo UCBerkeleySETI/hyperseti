@@ -1,7 +1,9 @@
 # Dedoppler
 
 Hyperseti searches for drifting signals with a brute-force dedoppler kernel that runs on the GPU. The same kernel
-can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes.
+can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes. A third kernel,
+`jetsum`, searches drift rates and boxcar widths together; the section on the
+[jetsum kernel](#jetsum-kernel) describes it.
 
 ```mermaid
 flowchart TD
@@ -21,6 +23,8 @@ flowchart TD
         dd_sk -.-> sk_plane
     end
 
+    js["<b>jetsum search</b><br/>all drift rates, smearing and boxcar widths together;<br/>no dedoppler plane"]
+
     subgraph mf_stage ["2. Matched filter (per boxcar width B = 1, 2, 4, …)"]
         direction TB
         filt_chk{"B > 1 or<br/>apply_smearing_corr?"}
@@ -33,6 +37,7 @@ flowchart TD
     hs_in(["<b>To Hitsearch</b><br/>max-reduced (B, F) S/N, driftrate_idx & optional ddsk"])
 
     gulp --> plan
+    kernel -->|"'jetsum'"| js --> hs_in
     plane --> filt_chk
     sc --> hs_in
     raw --> hs_in
@@ -44,7 +49,7 @@ flowchart TD
     classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
 
     class gulp,hs_in io
-    class plan,dd_sum,dd_sk,plane,sc,raw stage
+    class plan,dd_sum,dd_sk,plane,sc,raw,js stage
     class sk_plane opt
     class kernel,filt_chk decision
 ```
@@ -126,6 +131,121 @@ boxcar width and smearing. Near band edges, only the in-band weights count. A si
 The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
 `dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
 comparison.
+
+## Jetsum kernel
+
+The `ddsk` and `dedoppler` kernels store the dedoppler plane, then filter it and search it for peaks once per
+boxcar width. With `dedoppler.kernel: jetsum`, one search covers every drift rate and boxcar width, with the
+smearing correction included, and returns the best drift rate and width for each channel. It never stores the
+dedoppler plane. The search uses [jetsum](https://github.com/telegraphic/ESAM), a GPU implementation of the
+ESAM algorithm, which [technote 21](../technotes/21_esam.md) introduces.
+[Technote 24](../technotes/24_jetsum_kernel.md) explains the search in detail and gives the measurements.
+jetsum is not on PyPI, so install it from GitHub:
+
+```bash
+pip install git+https://github.com/telegraphic/ESAM
+```
+
+The repository's pixi `gpu` environment already includes it. This config searches for signals of 1 to 32
+channels in width, corrected for smearing:
+
+```yaml
+dedoppler:
+  kernel: jetsum
+  apply_smearing_corr: true
+hitsearch:
+  boxcar_search:
+    enabled: true
+    n_trials: 6
+```
+
+On the command line, the same search is `findET <file> --kernel jetsum --n-boxcar 6`.
+
+The drift-rate grid, the drift-rate plans, peak finding, iterative blanking and the hit table are the same as
+for the other kernels. The `ddsk` column is filled in too, but only at the hits.
+
+### Smearing options
+
+`dedoppler.jetsum.smearing` sets how the search corrects for smearing when `apply_smearing_corr` is true:
+
+* `exact` (the default) sums the channels that the drifting tone crosses in each integration.
+* `boxcar` is the correction of the other kernels, a boxcar as wide as the drift in one integration. In a
+  search without boxcar trials and with a single blanking pass, it gives the same hits as `ddsk`.
+
+The two are close in sensitivity. For tones of S/N 100 injected at 79 drift rates, the S/N with `exact` averaged 0.7%
+higher than with `boxcar`, and ranged from 11% lower to 16% higher depending on the drift rate. With four
+boxcar widths the average gain was 0.2%, and the range was 6% lower to 4% higher.
+
+### Choice of the best trial
+
+Without boxcar trials, the best drift rate for a channel is the one with the highest S/N divided by √S, where S
+is the number of smeared channels. This is the rule that the other kernels use. It stops a filter that is much
+wider than the signal from winning at the wrong drift rate.
+
+A search with boxcar trials makes two passes over the drift rates. The first is one channel wide and uses the
+rule above, so that a narrow signal next to a wide one is still found. The second covers all widths, and
+chooses the drift rate and width with the highest S/N. If the widest boxcar wins, the signal may be wider still,
+and S/N alone would favour drift rates with more smearing. For those hits only, the drift rate is chosen again
+with the first rule. The hits of both passes are then merged as in any other boxcar search.
+
+Because only the best width in each channel is kept, a boxcar search with `jetsum` returns a different set of
+hits from `ddsk` where broadband interference is strong. In the L-band gulp we tested, it returned fewer. In an
+injection test with tones and signals 12 and 60 Hz wide, `jetsum` recovered at least as many signals as `ddsk`
+at every width and drift rate.
+
+### Speed
+
+The table gives the median time to search one gulp of 2^20 channels and 16 time samples of the Voyager 1 file
+once, including peak finding but not preprocessing. The threshold was 20, and the GPU was otherwise idle.
+
+| `max_dd` | Boxcar widths | `ddsk` | `jetsum` |
+|---|---|---|---|
+| 4 Hz/s | 1 | 24 ms | 22 ms |
+| 4 Hz/s | 6 | 95 ms | 46 ms |
+| 4 Hz/s | 10 | 357 ms | 55 ms |
+| 10 Hz/s | 1 | 31 ms | 31 ms |
+| 10 Hz/s | 2 | 47 ms | 61 ms |
+| 10 Hz/s | 4 | 80 ms | 62 ms |
+| 10 Hz/s | 6 | 123 ms | 64 ms |
+| 10 Hz/s | 10 | 462 ms | 73 ms |
+
+The gain comes from the boxcar trials: `jetsum` is slower with two widths, and faster from four. The
+section on GPU memory below compares how much memory the kernels need.
+
+jetsum plans its sums once for each gulp size. `dedoppler.jetsum.planner: estimate` (the default) plans in
+about 50 ms. `measure` and `patient` time several plans on the GPU first, which can take a few seconds, and the
+run times differed by 10 to 30% in our tests, so they are only worthwhile for long searches.
+
+### GPU memory and boxcar trials
+
+Adding boxcar widths does not raise the memory that `dedoppler` and `ddsk` need. They store the dedoppler plane once and
+filter it for one width at a time. `jetsum` stores no plane; its memory rises once when boxcar trials are switched on, and
+hardly changes with the number of widths after that.
+
+The table gives the largest amount of GPU memory in use during the search of one gulp, with one beam and 16 time
+samples (`python benchmarks/search_kernels.py --n-run 0`). It includes the gulp itself. CuPy keeps freed blocks for
+reuse, so `nvidia-smi` shows about 50 to 350 MiB more, plus about 200 MiB for CUDA.
+
+| Channels per gulp | `max_dd` | `dedoppler`, any widths | `ddsk`, any widths | `jetsum`, 1 width | `jetsum`, 2 to 10 widths |
+|---|---|---|---|---|---|
+| 2^18 | 4 Hz/s | 182 MiB | 331 MiB | 198 MiB | 368 MiB |
+| 2^18 | 10 Hz/s | 226 MiB | 419 MiB | 248 MiB | 468 MiB |
+| 2^20 | 4 Hz/s | 727 MiB | 1323 MiB | 431 MiB | 474 MiB |
+| 2^20 | 10 Hz/s | 903 MiB | 1675 MiB | 431 MiB | 574 MiB |
+
+To estimate other cases:
+
+* `ddsk` needs about `8 × N_drift × N_beam × N_chan` bytes, and `dedoppler` half of that. The `stepped` plan keeps `N_drift`
+  small: at 4 Hz/s and 2^18 channels, the `optimal` plan raised `ddsk` from 331 to 1599 MiB, and `jetsum` with 10 widths from
+  368 to 444 MiB.
+* `jetsum` searches a block of channels in one beam at a time, so its buffers grow little with the gulp size and the number of beams. With
+  4 beams at 4 Hz/s and 2^18 channels, `ddsk` used 1316 MiB and `jetsum` with 10 widths used 467 MiB.
+* Comb blanking needs the dedoppler plane. In a gulp whose hits look like a comb, `jetsum` computes the `ddsk` plane as
+  well, and then uses more memory than `ddsk` alone: 2130 against 1690 MiB at 10 Hz/s and 2^20 channels. Allow for this
+  when `hitsearch.comb_blanking` is on, as it is by default.
+
+If a search runs out of memory, reduce `pipeline.gulp_size` or `dedoppler.max_dd`. Reducing `n_trials` does not
+help, unless it turns boxcar trials off altogether with `jetsum`.
 
 ## Drift-rate grid
 

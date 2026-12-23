@@ -150,6 +150,7 @@ quantify the prevalence of intelligent life within the Universe.
    technotes/21_esam
    technotes/22_dedoppler_deconvolution
    technotes/23_lband_v2_cross_pipeline_comparison
+   technotes/24_jetsum_kernel
 
 Indices and tables
 ==================

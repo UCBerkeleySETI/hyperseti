@@ -27,3 +27,4 @@ These notes record design decisions, benchmarks, and investigations made during 
 | TN-21 | [Efficient Summation of Arbitrary Masks (ESAM)](21_esam.md) | 22 December 2026 |
 | TN-22 | [Dedoppler deconvolution](22_dedoppler_deconvolution.md) | 22 December 2026 |
 | TN-23 | [L-band v2 cross-pipeline comparison at S/N > 12](23_lband_v2_cross_pipeline_comparison.md) | 23 December 2026 |
+| TN-24 | [Joint boxcar and smearing search with jetsum](24_jetsum_kernel.md) | 24 December 2026 |
