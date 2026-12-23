@@ -694,6 +694,9 @@ class HDBSCANEventSearch(EventSearch):
         comb_ddsk_tol (float): Optional transformed SK tolerance for comb linking (default: ddsk_tol)
         comb_min_size (int): Minimum distinct teeth in a comb (default 3)
         comb_max_gap (int): Maximum missing-tooth gap allowed (default 3)
+        comb_max_chance (float): Largest probability that a signal lies on such a comb by accident
+            (default 0.01), given how many tracks nearby share its drift rate. None accepts every
+            comb with comb_min_size teeth.
         comb_spacings_hz (sequence): Optional known comb spacings (Hz) to check explicitly
         max_on_only_comb_size (int): Optional size threshold to veto even ON-only combs
         enable_property_clustering (bool): Enable non-local property clustering (default True)
@@ -720,7 +723,7 @@ class HDBSCANEventSearch(EventSearch):
                  detect_combs: bool = True, comb_min_spacing_hz: float = 20.0,
                  comb_max_spacing_hz: float = 1e5, comb_tol_hz: float | None = None,
                  comb_drift_tol: float | None = None, comb_ddsk_tol: float | None = None,
-                 comb_min_size: int = 3, comb_max_gap: int = 3,
+                 comb_min_size: int = 3, comb_max_gap: int = 3, comb_max_chance: float | None = 0.01,
                  comb_spacings_hz: Sequence[float] | None = None,
                  max_on_only_comb_size: int | None = None,
                  enable_property_clustering: bool = True, property_min_cluster_size: int = 3,
@@ -753,6 +756,7 @@ class HDBSCANEventSearch(EventSearch):
         self.comb_ddsk_tol = comb_ddsk_tol
         self.comb_min_size = comb_min_size
         self.comb_max_gap = comb_max_gap
+        self.comb_max_chance = comb_max_chance
         self.comb_spacings_hz = comb_spacings_hz
         self.max_on_only_comb_size = max_on_only_comb_size
         self.enable_property_clustering = enable_property_clustering
@@ -1244,6 +1248,7 @@ class HDBSCANEventSearch(EventSearch):
                 ddsk_tol=comb_ddsk_tol,
                 min_size=self.comb_min_size,
                 max_gap=self.comb_max_gap,
+                max_chance=self.comb_max_chance,
                 known_spacings_hz=self.comb_spacings_hz,
             )
             act_comb_id = comb_res['comb_id']

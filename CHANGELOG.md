@@ -141,6 +141,7 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `screen_hits` (`screening.py`): a missing `in_bb_segment` now counts as False instead of True.
 - Comb blanking (`comb.harvest_comb_teeth`): keeps the representative hit of a comb whose hits also fall in a neighbouring drift cluster. Before, whole combs could disappear from the hit table.
 - OFF-scan combs (`seticore` and `hdbscan` cadence searches): every tooth of a regularly spaced comb that comb blanking reduced to one hit now counts as an OFF hit, so signals on a comb seen in OFF scans no longer pass as events.
+- Chance combs (`hdbscan` cadence search, `comb_max_chance`): a comb must now be unlikely to be a chance alignment of unrelated tracks (probability at most 0.01). Before, any three aligned tracks made a comb, so a clean signal could be vetoed as `comb_rfi`; with 100 OFF tracks within 250 kHz at its drift rate, this happened in about 30% of simulated cases and now in none of 208. Real combs of three teeth in a crowded band may no longer be recognised; `comb_max_chance=None` restores the previous behaviour.
 - Carrier catalogs (`classify.identify_rfi_sources`): the tolerance for harmonics of a tone spacing is at most 10% of the spacing, so `GPS_L2C` no longer matches almost any comb.
 
 ### New features

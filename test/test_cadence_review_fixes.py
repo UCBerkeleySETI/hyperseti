@@ -17,7 +17,7 @@ from hyperseti.cadence import (
     find_et_cadence,
     find_events,
 )
-from hyperseti.cadence_cluster import cluster_tracks_hdbscan
+from hyperseti.cadence_cluster import cluster_tracks_hdbscan, find_frequency_combs
 from hyperseti.classify import classify_hits, load_catalog
 from hyperseti.comb import harvest_comb_teeth
 from hyperseti.data_array import from_metadata
@@ -290,3 +290,62 @@ def test_directory_does_not_hide_bundled_catalog(tmp_path, monkeypatch):
     (tmp_path / 'satellites').mkdir()
     monkeypatch.chdir(tmp_path)
     assert load_catalog('satellites')[0]['name'] == 'satellites'
+
+
+# ---------------------------------------------------------------- chance alignments
+
+
+def comb_veto_rate(n_background: int, teeth: tuple[int, ...], max_chance: float | None, n_trials: int = 10) -> float:
+    """Fraction of trials in which a signal at 0 Hz is in a comb with OFF tracks.
+
+    The OFF tracks are the given teeth of a 1 kHz comb that includes the signal, and unrelated
+    tracks at random frequencies within 250 kHz.
+    """
+    n_vetoed = 0
+    for seed in range(n_trials):
+        rng = np.random.default_rng(seed)
+        f = np.concatenate([[0.0], 1000.0 * np.array(teeth, dtype=float), rng.uniform(-250e3, 250e3, n_background)])
+        res = find_frequency_combs(f, np.zeros(len(f)), np.zeros(len(f)), np.arange(len(f)) > 0,
+                                   tol_hz=5.6, max_chance=max_chance)
+        n_vetoed += bool(res['comb_has_off'][0])
+    return n_vetoed / n_trials
+
+
+def test_chance_alignment_is_not_a_comb():
+    """Three unrelated tracks often line up in a crowded band; that must not veto a signal."""
+    assert comb_veto_rate(80, (), max_chance=None) > 0
+    assert comb_veto_rate(80, (), max_chance=0.01) == 0
+
+
+@pytest.mark.parametrize('n_background, teeth', [(0, (-1, 1)), (40, (-2, -1, 1, 2)), (80, (1, 2, 3, 4, 5, 6, 7, 8))])
+def test_real_combs_still_veto(n_background, teeth):
+    """Three teeth are enough in an empty band; a crowded one needs more."""
+    assert comb_veto_rate(n_background, teeth, max_chance=0.01) == 1
+
+
+def test_known_spacing_needs_less_evidence():
+    """Three teeth among other tracks are accepted if the spacing was given."""
+    rng = np.random.default_rng(1)
+    f = np.concatenate([[0.0, 1000.0, 2000.0], rng.uniform(-250e3, 250e3, 40)])
+    args = (f, np.zeros(len(f)), np.zeros(len(f)), np.arange(len(f)) > 0)
+    assert find_frequency_combs(*args, tol_hz=5.6)['comb_id'][0] == -1
+    assert find_frequency_combs(*args, tol_hz=5.6, known_spacings_hz=[1000.0])['comb_id'][0] >= 0
+
+
+def test_comb_max_chance_reaches_the_search():
+    """The hdbscan option is passed on: with None, three teeth veto even in a crowded band."""
+    rng = np.random.default_rng(2)
+    background = 1499.0 + rng.uniform(-0.25, 0.25, 40)
+
+    def hits(i):
+        if i % 2 == 0:
+            return [make_hit(i, 1499.0)]
+        return [make_hit(i, f) for f in (1499.001, 1499.002, *background[i // 2::3])]
+
+    def reasons(**kwargs):
+        search = HDBSCANEventSearch(enable_property_clustering=False, **kwargs)
+        labelled = search.label_hits(make_cadence(hits))
+        return set(labelled.loc[labelled['is_on'], 'rfi_reason'])
+
+    assert reasons(comb_max_chance=None) == {'comb_rfi'}
+    assert reasons() == {''}

@@ -19,6 +19,7 @@ import pandas as pd
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
+from scipy.special import bdtrc
 
 from .log import get_logger
 logger = get_logger('hyperseti.cadence_cluster')
@@ -585,19 +586,63 @@ def summarize_tracks(track_id: np.ndarray, cluster_id: np.ndarray, scan_idx: np.
     return pd.DataFrame(rows)
 
 
+def _comb_chance(members: np.ndarray, tooth: np.ndarray, f_ref: np.ndarray, comparable: np.ndarray,
+                 tol_hz: float, reach_hz: float, spacing_is_known: bool) -> float:
+    """ Probability that a track lies on a comb this good by accident
+
+    The null hypothesis is that comparable tracks lie at random frequencies with the density
+    seen around the comb. A track and any one of its neighbours define a lattice, so only the
+    teeth beyond those two are evidence. The binomial probability of filling that many of the
+    remaining tooth positions is multiplied by the number of neighbours that could have
+    defined a lattice.
+
+    Args:
+        members (np.ndarray): indices of the tracks in the comb
+        tooth (np.ndarray): tooth number of each member
+        f_ref (np.ndarray): frequency of every track at a common time (Hz)
+        comparable (np.ndarray): True for tracks that could be linked to the comb (similar
+            drift rate and SK), members included
+        tol_hz (float): frequency tolerance of a tooth (Hz)
+        reach_hz (float): largest frequency difference at which two tracks are compared (Hz)
+        spacing_is_known (bool): the spacing was given, so one track defines the lattice
+
+    Returns:
+        float: probability estimate, from 0 to 1
+    """
+    lo, hi = f_ref[members].min(), f_ref[members].max()
+    other = comparable.copy()
+    other[members] = False
+    f_other = f_ref[other]
+    n_inside = int(np.count_nonzero((f_other >= lo) & (f_other <= hi)))
+    n_around = int(np.count_nonzero((f_other >= lo - reach_hz) & (f_other <= hi + reach_hz)))
+
+    n_free = 1 if spacing_is_known else 2       # tracks that define the lattice
+    # Tracks can bunch up, so use the higher of the densities inside and around the comb
+    density = max(n_inside / max(hi - lo, tol_hz), (n_around + n_free) / (hi - lo + 2 * reach_hz))
+    p_tooth = -np.expm1(-density * 2 * tol_hz)
+
+    n_teeth = np.unique(tooth).size
+    n_slots = int(tooth.max() - tooth.min()) + 1
+    n_trials = 1 if spacing_is_known else n_around + n_teeth - 1
+    return min(1.0, n_trials * float(bdtrc(n_teeth - n_free - 1, n_slots - n_free, p_tooth)))
+
+
 def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
                          has_off: np.ndarray, sk_val: np.ndarray | None = None,
                          min_spacing_hz: float = 20.0,
                          max_spacing_hz: float = 1e5, tol_hz: float = 10.0,
                          drift_tol: float = 0.05, accel_tol: float = 0.0,
                          ddsk_tol: float | None = None, min_size: int = 3, max_gap: int = 3,
-                         known_spacings_hz: Sequence[float] | None = None) -> dict:
+                         known_spacings_hz: Sequence[float] | None = None,
+                         max_chance: float | None = 0.01) -> dict:
     """ Detect drifting or static frequency combs across track summaries
 
     Pairs of tracks are compared using exact midpoint frequency offset and matched
     drift rates (plus optional SK proximity). Candidate fundamental spacings are
     validated against a global linear frequency lattice f(k) = f0 + k * spacing,
-    tolerating up to max_gap missing teeth between consecutive detected teeth.
+    tolerating up to max_gap missing teeth between consecutive detected teeth. Combs that
+    are likely to be a chance alignment of unrelated tracks are left out: the more tracks
+    share the drift rate nearby, the more teeth a comb needs.
 
     Args:
         f_mid_hz (np.ndarray): Track midpoint frequency offsets (Hz)
@@ -615,6 +660,8 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
         max_gap (int): Maximum tooth-index step ``k_next - k_prev`` allowed between
             consecutive detected teeth (1: contiguous teeth only; 2: up to 1 missing tooth).
         known_spacings_hz (sequence or None): Explicit fundamental spacings (Hz) to test
+        max_chance (float or None): Largest probability that a track lies on such a comb by
+            accident (see _comb_chance). None accepts every comb with min_size teeth.
 
     Returns:
         dict with keys:
@@ -656,6 +703,7 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     edge_u_list, edge_v_list, edge_d_list = [], [], []
     d_min = max(float(min_spacing_hz) - float(tol_hz), 1e-9)
     d_max = float(max_gap) * float(max_spacing_hz) + float(tol_hz)
+    d_tol_max = float(drift_tol) + float(accel_tol) * cadence_span
 
     for pos_a in range(m - 1):
         pos_hi = int(hi_bounds[pos_a])
@@ -804,6 +852,18 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     # Rank largest comb first; smallest fundamental spacing breaks ties
     proposals.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
+    def _is_chance(sub_members: np.ndarray, sub_k: np.ndarray, spacing: float) -> bool:
+        if max_chance is None:
+            return False
+        comparable = np.abs(drift - np.median(drift[sub_members])) <= d_tol_max
+        if ddsk_tol is not None and sk is not None and np.isfinite(sk[sub_members]).any():
+            sk_mid = np.nanmedian(sk[sub_members])
+            comparable &= ~(np.abs(sk - sk_mid) > float(ddsk_tol))      # a missing SK is comparable
+        comparable[sub_members] = True
+        known = any(abs(spacing - float(sp)) <= float(tol_hz) for sp in known_spacings_hz or ())
+        chance = _comb_chance(sub_members, sub_k, f_c, comparable, float(tol_hz), d_max, known)
+        return chance > float(max_chance)
+
     claimed = np.zeros(m, dtype=bool)
     combs = []
     next_comb = 0
@@ -829,6 +889,8 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
                 continue
             sub_mask = np.isin(rem_k, k_seg)
             sub_members = rem_members[sub_mask]
+            if _is_chance(sub_members, rem_k[sub_mask], s_hat):
+                continue
             claimed[sub_members] = True
             has_off_comb = bool(off_mask[sub_members].any())
             size_comb = int(len(sub_members))

@@ -271,6 +271,13 @@ teeth in the comb often appear in OFF scans.
 4. It ranks valid combs (those with at least `comb_min_size` distinct teeth) by member count, breaks ties toward
    smaller $s$, and assigns tracks to combs greedily.
 
+In a crowded band, unrelated tracks often line up by accident. `find_frequency_combs` therefore estimates the
+probability that a track lies on such a comb by chance, from the density of nearby tracks with a similar drift rate
+and spectral kurtosis, and discards combs for which it exceeds `comb_max_chance` (default 0.01). Two tracks always
+define a lattice, so only the teeth beyond the first two count as evidence. Three teeth are enough in a quiet band,
+but a band crowded with tracks at the same drift rate needs four or more. If the spacing
+is listed in `comb_spacings_hz`, one track defines the lattice, so every tooth but the first counts. Set `comb_max_chance=None` to accept every comb with `comb_min_size` teeth.
+
 Any comb containing at least one OFF-contaminated track vetoes all its member tracks as `comb_rfi`, including
 ON-only teeth. Purely ON-only multi-tone signals, such as a spacecraft carrier and its two modulation
 sidebands, are preserved unless you explicitly configure `max_on_only_comb_size`.
