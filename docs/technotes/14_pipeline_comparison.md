@@ -1,4 +1,6 @@
-# Cross-pipeline comparison: `hyperseti`, `turboSETI`, `seticore`, `seticore2`, and `bliss`
+# Cross-pipeline comparison
+
+**`hyperseti`, `turboSETI`, `seticore`, `seticore2`, and `bliss`**
 
 *Note ID: TN-14 · Published: 20 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

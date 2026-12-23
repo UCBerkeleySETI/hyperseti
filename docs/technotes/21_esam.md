@@ -1,4 +1,6 @@
-# Efficient Summation of Arbitrary Masks (ESAM) and potential applications in `hyperseti`
+# Efficient Summation of Arbitrary Masks (ESAM)
+
+**potential applications in `hyperseti`**
 
 *Note ID: TN-21 · Published: 22 December 2026 · Prepared with AI assistance (Gemini Neon)*
 
@@ -26,9 +28,11 @@ ESAM operates in two phases: **preparation** (offline compilation of a mask bank
 2. **Dyadic binary tree:** The summation axis of length $N_a$ is recursively bisected into a binary tree of depth $\lceil \log_2 N_a \rceil$:
    - **Leaf nodes (`EndNode`):** Each leaf owns a single slice $a$ and maintains a deduplicated list of unique 1-D kernels (`EndProducts`). At runtime, it convolves its 1-D input row with each unique kernel once.
    - **Internal nodes (`IterNode`):** Each internal node merges an upper and lower half-band and maintains a deduplicated lookup table of 3-tuples (`IterProducts`):
+
      $$
      p = (\text{upper\_product\_id},\; \text{lower\_product\_id},\; \text{subband\_offset}).
      $$
+
      At runtime, each `IterProduct` adds the upper child's product to the lower child's product shifted along axis $b$ by `subband_offset`.
 3. **Memoization (hash-consing):** Whenever a trace is inserted, every node checks whether the required 1-D kernel or `IterProduct` 3-tuple already exists in its table and reuses its product ID if so. No identical 1-D convolution or partial sum is ever computed twice.
 
@@ -38,13 +42,17 @@ Two practical design choices in Gupta et al. (2024) are central to ESAM's effici
 
 * **Coarse weight quantization:** Quantizing mask weights (e.g., to 1-bit binary weights $w_i \in \{0, 1\}$) dramatically increases hash collisions at both `EndNode` and `IterNode`, keeping the number of unique intermediate products small and allowing 1-D binary convolutions at the leaves to be implemented as $O(1)$-per-sample moving sums.
 * **Greedy template-bank thinning ($\mathrm{ESAM}(t, s)$):** Under unit-variance Gaussian noise, the matched-filter S/N of a signal $x$ against a template $w$ is
+
   $$
   \mathrm{S/N}(x, w) = \frac{\sum_i x_i w_i}{\sqrt{\sum_i w_i^2}}.
   $$
+
   When building a tree over a finely sampled parameter grid (step $s$), ESAM evaluates the *existing* tree on each candidate simulated signal $x$ before inserting it. The new quantized mask $w$ is added only if
+
   $$
   \frac{\max_{m \in \text{tree}} \mathrm{S/N}(x, w^{(m)})}{\mathrm{S/N}(x, w)} < t,
   $$
+
   where $t \in (0, 1]$ is a user-chosen S/N recovery threshold (e.g., $t = 0.9$). This guarantees at least $t$ of the quantized matched-filter S/N everywhere across the sampled parameter space while automatically concentrating trials where scalloping is severe.
 
 In FRB dedispersion ($N_c = 256$, $N_d = 1000$), $\mathrm{ESAM}(1, 1)$ matches brute-force S/N exactly with $>10\times$ fewer arithmetic operations, though it requires $\sim 3\text{–}4\times$ more operations than FDMT (which trades low-DM S/N—losing up to $40\%$—for higher partial-sum reuse).
@@ -139,9 +147,11 @@ Two extensions to baseline ESAM are particularly relevant if targeting curved-dr
 
 * **Radon Transform & Generalized Radon Transform (GRT):**
   The standard Discrete Radon Transform integrates a 2-D array along straight lines $b = s \cdot a + b_0$. Taylor's (1974) tree dedispersion algorithm is the exact same divide-and-conquer construction later rediscovered in tomography and image processing as the **Fast Discrete Radon Transform (FDRT)** (Götz & Druckmüller 1996; Brady 1998; Press 2006). More generally, a **Generalized Radon Transform** integrates along an arbitrary parameterized family of curves $b = \phi(a; \theta)$ with optional local weighting $w(a; \theta)$:
+
   $$
   (\mathcal{R}_\phi f)(\theta, b_0) = \int f\bigl(a,\, b_0 + \phi(a; \theta)\bigr)\, w(a; \theta)\, da.
   $$
+
   FDMT (Zackay & Ofek 2017) is a fast discrete GRT tailored to the $f^{-2}$ dispersion curve. ESAM can be viewed as an **equation-free, data-driven Fast Discrete GRT**: rather than deriving an analytic recurrence for $\phi(a; \theta)$, it discovers whatever dyadic shift-invariance exists in the discretized masks automatically.
 * **Generalized Hough Transform (GHT):**
   The Hough transform is the scatter/voting dual of the Radon transform. Ballard's (1981) Generalized Hough Transform extended Hough detection from analytic shapes to arbitrary templates via lookup tables (*R-tables*). ESAM plays the analogous role on the gather/matched-filter side—replacing FDMT's closed-form index arithmetic with lookup tables while preserving tree-level partial-sum reuse.

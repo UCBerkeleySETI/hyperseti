@@ -93,6 +93,24 @@ maximum number of search iterations and `padding` is the number of extra channel
 beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
 Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.
 
+```mermaid
+flowchart TD
+    prep["Preprocessed gulp"] --> flag_chk{"flagged_fraction > max_flag_frac?"}
+    flag_chk -->|"Yes"| skip["Skip dedoppler & hitsearch for flagged beam(s)"]
+    flag_chk -->|"No"| iter_start["Iteration blank_count = 1 .. max_iter"]
+    iter_start --> dd["Run dedoppler once on current gulp"]
+    dd --> box["For each boxcar width B: filter/smear_corr -> 3-stage GPU peak finder (max over drift, block-K max, min_fdistance NMS)"]
+    box --> merge["merge_hits across boxcar widths (merge_duplicates)"]
+    merge --> comb{"comb_blanking.enabled?"}
+    comb -->|"Yes"| harvest["harvest_comb_teeth: log-ACF comb detection + steady-ETI exemption gates"]
+    comb -->|"No"| stop_chk
+    harvest --> stop_chk{"New hits found and blank_count < max_iter?"}
+    stop_chk -->|"Yes"| blank["Measure signal_extent and zero hit drift paths (+ padding) in input gulp"]
+    blank --> iter_start
+    stop_chk -->|"No"| own["Concatenate owned hits across gulps"]
+    own --> post["Optional classify_hits & screen_hits -> add_rest_frame (f_corrected) -> write outputs / HitBrowser"]
+```
+
 ## Hit table columns
 
 `find_et` returns every hit in one Pandas DataFrame, sorted by decreasing S/N. The columns fall into the

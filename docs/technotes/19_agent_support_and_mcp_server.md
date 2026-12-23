@@ -1,4 +1,6 @@
-# AI agent integration and the `hyperseti-mcp` server
+# AI agent integration and MCP server
+
+**AI agent support and the `hyperseti-mcp` server**
 
 *Note ID: TN-19 · Published: 22 December 2026 · Prepared with AI assistance (Gemini Neon)*
 

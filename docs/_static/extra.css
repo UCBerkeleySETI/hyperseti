@@ -71,3 +71,11 @@ footer p { color: var(--jet);}
 .cell_output {
     overflow-x: auto;
 }
+
+pre.mermaid {
+    background: transparent;
+    border: none;
+    padding: 0;
+    text-align: center;
+    margin: 1.2em 0;
+}
