@@ -90,7 +90,7 @@ The narrow result looks redundant, since the wide one includes a width of one ch
 
 ### 4.1 Smearing correction
 
-We injected tones of S/N 100 at 79 drift rates from 0.05 to 3.95 Hz/s, with 40 tones per rate at random positions within a channel. The S/N refers to a tone that stays in one channel in each integration. We also calculated the expected S/N without noise, applying the same rules to choose the trial. Figure 2 compares the two.
+We injected tones of S/N 100 at 79 drift rates from 0.05 to 3.95 Hz/s, with 40 tones per rate at random positions within a channel. The S/N refers to a tone that stays in one channel in each integration. Comb blanking was off. We also calculated the expected S/N without noise, applying the same rules to choose the trial. Figure 2 compares the two.
 
 ![Reported S/N against drift rate with and without smearing correction](../figs/tn24_smearing_sensitivity.png)
 
@@ -109,7 +109,7 @@ The two corrections differ far less from each other. Averaged over the 79 rates,
 
 The gains have a simple cause. The `boxcar` correction rounds the smearing down, so a tone that crosses 1.9 channels per integration is not corrected at all. `exact` gains most just below 2 channels per integration (0.31 Hz/s). The losses are small, and come from rates at which the number of channels in the `boxcar` mask happens to suit the drift. In the calculation without noise, which samples the drift rate more finely, the S/N with `exact` never falls more than 3% below that with `boxcar`.
 
-An earlier version of the `exact` masks (`jetsum` 0.4.0) assumed that every tone starts at the centre of a channel. At exactly 2 or 4 channels per integration it covered one channel too many for most tones, and lost up to 11% against `boxcar`. Averaging over the starting position removed that loss.
+The average over starting positions matters for `exact`. A mask made for a tone that starts at the centre of a channel covers one channel too many for most tones at exactly 2 or 4 channels per integration, and loses up to 11% against `boxcar`.
 
 ### 4.2 Injection and recovery
 
@@ -125,7 +125,7 @@ We also injected signals of three widths at four drift rates into simulated nois
 
 With one width, `ddsk` and `jetsum` with `boxcar` smearing recovered the same signals. `exact` found 43 that `ddsk` missed and missed 16 that it found, a small gain but larger than chance would give (p < 0.001 in a sign test). With 8 widths, the differences between the kernels are no larger than chance would give. The largest for any one combination was at 60 Hz and 0.8 Hz/s, where `ddsk` recovered 218 of 240 signals and `exact` recovered 206 (p = 0.07). Boxcar trials make a much larger difference than the choice of kernel: they raise the recovery from about 73% to 91%.
 
-An earlier version of this test had 480 signals and comb blanking off, because `injection_recovery()` then placed its signals at regular intervals and comb blanking took them for a comb of interference. The function now uses irregular intervals and limits how many signals in a gulp have nearly the same drift rate. To check that comb blanking no longer affects the result, we searched the same 2880 signals with it off. The recovered signals and their S/N were identical for every kernel and number of widths. The tests in Section 4.1 were run with comb blanking off and the earlier placement, and we have not repeated them.
+Comb blanking does not affect these results. `injection_recovery()` places its signals at irregular intervals and limits how many in a gulp have nearly the same drift rate, so that they are not taken for a comb of interference. A search of the same 2880 signals with comb blanking off gave identical recoveries and S/N for every kernel and number of widths.
 
 ### 4.3 Voyager 1
 
