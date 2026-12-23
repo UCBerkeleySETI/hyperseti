@@ -63,7 +63,7 @@ In FRB dedispersion ($N_c = 256$, $N_d = 1000$), $\mathrm{ESAM}(1, 1)$ matches b
 
 > **Update, 24 December 2026.** This section was written before ESAM was tried in hyperseti. Use Case 2 now exists
 > as the [`jetsum` kernel](../pipeline/dedoppler.md#jetsum-kernel). At $T = 16$ it is about as fast as the
-> brute-force kernel without boxcar trials, in line with §2.1, but about 6 times faster with 10 boxcar widths,
+> brute-force kernel without boxcar trials, in line with §2.1, but about 9 times faster with 10 boxcar widths,
 > which is a larger gain than Use Case 2 predicts. The description of `n_boxcar` in Use Case 2 is also out of date:
 > the pipeline now runs the dedoppler once for all widths, and boxcar trials work with the smearing correction.
 

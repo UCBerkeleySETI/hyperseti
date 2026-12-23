@@ -369,7 +369,7 @@ sections:
             default: estimate
             description: >-
               How jetsum chooses the steps of its sums. 'measure' and 'patient' time them on the GPU
-              first, which takes up to a few seconds and pays off only in long searches.
+              first, which can take several seconds, and their plans can need over ten times more GPU memory.
 
   hitsearch:
     description: Peak finding in dedoppler space, with optional boxcar width trials and iterative blanking.

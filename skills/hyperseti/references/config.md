@@ -102,7 +102,7 @@ for other names it keeps the configured value. To set any other option, pass
 | `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |
 | `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
 | `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` is the correction of the other kernels |
-| `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first; for long searches |
+| `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first (up to 25% faster sums, but up to 13 times more GPU memory) |
 
 ## hitsearch
 

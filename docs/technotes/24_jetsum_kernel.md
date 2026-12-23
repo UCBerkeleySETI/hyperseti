@@ -14,7 +14,7 @@ The `ddsk` and `dedoppler` kernels do this one width at a time. They compute the
 2. Explain how the kernel chooses the best combination for each channel, and why one ranking rule is not enough.
 3. Measure the sensitivity and speed of the search against the `ddsk` kernel, and recommend when to use it.
 
-With 10 boxcar widths, `jetsum` searches a gulp of 2^20 channels in 73 ms, against 462 ms for `ddsk`. In injection tests it recovers at least as many signals at every width and drift rate that we tried. The `exact` smearing correction, although it is the default, raises the S/N by less than 1% on average. In strong broadband interference, a boxcar search with `jetsum` returns a different set of hits from `ddsk`, and we have not yet established which set is better.
+With 10 boxcar widths, `jetsum` searches a gulp of 2^20 channels in 44 ms, against 394 ms for `ddsk`. In injection tests it recovers at least as many signals at every width and drift rate that we tried. The `exact` smearing correction, although it is the default, raises the S/N by only about 1% on average. In strong broadband interference, a boxcar search with `jetsum` returns a different set of hits from `ddsk`, and we have not yet established which set is better.
 
 | Document | Title / role |
 | :--- | :--- |
@@ -34,7 +34,7 @@ We assume that a signal drifts linearly, has constant power, and lies in white G
 A drift trial sums a set of channels in each integration $t$, which we call its 'mask'. The mask covers $S_t$ channels, and the two forms of the correction differ in how they choose them:
 
 - `boxcar` is the correction used by the other kernels. It centres the same number of channels on the drift path in every integration, $S = \max(\lfloor |\dot{f}|\,\Delta t / |\Delta f| \rfloor, 1)$.
-- `exact` finds the channels that the tone crosses between the start and the end of each integration, for a tone that starts at the centre of a channel. It then leaves out edge channels that hold too little power to be worth their noise, so $S_t$ can differ by a channel from one integration to the next.
+- `exact` finds the channels that the tone crosses between the start and the end of each integration. It then leaves out edge channels that hold too little power to be worth their noise. For tones that cross at least one channel per integration, it chooses the mask with the highest S/N averaged over all starting positions within a channel, so $S_t$ can differ by a channel from one integration to the next.
 
 Figure 1(a) shows both masks for a drift of 0.49 Hz/s, or 3.2 channels per integration. The `boxcar` mask covers 3 channels throughout, and the `exact` mask covers 3 or 4.
 
@@ -77,14 +77,14 @@ The obvious rule is to keep the combination with the highest S/N. It fails for s
 
 *Table 2. Results of each rule for two simulated signals, searched with 10 widths (1 to 512 channels), `exact` smearing, and drift rates up to ±10 Hz/s. The tone was injected with S/N 1000 before smearing, and the wide signal adds 0.5σ to each sample.*
 
-The kernel combines the two rules in two passes over the drift rates:
+The kernel combines the two rules, and keeps two results for each channel:
 
-1. The first pass is one channel wide and ranks trials by $\mathrm{S/N}/\sqrt{S}$, as `SmearCorrMan` does.
-2. The second pass covers all widths and keeps the highest S/N. If the widest boxcar wins, the signal may be wider still, so the drift rate of that hit is chosen again by $\mathrm{S/N}/\sqrt{S}$ among all trials of the same width.
+1. The narrow result is for filters one channel wide, and ranks trials by $\mathrm{S/N}/\sqrt{S}$, as `SmearCorrMan` does.
+2. The wide result covers all widths and keeps the highest S/N. If the widest boxcar wins, the signal may be wider still, so the drift rate of that hit is chosen again by $\mathrm{S/N}/\sqrt{S}$ among all trials of the same width.
 
-For the `exact` mask, $S$ is the mean of $S_t$. The hits of both passes are merged as in any other boxcar search.
+For the `exact` mask, $S$ is the mean of $S_t$. `jetsum` finds both in one pass over the data, because the sums for one channel are the starting point for all the wider boxcars. The hits of both are merged as in any other boxcar search.
 
-The first pass looks redundant, since the second includes a width of one channel, but it protects narrow signals close to wide ones. We simulated a drifting tone that starts 150 channels from the centre of a signal 64 channels wide. The second pass returned only the wide signal, at S/N 78, because peak finding keeps one hit within `min_fdistance`. The first pass found the tone at S/N 23. A search without boxcar trials needs only the first pass.
+The narrow result looks redundant, since the wide one includes a width of one channel, but it protects narrow signals close to wide ones. We simulated a drifting tone that starts 150 channels from the centre of a signal 64 channels wide. The wide result held only the wide signal, at S/N 78, because peak finding keeps one hit within `min_fdistance`. The narrow result had the tone, at S/N 23. A search without boxcar trials needs only the narrow result.
 
 ## 4. Sensitivity
 
@@ -98,16 +98,18 @@ We injected tones of S/N 100 at 79 drift rates from 0.05 to 3.95 Hz/s, with 40 t
 
 The correction matters most without boxcar trials. At 1 Hz/s, a tone of S/N 100 is reported at S/N 35 with either correction and at about 15 without one. With boxcars of up to 8 channels, the uncorrected search does almost as well at 1 Hz/s (34.6 against 35.9), because the boxcars take up the smearing. That stops working once the tone crosses more channels per integration than the widest boxcar covers, at about 1.2 Hz/s here. By 4 Hz/s the calculated S/N is 11 without the correction and 18 with it.
 
-The two corrections differ far less from each other. Averaged over the 79 rates, `exact` gives an S/N 0.7% higher than `boxcar` in the one-channel search and 0.2% higher with four widths. Table 3 shows that the averages hide larger differences below about 1.4 Hz/s. Above that rate, they agree to within 2%.
+The two corrections differ far less from each other. Averaged over the 79 rates, `exact` gives an S/N 1.1% higher than `boxcar` in the one-channel search and 0.3% higher with four widths. Table 3 shows that the averages hide larger gains below about 1.4 Hz/s. Above that rate, they agree to within 1.5%.
 
 | Search | Mean ratio | Lowest ratio | Highest ratio |
 | :--- | ---: | ---: | ---: |
-| One channel wide | 1.007 | 0.895 at 0.60 Hz/s | 1.159 at 0.25 Hz/s |
-| Four boxcar widths | 1.002 | 0.939 at 0.30 Hz/s | 1.043 at 0.45 Hz/s |
+| One channel wide | 1.011 | 0.980 at 0.55 Hz/s | 1.190 at 0.25 Hz/s |
+| Four boxcar widths | 1.003 | 0.985 at 0.55 Hz/s | 1.043 at 0.45 Hz/s |
 
 *Table 3. Ratio of the S/N with `exact` smearing to that with `boxcar` smearing, over 79 drift rates in steps of 0.05 Hz/s.*
 
-Both extremes have simple causes. The `boxcar` correction rounds the smearing down, so a tone that crosses 1.9 channels per integration is not corrected at all. `exact` gains most just below 2 channels per integration (0.31 Hz/s). At exactly 2 channels per integration, the position changes. A tone that starts at the centre of a channel then touches 3 channels in every integration, and the `exact` mask covers all 3. A tone that starts at the edge of a channel fills only 2, for which the mask is one channel too wide. The same happens at 4 channels per integration (0.61 Hz/s), where the `exact` mask covers 5. The loss is therefore a consequence of designing the masks for one starting position, and other masks could avoid it.
+The gains have a simple cause. The `boxcar` correction rounds the smearing down, so a tone that crosses 1.9 channels per integration is not corrected at all. `exact` gains most just below 2 channels per integration (0.31 Hz/s). The losses are small, and come from rates at which the number of channels in the `boxcar` mask happens to suit the drift. In the calculation without noise, which samples the drift rate more finely, the S/N with `exact` never falls more than 3% below that with `boxcar`.
+
+An earlier version of the `exact` masks (`jetsum` 0.4.0) assumed that every tone starts at the centre of a channel. At exactly 2 or 4 channels per integration it covered one channel too many for most tones, and lost up to 11% against `boxcar`. Averaging over the starting position removed that loss.
 
 ### 4.2 Injection and recovery
 
@@ -117,23 +119,23 @@ We also injected signals of three widths at four drift rates, 40 of each, into s
 | :--- | ---: | ---: | ---: |
 | `ddsk` | 0.746 | 0.906 | 41 |
 | `jetsum`, `boxcar` | 0.746 | 0.908 | 35 |
-| `jetsum`, `exact` | 0.750 | 0.912 | 52 |
+| `jetsum`, `exact` | 0.750 | 0.910 | 38 |
 
 *Table 4. Recovery of 480 injected signals, with widths of 0, 12 and 60 Hz and drift rates of 0.1, 0.8, 1.9 and 3.6 Hz/s. Unmatched hits are those that correspond to no injected signal.*
 
-One signal is 0.2% of the sample, so these differences amount to three signals at most and do not show that one kernel is more sensitive. Boxcar trials make the real difference: they raise the recovery from about 75% to 91% for every kernel. The `exact` search also returned the most unmatched hits.
+One signal is 0.2% of the sample, so these differences amount to two signals at most and do not show that one kernel is more sensitive. Boxcar trials make the real difference: they raise the recovery from about 75% to 91% for every kernel.
 
 Comb blanking was off in all these tests. `injection_recovery()` places its signals at regular intervals, and comb blanking takes them for a comb of interference: in one run it reduced 300 injected tones to a single hit. Anyone who repeats the tests should set `hitsearch.comb_blanking.enabled: false`.
 
 ### 4.3 Voyager 1
 
-Table 5 compares the three brightest signals in the Voyager 1 test file, searched with the `wideband` preset. All three searches return the same five signals. The carrier drifts at −0.367 Hz/s, and the sidebands should share its drift rate. `ddsk` puts them 0.08 Hz/s away, whereas `jetsum` puts them at most 0.04 Hz/s away, because it compares widths and drift rates by S/N rather than ranking each width by $\mathrm{S/N}/\sqrt{S}$.
+Table 5 compares the three brightest signals in the Voyager 1 test file, searched with the `wideband` preset. All three searches return the same five signals. The carrier drifts at −0.367 Hz/s, and the sidebands should share its drift rate. `ddsk` puts them 0.08 Hz/s away, whereas `jetsum` puts them at most 0.06 Hz/s away, because it compares widths and drift rates by S/N rather than ranking each width by $\mathrm{S/N}/\sqrt{S}$.
 
 | Signal | `ddsk` | `jetsum`, `boxcar` | `jetsum`, `exact` |
 | :--- | ---: | ---: | ---: |
 | Carrier | 1094.9 at −0.367 | 1094.9 at −0.367 | 1127.2 at −0.367 |
-| Sideband at 8419.520 MHz | 215.8 at −0.286 | 216.7 at −0.388 | 216.8 at −0.408 |
-| Sideband at 8419.565 MHz | 212.0 at −0.286 | 213.0 at −0.367 | 213.0 at −0.408 |
+| Sideband at 8419.520 MHz | 215.8 at −0.286 | 216.7 at −0.388 | 216.6 at −0.429 |
+| Sideband at 8419.565 MHz | 212.0 at −0.286 | 213.0 at −0.367 | 212.8 at −0.429 |
 
 *Table 5. S/N and drift rate (Hz/s) of the carrier and the two bright sidebands of Voyager 1, with 10 boxcar widths. The sidebands were found with a boxcar of 128 channels.*
 
@@ -141,15 +143,15 @@ Without boxcar trials, `exact` lowers the carrier from S/N 1095 to 1077, a remin
 
 ## 5. Speed and memory
 
-Figure 3 shows the time to search one gulp of the Voyager 1 file once, for 1 to 10 boxcar widths. It covers dedoppler, filtering, and peak finding, but not preprocessing or later blanking passes. The gulp has 2^20 channels and the search covers 193 drift trials up to ±10 Hz/s with a threshold of 20. Each value is the median of seven runs on an otherwise idle NVIDIA RTX A4500.
+Figure 3 shows the time to search one gulp of simulated noise with four drifting tones once, for 1 to 10 boxcar widths. It covers dedoppler, filtering, and peak finding, but not preprocessing or later blanking passes. The gulp has 2^20 channels and the search covers 193 drift trials up to ±10 Hz/s with a threshold of 20. Each value is the median of seven runs on an otherwise idle NVIDIA RTX A4500.
 
 ![Search time against the number of boxcar widths](../figs/tn24_search_time.png)
 
-*Figure 3. Time to search one gulp of 2^20 channels with the `ddsk` kernel (orange) and the `jetsum` kernel with `exact` smearing (blue), against the number of boxcar widths. The times with `boxcar` smearing are within 3% of the blue line.*
+*Figure 3. Time to search one gulp of 2^20 channels with the `ddsk` kernel (orange) and the `jetsum` kernel with `exact` smearing (blue), against the number of boxcar widths. The times with `boxcar` smearing are within 2% of the blue line.*
 
-With one width, the kernels take the same time (31 ms). With two, `jetsum` is slower (61 against 47 ms) because the second pass doubles its work. The two are level at three widths, and `jetsum` pulls ahead beyond that: it is 1.9 times faster with 6 widths and 6.3 times faster with 10. Its time rises by only 20% between 2 and 10 widths, as the doubling scheme predicts. For `ddsk`, the last two widths alone (256 and 512 channels) account for more than half of the 462 ms.
+With one width, the kernels take about the same time (27 ms for `jetsum` and 28 ms for `ddsk`), and with two, `jetsum` is slightly faster (34 against 38 ms). The gap then widens: `jetsum` is 2.5 times faster with 6 widths and 8.9 times faster with 10. Its time rises by only 31% between 2 and 10 widths, as the doubling scheme predicts. For `ddsk`, the last two widths alone (256 and 512 channels) account for 60% of the 394 ms.
 
-The GPU buffers take 224 MiB for one width and 440 MiB for several, against 1564 MiB for `ddsk`, which stores the dedoppler and spectral kurtosis planes. Comb blanking still needs those planes. When a group of hits looks like a comb, the pipeline computes them with the `ddsk` kernel, and the savings in time and memory are lost for that gulp.
+The buffers of `jetsum` take 224 MiB for one width and 250 MiB for 10, against 1564 MiB for `ddsk`, which stores the dedoppler and spectral kurtosis planes. The number of widths therefore has almost no effect on memory for either kernel. Including the gulp and preprocessing, the peak is 431 MiB for `jetsum` and 1675 MiB for `ddsk`. Comb blanking needs rows of those planes near the drift rates of a possible comb. The pipeline computes only these rows with the `ddsk` kernel, so a single comb raised the peak of `jetsum` only to 443 MiB. In gulps with strong interference it reached 1.8 GiB. The [dedoppler page](../pipeline/dedoppler.md#gpu-memory-and-boxcar-trials) gives the memory for other gulp sizes.
 
 ## 6. Limitations
 
@@ -157,22 +159,22 @@ The main uncertainty is strong broadband interference. We searched one gulp of a
 
 | Search | `ddsk` | `jetsum`, `boxcar` | `jetsum`, `exact` |
 | :--- | ---: | ---: | ---: |
-| One width | 295 | 295 | 299 |
-| 10 widths | 731 | 564 | 696 |
+| One width | 295 | 295 | 300 |
+| 10 widths | 731 | 564 | 699 |
 
 *Table 6. Hits in one L-band gulp with dense interference, for a single blanking pass.*
 
-Without boxcar trials, `jetsum` with `boxcar` smearing reproduces the 295 hits of `ddsk`. With 10 widths the two differ: 307 of the `ddsk` hits have no `jetsum` counterpart within 8 channels or one boxcar width, and 194 of the `jetsum` hits have none in `ddsk`. Some are bright, with S/N up to 205 and 404 respectively. We expect differences, because `ddsk` reports hits from each width and `jetsum` only from the best, but we have not inspected them to see which correspond to real signals. Hit counts from the two kernels should therefore not be compared directly. Further blanking passes add to the differences, even without boxcar trials, since each pass depends on what the last one removed.
+Without boxcar trials, `jetsum` with `boxcar` smearing reproduces the 295 hits of `ddsk`. With `exact` smearing, about half of the hits lie elsewhere even in this search: 150 hits of `ddsk` and 155 of `jetsum` have no counterpart within 8 channels, because broadband interference has no well-defined drift rate or centre. With 10 widths and `boxcar` smearing, 307 of the `ddsk` hits have no `jetsum` counterpart within 8 channels or one boxcar width, and 194 of the `jetsum` hits have none in `ddsk`. Some are bright, with S/N up to 205 and 404 respectively. We expect differences, because `ddsk` reports hits from each width and `jetsum` only from the best, but we have not inspected them to see which correspond to real signals. Hit counts from the two kernels should therefore not be compared directly. Further blanking passes add to the differences, even without boxcar trials, since each pass depends on what the last one removed.
 
-Three other limits apply. The kernel accepts at most 11 widths (up to 1024 channels), and it needs at least two integrations. The results above are for 16 integrations; we have not timed longer observations in `hyperseti`.
+Three other limits apply. The kernel accepts at most 11 widths (up to 1024 channels), and it needs at least two integrations. The results above are for 16 integrations. With 64 integrations, 2^18 channels and rates up to ±4 Hz/s, the gain was smaller: `jetsum` took 63 ms with one width and 169 ms with 10, against 55 and 337 ms for `ddsk`.
 
 ## 7. Conclusions
 
 The `jetsum` kernel searches drift rate, smearing and boxcar width together. It recovers at least as many injected signals as `ddsk`, and it makes wide searches cheap enough that the number of widths hardly affects the run time. We recommend the following settings:
 
-- Use `kernel: jetsum` for searches with four or more boxcar widths.
-- Keep `kernel: ddsk`, the default, for searches with one or two widths, where `jetsum` offers no gain in speed, and for surveys that must be compared with earlier hit counts.
-- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. The choice between the two corrections has little effect on sensitivity.
+- Use `kernel: jetsum` for searches with three or more boxcar widths, or when GPU memory is short.
+- Keep `kernel: ddsk`, the default, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
+- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, which was never more than 2% less sensitive in the injection tests.
 
 For example, this configuration searches widths of 1 to 32 channels:
 
@@ -185,15 +187,14 @@ hitsearch:
     n_trials: 6
 ```
 
-Before `jetsum` could become the default for wideband searches, three pieces of work would be needed:
+Before `jetsum` could become the default for wideband searches, two pieces of work would be needed:
 
 1. Inspect the hits that only one kernel finds in the L-band gulp, and repeat the comparison on a full scan.
-2. Design the `exact` masks for the average starting position within a channel, which should remove the losses at 2 and 4 channels per integration.
-3. Change `injection_recovery()` so that comb blanking can stay on, for example by placing signals at irregular intervals.
+2. Change `injection_recovery()` so that comb blanking can stay on, for example by placing signals at irregular intervals.
 
 ## Code and data availability
 
-The kernel is in `hyperseti/kernels/jetsum_search.py`, with tests in `test/test_jetsum_kernel.py`. The [dedoppler page](../pipeline/dedoppler.md#jetsum-kernel) describes its options and installation. All results use `jetsum` 0.4.0 (commit 094f500). The Voyager 1 file is part of the public Breakthrough Listen test data, which `hyperseti` downloads for its own tests. The L-band scan is not distributed with `hyperseti`, and the scripts that made the measurements and figures are not in the repository.
+The kernel is in `hyperseti/kernels/jetsum_search.py`, with tests in `test/test_jetsum_kernel.py`, and `benchmarks/search_kernels.py` measures search time and memory. The [dedoppler page](../pipeline/dedoppler.md#jetsum-kernel) describes its options and installation. All results use `jetsum` 0.5.0 (commit 146d242). The Voyager 1 file is part of the public Breakthrough Listen test data, which `hyperseti` downloads for its own tests. The L-band scan is not distributed with `hyperseti`, and the scripts that made the sensitivity measurements and the figures are not in the repository.
 
 ## Disclosure
 

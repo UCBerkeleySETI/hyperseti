@@ -333,7 +333,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
               apply_smearing_corr: bool = False, plan: str = 'stepped',
               mm: DedopplerMan | None = None, mm_sc: SmearCorrMan | None = None,
               blank_mask: cp.ndarray | None = None,
-              min_valid: int | None = None) -> DataArray | tuple[DataArray, DataArray]:
+              min_valid: int | None = None,
+              trials: np.ndarray | None = None) -> DataArray | tuple[DataArray, DataArray]:
     """Apply brute-force dedoppler kernel to data.
 
     Args:
@@ -355,6 +356,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
         mm_sc (SmearCorrMan): Optional smearing-correction kernel manager to reuse.
         blank_mask (cp.ndarray): Optional boolean mask (time, beam, freq) of blanked samples to skip.
         min_valid (int): Minimum valid samples along a path before normalizing S/N (default max(1, (T+1)//2)).
+        trials (np.ndarray): Indices of the drift trials to compute, to save memory when only some rows of
+            the plane are needed. Default: all of them.
 
     Returns:
         DataArray | tuple[DataArray, DataArray]: Dedoppler array with dims
@@ -372,6 +375,8 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
 
     N_time, N_beam, N_chan = data_array.data.shape
     dd_shifts = _drift_trials(data_array, max_dd, min_dd, plan)
+    if trials is not None:
+        dd_shifts = dd_shifts[trials]
     logger.debug(f"dedoppler: dd_shifts={dd_shifts}")
 
     dd_shifts_gpu = cupy.asarray(dd_shifts)

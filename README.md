@@ -55,7 +55,7 @@ pip install git+https://github.com/UCBerkeleySETI/hyperseti
 ```
 
 The optional `jetsum` kernel (`dedoppler.kernel: jetsum`), for fast searches over many boxcar widths, needs one
-more package:
+more package, jetsum 0.5.0 or later:
 
 ```bash
 pip install git+https://github.com/telegraphic/ESAM
