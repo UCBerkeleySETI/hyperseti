@@ -7,11 +7,13 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
+from hyperseti.config import resolve_config
 from hyperseti.dedoppler import calc_delta_dd, drift_offsets
 from hyperseti.gpu import HAS_CUPY
 from hyperseti.injection import (
     estimate_noise, inject_signals, injection_recovery, make_background, match_hits,
     min_eirp, min_flux_density, plot_recovery, recovery_summary, sensitivity,
+    _assign_gulps, _count_lost_to_combs, _draw_slots, _drift_groups, _slot_capacity, _slot_segments,
 )
 
 N_TIME = 16
@@ -285,3 +287,72 @@ def test_injection_recovery_wide_signals_with_boxcar():
     assert df['recovered'].mean() >= 0.95
     # Boxcar of matching width recovers ~ snr / sqrt(width) = 30
     assert 20 < df['rec_snr'].median() < 40
+
+
+# ---------------------------------------------------------------- Placing signals clear of comb blanking
+
+def test_slots_are_irregular_and_keep_their_margins():
+    spacing, edge, nfpc, gulp = 100, 82, 8192, 16384
+    for g0 in (0, gulp):
+        segments = _slot_segments(g0, gulp, spacing, edge, nfpc)
+        n = int(_slot_capacity(segments, spacing).sum())
+        assert n > 80
+        for n_slots in (1, 7, n):
+            slots = _draw_slots(segments, spacing, n_slots, np.random.default_rng(3))
+            assert len(slots) == n_slots
+            assert slots.min() >= g0 + edge + spacing / 2 and slots.max() <= g0 + gulp - edge - spacing / 2
+            pos = slots % nfpc
+            assert np.minimum(pos, nfpc - pos).min() >= edge
+            assert np.abs(pos - nfpc // 2).min() >= spacing / 2 + 4
+            assert n_slots == 1 or np.diff(slots).min() >= spacing - 1e-6
+        # Even when full, the intervals vary by more than the comb detector's tolerance
+        assert np.diff(slots).std() > 20
+    same, other = (_draw_slots(segments, spacing, n, np.random.default_rng(s)) for s in (3, 4))
+    np.testing.assert_array_equal(slots, same)
+    assert not np.allclose(slots, other)
+
+
+def test_assign_gulps_limits_signals_with_one_drift_rate():
+    drift = np.random.default_rng(0).permutation(np.repeat([0.0, 0.01, 0.5, 2.0], [10, 10, 30, 5]))
+    groups = _drift_groups(drift, delta_dd=0.01)
+    assert len(np.unique(groups)) == 3                      # 0 and 0.01 Hz/s are one trial apart
+    capacity = [4, 6]
+    gulp = _assign_gulps(groups, capacity, max_same=3)
+    assert set(gulp) == set(range(gulp.max() + 1))          # no empty gulps
+    for k in range(gulp.max() + 1):
+        assert (gulp == k).sum() <= capacity[k % 2]
+        assert np.bincount(groups[gulp == k]).max() <= 3
+    # Without a limit, only the capacity counts
+    np.testing.assert_array_equal(np.bincount(_assign_gulps(groups, capacity, None))[:10], [4, 6] * 5)
+
+
+def test_count_lost_to_combs():
+    inj = pd.DataFrame({'f_start': [1400.0, 1400.001, 1400.001, 1400.001, 1401.0], 'beam': 0,
+                        'drift_rate': [0.3, 0.3, 0.3, 2.0, 0.3],
+                        'recovered': [True, False, True, False, False]})
+    hits = pd.DataFrame({'comb_n_teeth': [5, 1], 'comb_f_min': [1400.0, 1401.0], 'comb_f_max': [1400.002, 1401.0],
+                         'drift_rate': [0.3, 0.3], 'beam_idx': [0, 0]})
+    assert _count_lost_to_combs(inj, hits, foff_hz=-2.8, delta_dd=0.01) == 1
+    assert _count_lost_to_combs(inj, hits.iloc[1:], foff_hz=-2.8, delta_dd=0.01) == 0
+    assert _count_lost_to_combs(inj, hits[['drift_rate']], foff_hz=-2.8, delta_dd=0.01) == 0
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason="CuPy/GPU required")
+@pytest.mark.parametrize('drifts', [
+    (0.25, 0.31, 0.5),      # merged as a periodic comb when evenly spaced
+    (0.05,),                # merged at any spacing: power varies along the drift path
+])
+def test_injection_recovery_with_comb_blanking(drifts):
+    """Comb blanking (on by default) does not merge the injected signals into one hit."""
+    recovered = {}
+    for enabled in (True, False):
+        config = resolve_config('standard', threshold=8, max_dd=4.0,
+                                set_values={'hitsearch.comb_blanking.enabled': enabled})
+        df, hits = injection_recovery(config, snr=100, drift_rate=drifts, n_per_cell=30, seed=11, return_hits=True)
+        assert len(df) == 30 * len(drifts)
+        assert df.attrs['n_lost_to_combs'] == 0
+        recovered[enabled] = df['recovered'].mean()
+        if enabled:
+            assert (hits['comb_n_teeth'] == 1).all()
+    assert recovered[False] >= 0.98
+    assert recovered[True] >= 0.98
