@@ -4,6 +4,13 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [2.0.0] (unreleased)
 
+### Lorentzian matched-filter bank (`dedoppler.jetsum.lorentzian`)
+
+- Lorentzian bank search (`dedoppler.jetsum.lorentzian`, `hyperseti/kernels/jetsum_search.py`): added support for `jetsum.LorentzianPlan` to search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian templates (`widths: [1, 3, 8, 20, 50, 120]`, `width_tol: 0.03`) and exact smearing-aware noise normalization (`jetsum.filter_norms`). Off by default; mutually exclusive with `hitsearch.boxcar_search`. Automatically widens gulp overlap and injection slot spacing (`max_search_width`), computes Lorentzian-matched signal extents, and appears in `hyperseti_check_config` flow output.
+- Blanking with the Lorentzian bank (`hyperseti/kernels/jetsum_search.py`): fixed S/N that was too low for signals that cross blanked samples, which could hide them from every blanking iteration after the first (11.8 instead of 15.7 with 7 of 16 integrations blanked). `JetsumMan` now passes the blanking mask to `LorentzianPlan`, and hit extents use the noise of the valid samples as well.
+- Bad samples with the Lorentzian bank (`hyperseti/kernels/jetsum_search.py`): fixed a single NaN or infinite sample hiding all broad signals in the same chunk when `preprocess.normalize` is off. S/N along single tracks also leaves such samples out.
+- `require_jetsum(lorentzian=True)` (`hyperseti/gpu.py`): raises a clear `ImportError` if the installed `jetsum` has no suitable `LorentzianPlan`, instead of an `AttributeError` during the search.
+
 ### Flagging methods, preflag lists, and rest frames
 
 None of these changes affect the default search: with the default config, hit tables are identical to before apart from the new `f_corrected` column (checked on Voyager and setigen data for every preset and moved key).
@@ -101,6 +108,15 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `find_et_cadence`: checks the event search method, its options, and the scan names before searching.
 - `check_cadence` (`cadence.py`): applies `rtol` to `foff`, so scans with different channel widths now raise an error.
 - HDBSCAN cadence search (`cadence_cluster.py`): works around a scikit-learn `TypeError` with recent NumPy versions (seen with 2.4.6), and keeps the `comb_spacing_hz` values from comb blanking.
+- `injection_recovery` with comb blanking (`hyperseti/injection.py`): places signals so that `hitsearch.comb_blanking` (on by default) does not merge them. Before, signals sat at regular intervals, so comb blanking could take them for a comb of interference: in one test, 1 of 300 signals at S/N 100 counted as recovered, and now all 300 do. Signals now have random, seeded intervals, and a gulp holds at most `min_cluster_hits - 1` signals (3 by default) with nearly the same drift rate, because comb blanking also merges bright, slowly drifting tones at irregular intervals. Tests with comb blanking on therefore take more batches, and results for a given seed differ from before. Added a warning and `df.attrs['n_lost_to_combs']` for injections lost on a merged hit.
+- `find_et_batch` (`survey.py`): applies config options given as keyword arguments, including `set_values`, before the config is checked.
+- Screening summaries (`findET`): a missing `screen_pass` value counts as neither pass nor fail, and is shown as `-`.
+- Nullable columns (`io/hit_db.py`, `io/stamps.py`): HDF5 hit databases and stamps files now accept hit tables with pandas nullable types.
+- `HitDatabase.to_dataframe(columns=...)`: keeps the rows of observations that have none of the columns asked for. Old HDF5 databases with nested groups (an `obs_id` containing `/`) are recognised again.
+- `HitBrowser` and plots (`hit_browser.py`, `plotting.py`): fixed cutouts of hits at the band edge, closed the figure when a grid of hits fails to plot, and `plot_hit_summary` now works without an `snr` column.
+- Stamps and cutouts with a moving bandpass (`normalize.normalize_cutout`): a cutout that reaches past its gulp is no longer cut short.
+- SIGPROC files (`thirdparty/sigproc.py`): headers are read and written as little-endian, truncated or implausibly long strings raise an error, and the length of 1-bit files can be computed.
+- Cadence search (`cadence_cluster.py`): hits with a non-finite frequency, time or drift rate are left out of the pre-filters and comb search, and a zero cluster birth no longer divides by zero.
 
 ### MCP server
 
@@ -115,6 +131,8 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `inspect_file`: recommends the gulp size that `find_et` would choose.
 - `list_files`: skips links outside the allowed directories and reports what it could not read as `unreadable`.
 - Tools that write files are marked as destructive, and searches release cached GPU memory when they finish.
+- File names (`mcp_server.py`): a file in the working directory can no longer take the place of a bundled flag list, rule set or catalogue of the same name, and so bypass `HYPERSETI_MCP_ROOTS`.
+- Tools (`mcp_server.py`): `plot_hit` uses the config stored in the hit database, `plot_spectrum` rejects a frequency range outside the band, `hit_index` is always the row in the stored table and is not saved to CSV, screening counts skip missing values, and `hyperseti_status` works when the GPU cannot be queried.
 
 ### Search behaviour (changes results)
 
@@ -143,9 +161,20 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - OFF-scan combs (`seticore` and `hdbscan` cadence searches): every tooth of a regularly spaced comb that comb blanking reduced to one hit now counts as an OFF hit, so signals on a comb seen in OFF scans no longer pass as events.
 - Chance combs (`hdbscan` cadence search, `comb_max_chance`): a comb must now be unlikely to be a chance alignment of unrelated tracks (probability at most 0.01). Before, any three aligned tracks made a comb, so a clean signal could be vetoed as `comb_rfi`; with 100 OFF tracks within 250 kHz at its drift rate, this happened in about 30% of simulated cases and now in none of 208. Real combs of three teeth in a crowded band may no longer be recognised; `comb_max_chance=None` restores the previous behaviour.
 - Carrier catalogs (`classify.identify_rfi_sources`): the tolerance for harmonics of a tone spacing is at most 10% of the spacing, so `GPS_L2C` no longer matches almost any comb.
+- Drift-path spectral kurtosis with boxcars (`kernels/dedoppler.py`): the `ddsk` kernel now scales the per-integration baseline by the square root of the boxcar width, which changes `hit_sk` for widths above 1.
+- Smearing widths (`dedoppler.apply_boxcar_drift`, `kernels/smear_corr.smearing_nchan`): a drift of a whole number of channels per integration is no longer rounded down by one through floating-point error.
+- Signal extents with boxcars (`kernels/signal_extent.py`): fixed a read out of bounds when boxcar trials run without the smearing correction.
+- `min_fdistance: auto` (`pipeline.py`): now follows the larger of `|max_dd|` and `|min_dd|`, so it grows for drift ranges that reach further below zero than above.
+- Gulped searches of a sliced `DataArray` (`pipeline.search_gulps`): hits are assigned to gulps by their position within the slice, so hits are no longer lost.
+- `incoherentPower` (`io.hit_writers.incoherent_power`, `.hits` output): now the mean per time-frequency pixel, like the `power` column, so values for boxcar hits are smaller by the square root of the width.
+- RFI catalogues (`classify.py`): CSV catalogues may list several `subcarrier_hz` values separated by `|`, and a source without a telescope of its own keeps that of its catalogue.
 
 ### New features
 
+- `jetsum` kernel (`dedoppler.kernel: jetsum`, `--kernel jetsum`, `kernels/jetsum_search.py`): added a search over all drift rates and boxcar widths together, with the smearing correction included, using the ESAM algorithm. On simulated gulps of 2^20 channels it takes about as long as `ddsk` with one or two boxcar widths, 40% as long with 6 and a ninth as long with 10, and needs a quarter to a third of the GPU memory. `dedoppler.jetsum.smearing` selects the `exact` correction or the `boxcar` one of the other kernels, and `dedoppler.jetsum.planner` sets the planning effort. Needs version 0.5.0 or later of the jetsum package (`pip install git+https://github.com/telegraphic/jetsum`); the default kernel is still `ddsk`.
+- Speed and GPU memory of searches (`hits.py`, `comb.py`, `pipeline.py`): results are unchanged, checked on Voyager and on two L-band gulps with strong interference. `merge_hits` compares hits in blocks and is 6 to 14 times faster on those gulps, hit features are computed once per search instead of once per boxcar width, and comb blanking transforms a few rows at a time. With 6 boxcar widths, the L-band gulps take a third less time with `ddsk`, and their peak memory falls from 4.4 to 1.9 GiB in the worst case.
+- `benchmarks/search_kernels.py`: added a benchmark of the search time and GPU memory of each kernel.
+- `dedoppler(trials=...)`: added an option to compute only some drift trials. `harvest_comb_teeth` passes the trials that it needs to `make_planes`.
 - Schema-validated config (`hyperseti/config_schema.yml`): added stage-grouped schema validation (`preprocess`, `dedoppler`, `hitsearch`, `pipeline`, `screening`, `output`), shorthand expansion (`bandpass: moving_average`, `sk_flag: true`), legacy flat-key migration (`bandpass_n_points`, `noise`, `blank_hits`, ...) with `DeprecationWarning`, and combined `ValueError` reporting for unknown keys, wrong types, and out-of-range values.
 - `hyperseti_check_config`: added a CLI tool that validates a YAML config or preset with optional overrides, prints the resolved config (`--changed-only`, `--yaml`), and exits with status 1 on invalid configs.
 - Agent support (`AGENTS.md`, `CLAUDE.md`, `skills/hyperseti/`, `hyperseti/mcp_server.py`): added coding-agent instructions, an Agent Skill (`SKILL.md` plus config and hit-table references), and the `hyperseti-mcp` MCP server (with the `mcp` extra and pixi environment) exposing GPU status, file inspection, config validation with warnings (`get_config`), search and cadence tools (`run_search`, `search_cadence` with `set_values`), hit reading, screening, conversion, PNG plotting, and schema/preset/column resources, restricted to directories in `HYPERSETI_MCP_ROOTS` and refusing non-hitdb output paths.

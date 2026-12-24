@@ -1263,7 +1263,8 @@ def plot_hit_summary(hits: pd.DataFrame | None, figsize: tuple[float, float] = (
             _note(ax, "No hits")
     else:
         if 'f_start' in hits.columns and 'drift_rate' in hits.columns:
-            plot_hits(hits, ax=axes[0, 0], log_color=True)
+            has_snr = 'snr' in hits.columns
+            plot_hits(hits, ax=axes[0, 0], color_by='snr' if has_snr else None, log_color=has_snr)
         else:
             _note(axes[0, 0], "Missing f_start / drift_rate")
         axes[0, 0].set_title("Hits in (frequency, drift rate)", fontsize=10)

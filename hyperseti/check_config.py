@@ -25,8 +25,8 @@ from typing import IO
 import yaml
 
 from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
-                     config_warnings, field_types, is_auto, is_schema_node, load_config_schema,
-                     node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
+                     config_warnings, field_types, is_auto, is_schema_node, load_config_schema, lorentzian_widths,
+                     method_key, node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
 from .version import HYPERSETI_VERSION
 
 HELP_EPILOGUE = """
@@ -280,7 +280,9 @@ def flow_summary(cfg: dict) -> list[str]:
     max_dd, min_dd = dd.get('max_dd'), dd.get('min_dd')
     rng = f"±{max_dd}" if is_auto(min_dd) else f"{min_dd}..{max_dd}"
     smear = ', smearing corr' if dd.get('apply_smearing_corr') else ''
-    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {dd.get('plan')}{smear})")
+    lw = lorentzian_widths(cfg)
+    lor = f', lorentzian ×{len(lw)}' if lw is not None else ''
+    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {dd.get('plan')}{smear}{lor})")
     hs_parts = [f"S/N ≥ {hs.get('threshold')}"]
     bs = hs.get('boxcar_search', {})
     if bs.get('enabled') and bs.get('n_trials', 1) > 1:
@@ -350,7 +352,7 @@ def explain(path: str, cfg: dict, c: Style) -> str:
                 lines += ['      ' + ln for ln in textwrap.wrap(child['description'], 88)]
         if methods:
             current = active_methods(_get_path(cfg, path) or {})
-            lines += ['', '  methods (selected by method):']
+            lines += ['', f'  methods (selected by {method_key(_get_path(cfg, path))}):']
             for key, child in methods.items():
                 state = c('selected', 'green') if key in current else c('not used', 'dim')
                 lines.append(f"  {c(key, 'bold')}  ({state}; {_count_leaves(child)} options)")

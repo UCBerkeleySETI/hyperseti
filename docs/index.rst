@@ -49,31 +49,20 @@ quantify the prevalence of intelligent life within the Universe.
 
 .. mermaid::
 
-   flowchart TD
-       data(["<b>Raw filterbank / HDF5 / setigen</b><br/>load_data · plan_gulps"])
-
-       subgraph gulp ["Per-gulp GPU pipeline"]
-           direction TB
-           pre["<b>1. Preprocess</b><br/>preflag · DC spike · SK / IQRM / SumThreshold · normalize"]
-           dd["<b>2. Dedoppler & matched filter</b><br/>dedoppler / ddsk · smear_corr & boxcar trials"]
-           hs["<b>3. Hitsearch & iterative blanking</b><br/>3-stage GPU peak finder · comb-aware track blanking"]
-           pre --> dd --> hs
-           hs -->|"blank hit tracks & repeat<br/>(up to max_iter)"| dd
-       end
-
-       subgraph post ["Post-search analysis & outputs"]
-           direction TB
-           cls["<b>4. Classify, screen & rest frame</b><br/>classify_hits · screen_hits · f_corrected (barycentric / LSRK)"]
-           out(["<b>HitBrowser & outputs</b><br/>.hitdb (Parquet) · .csv · .dat · .hits · .stamps.h5"])
-           cls --> out
-       end
-
-       cad["<b>5. Cadence filtering</b><br/>SeticoreEventSearch · HDBSCANEventSearch"]
-       ev(["<b>Candidate events</b><br/>CadenceResult · plot_event"])
+   block-beta
+       %% A snake: the top row reads left to right, the bottom row right to left
+       columns 11
+       data(["Load data"]):2 space pre["Preprocess"]:2 space dd["Dedoppler"]:2 space hs["Find hits"]:2
+       space:11
+       ev(["Events"]):2 space cad["Cadence filter"]:2 space out(["Save hits"]):2 space cls["Screen"]:2
 
        data --> pre
-       hs -->|"owned hits<br/>across gulps"| cls
-       out -->|"ON / OFF scans"| cad --> ev
+       pre --> dd
+       dd --> hs
+       hs --> cls
+       cls --> out
+       out --> cad
+       cad --> ev
 
        classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
        classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
@@ -150,6 +139,7 @@ quantify the prevalence of intelligent life within the Universe.
    technotes/21_esam
    technotes/22_dedoppler_deconvolution
    technotes/23_lband_v2_cross_pipeline_comparison
+   technotes/24_jetsum_kernel
 
 Indices and tables
 ==================

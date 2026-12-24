@@ -48,7 +48,12 @@ from .rfi import n_accumulations, sk_offset
 
 logger = get_logger('hyperseti.comb')
 
+# Samples transformed at once by the autocorrelation, which needs about 30 bytes of memory for each
+ACF_BATCH_SAMPLES = 1 << 23
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import cupy as cp
     from .kernels.signal_extent import SignalExtentMan
 
@@ -258,23 +263,27 @@ def _detect_comb_period_batch(
         return [_analyze_comb_acf(np.empty(0, dtype=np.float64), df_hz) for _ in range(n_rows)]
 
     xp = array_module(rows)
-    x = xp.log1p(xp.maximum(rows.astype(xp.float32, copy=False) - 3.0, 0.0))
-    x -= xp.mean(x, axis=1, keepdims=True)
-
     # Zero-padding to n + max_lag avoids circular wraparound for all lags < max_lag
     # while keeping nfft ~3.8x smaller than 2**ceil(log2(2*n)) when n > 2**18.
     nfft = int(next_fast_len(n + max_lag, real=True))
-    F = xp.fft.rfft(x, n=nfft, axis=1)
-    P = F.real * F.real + F.imag * F.imag
-    acfs = xp.fft.irfft(P, n=nfft, axis=1)[:, :max_lag]
-    acfs_np = np.asarray(to_numpy(acfs), dtype=np.float64)
-    return [
-        _analyze_comb_acf(
-            acfs_np[i], df_hz,
-            min_acf_r=min_acf_r, min_contrast=min_contrast, min_harmonics=min_harmonics,
-        )
-        for i in range(n_rows)
-    ]
+    n_batch = max(1, ACF_BATCH_SAMPLES // nfft)
+    results = []
+    for start in range(0, n_rows, n_batch):
+        x = xp.log1p(xp.maximum(rows[start:start + n_batch].astype(xp.float32, copy=False) - 3.0, 0.0))
+        x -= xp.mean(x, axis=1, keepdims=True)
+        F = xp.fft.rfft(x, n=nfft, axis=1)
+        P = F.real * F.real + F.imag * F.imag
+        del x, F
+        acfs = np.asarray(to_numpy(xp.fft.irfft(P, n=nfft, axis=1)[:, :max_lag]), dtype=np.float64)
+        del P
+        results += [
+            _analyze_comb_acf(
+                acf, df_hz,
+                min_acf_r=min_acf_r, min_contrast=min_contrast, min_harmonics=min_harmonics,
+            )
+            for acf in acfs
+        ]
+    return results
 
 
 def detect_comb_period(
@@ -642,6 +651,7 @@ def harvest_comb_teeth(
     z_mod_gate: float = 3.0,
     min_pack_hits: int = 15,
     min_pack_sk: float = 6.0,
+    make_planes: Callable[[np.ndarray], tuple[DataArray, DataArray | None]] | None = None,
 ) -> CombHarvestResult:
     """Detect frequency combs / dense narrowband packs and harvest member teeth for blanking.
 
@@ -676,6 +686,10 @@ def harvest_comb_teeth(
         z_mod_gate (float): Template-projection threshold for the steady-ETI exemption gate.
         min_pack_hits (int): Minimum cluster hits required for non-periodic dense packs.
         min_pack_sk (float): Minimum median pack SK required to blank non-periodic dense packs.
+        make_planes (Callable | None): Function that computes ``(dedopp_raw, dedopp_sk)`` for some
+            drift trials only, given an array of their indices. It is called for each beam with
+            clusters to inspect. Only the axes of ``dedopp_raw`` are then used, so that may be a
+            ``drift_grid``.
 
     Returns:
         CombHarvestResult: Teeth DataFrame to blank plus collapse / update instructions.
@@ -780,9 +794,16 @@ def harvest_comb_teeth(
             hi_d = min(n_dopp - 1, d0 + tol_d)
             selected_cands.append((d0, cl_pos, med_ext, lo_d, hi_d))
 
+        # Rows of the planes: drift trial d is row row_of[d]. Only the trials of the clusters are needed.
+        row_of = np.arange(n_dopp)
+        if make_planes is not None:
+            trials = np.unique(np.concatenate([np.arange(lo_d, hi_d + 1) for *_, lo_d, hi_d in selected_cands]))
+            dedopp_raw, dedopp_sk = make_planes(trials)
+            row_of[trials] = np.arange(len(trials))
+
         # Build candidate rows and run one batched FFT ACF across all candidate drifts in this beam
         rows_list = [
-            xp.max(dedopp_raw.data[lo_d:hi_d + 1, beam_int, :], axis=0)
+            xp.max(dedopp_raw.data[row_of[lo_d]:row_of[hi_d] + 1, beam_int, :], axis=0)
             for _, _, _, lo_d, hi_d in selected_cands
         ]
         per_list = _detect_comb_period_batch(xp.stack(rows_list, axis=0), df_abs)
@@ -821,7 +842,7 @@ def harvest_comb_teeth(
                     if len(all_narrow) > 3 * max(len(selected_pks), 1) and len(all_narrow) > 300:
                         ddsk_vals = None
                         if dedopp_sk is not None:
-                            ddsk_vals = to_numpy(dedopp_sk.data[d0, beam_int, all_narrow])
+                            ddsk_vals = to_numpy(dedopp_sk.data[row_of[d0], beam_int, all_narrow])
                         gate_mask, pack_tcorr, _ = temporal_pack_gate(
                             data_array, float(drifts[d0]), all_narrow, all_snrs,
                             beam_idx=beam_int, ddsk_vals=ddsk_vals,
@@ -840,7 +861,7 @@ def harvest_comb_teeth(
                 if len(all_narrow) >= min_cl:
                     ddsk_vals = None
                     if dedopp_sk is not None:
-                        ddsk_vals = to_numpy(dedopp_sk.data[d0, beam_int, all_narrow])
+                        ddsk_vals = to_numpy(dedopp_sk.data[row_of[d0], beam_int, all_narrow])
                     gate_mask, pack_tcorr, _ = temporal_pack_gate(
                         data_array, float(drifts[d0]), all_narrow, all_snrs,
                         beam_idx=beam_int, ddsk_vals=ddsk_vals,
@@ -867,7 +888,7 @@ def harvest_comb_teeth(
                 continue
 
             # Assign each harvested tooth to its strongest drift row within [lo_d..hi_d]
-            sub_dd = np.asarray(to_numpy(dedopp_raw.data[lo_d:hi_d + 1, beam_int, selected_pks]), dtype=np.float32)
+            sub_dd = np.asarray(to_numpy(dedopp_raw.data[row_of[lo_d]:row_of[hi_d] + 1, beam_int, selected_pks]), dtype=np.float32)
             best_rel_d = np.argmax(sub_dd, axis=0)
             tooth_didx = (lo_d + best_rel_d).astype('int32')
             tooth_snrs = sub_dd[best_rel_d, np.arange(len(selected_pks))]
@@ -879,7 +900,7 @@ def harvest_comb_teeth(
                 'drift_rate': drifts[tooth_didx],
             })
             el, eu = get_signal_extents(
-                dedopp_raw, tooth_df, threshold=extent_thresh,
+                dedopp_raw, tooth_df.assign(driftrate_idx=row_of[tooth_didx]), threshold=extent_thresh,
                 max_extent=int(max_tooth_extent), mm=mm_extent,
             )
             tooth_df['extent_lower'] = el

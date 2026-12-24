@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from .config import check_config_files, on_off_configs, resolve_config
+from .config import _split_config_overrides, check_config_files, on_off_configs, resolve_config
 from .gpu import as_gpu_list
 from .log import get_logger, set_pipeline_log_level
 
@@ -243,7 +243,9 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
     """
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
-    config = resolve_config(pipeline_config)
+    overrides, find_et_kwargs = _split_config_overrides(find_et_kwargs)
+    set_values = find_et_kwargs.pop('set_values', None)
+    config = resolve_config(pipeline_config, set_values=set_values, **overrides)
     check_config_files(config)
     if filename_out is not None:
         _check_unique_names(filenames, _obs_id, 'observation')

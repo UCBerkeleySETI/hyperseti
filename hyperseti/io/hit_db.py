@@ -157,20 +157,31 @@ def _attr_str(val: object) -> str:
 
 # ------------------------------------------------------------------ HDF5 layout
 
+def _is_hdf5_hit_group(grp: h5py.Group) -> bool:
+    """True if ``grp`` holds only 1D column datasets or nested observation groups."""
+    for item in grp.values():
+        if isinstance(item, h5py.Dataset):
+            if item.ndim != 1:
+                return False
+        elif isinstance(item, h5py.Group):
+            if not _is_hdf5_hit_group(item):
+                return False
+        else:
+            return False
+    return True
+
+
 def _is_hdf5_hit_database(h5: h5py.File) -> bool:
     """True if an open HDF5 file is a hit database, or is empty.
 
     The first databases have no CLASS attribute, so they are recognised by their content:
-    only groups (observations), which hold only one-dimensional datasets (columns).
+    only groups (observations, possibly nested for legacy '/' obs_ids), which hold only
+    one-dimensional datasets (columns).
     """
     file_class = h5.attrs.get('CLASS')
     if file_class is not None:
         return _attr_str(file_class) == DB_CLASS
-    return all(
-        isinstance(obs, h5py.Group)
-        and all(isinstance(col, h5py.Dataset) and col.ndim == 1 for col in obs.values())
-        for obs in h5.values()
-    )
+    return all(isinstance(obs, h5py.Group) and _is_hdf5_hit_group(obs) for obs in h5.values())
 
 
 def _hdf5_obs_ids(group: h5py.Group, prefix: str = '') -> list[str]:
@@ -265,13 +276,24 @@ class _HDF5Store:
             if is_str:
                 target_dtype = h5py.string_dtype(encoding='utf-8')
                 col_data = col_data.fillna('').astype(str).to_numpy(dtype=object)
-            elif target_dtype is not None:
-                col_data = _cast_nullable(col_data, target_dtype)
+            else:
+                if target_dtype is not None:
+                    col_data = _cast_column(col_data, target_dtype, key)
                 if pd.api.types.is_extension_array_dtype(col_data.dtype):
-                    # HDF5 has no missing integers or bools: store them as floats, with NaN
-                    if np.dtype(target_dtype).kind != 'f':
-                        target_dtype = 'float64'
-                    col_data = col_data.to_numpy(dtype=target_dtype, na_value=np.nan)
+                    # HDF5 has no missing integers or bools: store nullable extensions as float64 with NaN
+                    if col_data.isna().any():
+                        if target_dtype is None or np.dtype(target_dtype).kind != 'f':
+                            target_dtype = 'float64'
+                        col_data = col_data.to_numpy(dtype=target_dtype, na_value=np.nan)
+                    else:
+                        np_dtype = target_dtype if target_dtype is not None else col_data.dtype.numpy_dtype
+                        col_data = col_data.to_numpy(dtype=np_dtype)
+                        target_dtype = np_dtype
+                elif target_dtype is not None:
+                    try:
+                        np.asarray(col_data, dtype=target_dtype)
+                    except (ValueError, TypeError):
+                        target_dtype = None
             dset_kwargs = {'dtype': target_dtype}
             if compression and n_rows > 0 and not is_str:
                 dset_kwargs['compression'] = compression
@@ -285,6 +307,8 @@ class _HDF5Store:
     def read(self, obs_id: str, columns: list[str] | None = None) -> pd.DataFrame:
         obs_group = self.h5[obs_id]
         keys = [k for k in obs_group.keys() if columns is None or k in columns]
+        if not keys:
+            return pd.DataFrame(index=range(self.n_rows(obs_id)))
         obs_dict = {}
         for key in keys:
             try:
@@ -467,7 +491,10 @@ class _ParquetStore:
         return pq.read_table(self._file(obs_id), columns=columns).replace_schema_metadata(None)
 
     def read(self, obs_id: str, columns: list[str] | None = None) -> pd.DataFrame:
-        return self._read_table(obs_id, columns).to_pandas()
+        tbl = self._read_table(obs_id, columns)
+        if tbl.num_columns == 0:
+            return pd.DataFrame(index=range(self.n_rows(obs_id)))
+        return tbl.to_pandas()
 
     def attrs(self, obs_id: str) -> dict:
         import pyarrow.parquet as pq
@@ -497,7 +524,12 @@ class _ParquetStore:
         tables = []
         for obs_id in obs_ids:
             tbl = self._read_table(obs_id, columns)
-            tables.append(tbl.add_column(0, PARTITION_KEY, pa.array([obs_id] * tbl.num_rows, pa.string())))
+            n_rows = self.n_rows(obs_id) if tbl.num_columns == 0 else tbl.num_rows
+            if tbl.num_columns == 0:
+                tbl = pa.table({PARTITION_KEY: pa.array([obs_id] * n_rows, pa.string())})
+            else:
+                tbl = tbl.add_column(0, PARTITION_KEY, pa.array([obs_id] * n_rows, pa.string()))
+            tables.append(tbl)
         if not tables:
             return pd.DataFrame()
         # Observations may differ in columns (e.g. ddsk, multi-beam): missing ones become null

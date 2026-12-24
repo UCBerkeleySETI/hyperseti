@@ -18,7 +18,7 @@ on the config (kernel, bandpass method, block SK, screening).
 | `gulp_channel_idx` | channel | Channel index inside its gulp |
 | `driftrate_idx` | - | Index into the drift-rate axis |
 | `beam_idx` | - | Beam |
-| `ddsk` | - | Drift-path spectral kurtosis (kernel `ddsk` only) |
+| `ddsk` | - | Drift-path spectral kurtosis (kernels `ddsk` and `jetsum`) |
 | `extent_lower`, `extent_upper` | channels | Signal extent around the hit |
 | `signal_extent` | Hz | Width of the signal |
 | `t_start`, `t_end` | MJD | Start and end of the track |

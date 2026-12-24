@@ -77,7 +77,14 @@ def _write_hit_table(grp: h5py.Group, hits: pd.DataFrame) -> None:
     for col in hits.columns:
         v = hits[col]
         if pd.api.types.is_bool_dtype(v) or pd.api.types.is_numeric_dtype(v):
-            grp.create_dataset(str(col), data=v.to_numpy())
+            if pd.api.types.is_extension_array_dtype(v.dtype):
+                if v.isna().any():
+                    arr = v.to_numpy(dtype='float64', na_value=np.nan)
+                else:
+                    arr = v.to_numpy(dtype=v.dtype.numpy_dtype)
+            else:
+                arr = v.to_numpy()
+            grp.create_dataset(str(col), data=arr)
         else:
             grp.create_dataset(
                 str(col),

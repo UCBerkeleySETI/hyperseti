@@ -47,7 +47,7 @@ void signalExtentKernel(const float* __restrict__ data,
     const int p0 = bidx[tid];
     const int g0 = gidx[tid];
     const float* __restrict__ row_ptr = data + ((long long)d0 * B + p0) * F;
-    const int S = has_filter ? max(n_smear[d0], 1) : 1;
+    const int S = (has_filter && n_smear != nullptr) ? max(n_smear[d0], 1) : 1;
 
     const int stop_u = min(g0 + max_extent, F);
     int eu = stop_u - g0;
@@ -159,7 +159,7 @@ class SignalExtentMan(KernelManager):
             gidx_g[...] = cp.asarray(gidx, dtype=cp.int32)
 
         has_filter = 1 if (n_smear_gpu is not None or int(boxcar_size) > 1) else 0
-        smear_arg = cp.ascontiguousarray(n_smear_gpu, dtype=cp.int32) if n_smear_gpu is not None else ws['_dummy_i32']
+        smear_arg = cp.ascontiguousarray(n_smear_gpu, dtype=cp.int32) if n_smear_gpu is not None else None
 
         if check_peak and not has_filter:
             peak_vals = d_gpu[didx_g, bidx_g, gidx_g]

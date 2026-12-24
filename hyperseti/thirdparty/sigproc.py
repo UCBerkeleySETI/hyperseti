@@ -109,7 +109,7 @@ def read_next_header_keyword(fh):
     raw_len = fh.read(4)
     if len(raw_len) < 4:
         raise EOFError("Unexpected EOF reading sigproc header keyword length")
-    n_bytes = np.frombuffer(raw_len, dtype='uint32')[0]
+    n_bytes = struct.unpack('<I', raw_len)[0]
 
     if n_bytes > 255:
         n_bytes = 16
@@ -133,8 +133,13 @@ def read_next_header_keyword(fh):
         raw_slen = fh.read(4)
         if len(raw_slen) < 4:
             raise EOFError("Unexpected EOF reading sigproc string length")
-        str_len = np.frombuffer(raw_slen, dtype='uint32')[0]
-        val = fh.read(str_len).decode('ascii')
+        str_len = struct.unpack('<I', raw_slen)[0]
+        if str_len > 10 * 1024 * 1024:
+            raise ValueError(f"Unreasonable sigproc string length ({str_len} bytes) for keyword {keyword!r}")
+        raw_str = fh.read(str_len)
+        if len(raw_str) < str_len:
+            raise EOFError(f"Unexpected EOF reading sigproc string for keyword {keyword!r}")
+        val = raw_str.decode('ascii')
     if dtype == 'angle':
         from astropy.coordinates import Angle
         val = struct.unpack('<d', fh.read(8))[0]
@@ -229,7 +234,7 @@ def to_sigproc_keyword(keyword, value=None):
     Returns:
         value_str (str): serialized string to write to file.
     """
-    serialized = np.int32(len(keyword)).tobytes() + keyword.encode('ascii')
+    serialized = struct.pack('<i', len(keyword)) + keyword.encode('ascii')
     if value is None:
         return serialized
 
@@ -238,7 +243,7 @@ def to_sigproc_keyword(keyword, value=None):
         return serialized + to_sigproc_angle(value)
     if dtype == 'str':
         value = value.encode('ascii') if isinstance(value, str) else value
-        return serialized + np.int32(len(value)).tobytes() + value
+        return serialized + struct.pack('<i', len(value)) + value
     return serialized + struct.pack(dtype, int(value) if dtype == '<l' else float(value))
 
 def generate_sigproc_header(f):
@@ -283,7 +288,7 @@ def to_sigproc_angle(angle_val):
             m = 0
             d += 1
     sigproc_double = sign * (d * 10000.0 + m * 100.0 + s)
-    return np.float64(sigproc_double).tobytes()
+    return struct.pack('<d', sigproc_double)
 
 
 def calc_n_ints_in_file(filename):
@@ -296,12 +301,6 @@ def calc_n_ints_in_file(filename):
     filesize = os.path.getsize(filename)
     n_bytes_data = filesize - idx_data
 
-    if h['nbits'] == 2:
-        n_ints = int(4 * n_bytes_data / (n_chans * n_ifs))
-    elif h['nbits'] == 4:
-        n_ints = int(2 * n_bytes_data / (n_chans * n_ifs))
-    else:
-        n_bytes  = int(h['nbits'] / 8)
-        n_ints = int(n_bytes_data / (n_bytes * n_chans * n_ifs))
+    n_ints = int((8 * n_bytes_data) // (h['nbits'] * n_chans * n_ifs))
 
     return n_ints

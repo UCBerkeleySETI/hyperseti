@@ -44,7 +44,7 @@ import pandas as pd
 from astropy import units as u
 from scipy.special import ndtr
 
-from .config import is_auto, max_boxcar, resolve_config
+from .config import is_auto, max_search_width, resolve_config
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
 from .dimension_scale import DimensionScale, TimeScale
@@ -434,6 +434,12 @@ def inject_signals(data_array: DataArray, signals: dict | list[dict] | pd.DataFr
 
 _DEFAULT_MATCH_TOL = {'freq_chans': 2.0, 'drift_steps': 2.0, 'drift_frac': 0.1}
 
+# Smallest mean interval between signal slots, in units of the minimum interval. At 1, a full
+# band would hold signals at regular intervals, as a frequency comb does.
+_SLOT_FILL = 1.5
+# Injected drift rates this close may be found within one drift trial of each other
+_SAME_DRIFT = {'steps': 4.0, 'frac': 0.1}
+
 
 def match_hits(injected: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, path_len_s: float,
                delta_dd: float, match_tol: dict | None = None) -> tuple[pd.DataFrame, np.ndarray]:
@@ -520,25 +526,68 @@ def _blank_edge_chans(config: dict) -> int:
     return int(preflag.get('edges', {}).get('n_chan', 32))
 
 
-def _slot_centres(n_chan: int, gulp: int, spacing: int, edge: int, nfpc: int | None = None) -> np.ndarray:
-    """Centres of signal slots, each ``spacing`` channels wide.
+def _slot_segments(g0: int, gulp: int, spacing: int, edge: int,
+                   nfpc: int | None = None) -> list[tuple[float, float]]:
+    """Channel ranges of one gulp in which the centre of a signal slot may lie.
 
-    Slots are packed from ``edge`` channels inside each gulp (gulp stride = gulp size,
-    i.e. no overlap assumed) and dropped if they come within ``edge`` channels of a
-    coarse-channel edge or within ``spacing / 2 + 4`` of a coarse-channel DC bin, when
-    the channelisation (nfpc) is known.
+    A slot is ``spacing`` channels wide and stays ``edge`` channels inside the gulp, which
+    starts at channel ``g0``. When the channelisation (nfpc) is known, slot centres also stay
+    ``edge`` channels away from coarse-channel edges and ``spacing / 2 + 4`` from DC bins.
+    Centres in different ranges are at least ``spacing`` apart if ``edge >= spacing / 2``.
     """
+    lo, hi = g0 + edge + spacing / 2, g0 + gulp - edge - spacing / 2
+    # (first, last) channel of each excluded zone that can touch this gulp, in order
+    zones = []
+    if nfpc:
+        half_dc = spacing / 2 + 4
+        for c0 in range(int(lo // nfpc) * nfpc, int(hi) + nfpc + 1, nfpc):
+            zones += [(c0 - edge, c0 + edge), (c0 + nfpc // 2 - half_dc, c0 + nfpc // 2 + half_dc)]
+    segments = []
+    for z0, z1 in zones:
+        if min(z0, hi) >= lo:
+            segments.append((lo, min(z0, hi)))
+        lo = max(lo, z1)
+    if hi >= lo:
+        segments.append((lo, hi))
+    return segments
+
+
+def _slot_capacity(segments: list[tuple[float, float]], spacing: int) -> np.ndarray:
+    """Slots that fit in each segment at a mean interval of ``_SLOT_FILL * spacing``."""
+    lengths = np.array([hi - lo for lo, hi in segments], dtype='float64')
+    return 1 + (lengths // (_SLOT_FILL * spacing)).astype('int64')
+
+
+def _draw_slots(segments: list[tuple[float, float]], spacing: int, n_slots: int,
+                rng: np.random.Generator) -> np.ndarray:
+    """Draw ``n_slots`` sorted slot centres at irregular intervals of at least ``spacing`` channels.
+
+    The slots are shared between the segments in proportion to their capacity. In each
+    segment, the channels left over after giving every interval its minimum are divided
+    between the intervals in random (uniform) proportions, so that no interval recurs.
+
+    Args:
+        segments (list of (float, float)): Allowed ranges from :func:`_slot_segments`.
+        spacing (int): Minimum distance between slot centres (channels).
+        n_slots (int): Slots to draw, at most ``_slot_capacity(segments, spacing).sum()``.
+        rng (np.random.Generator): Random number generator.
+
+    Returns:
+        np.ndarray: float64 slot centres (channels).
+    """
+    capacity = _slot_capacity(segments, spacing)
+    # Spread the slots evenly over the capacity, then count how many land in each segment
+    picks = np.floor((np.arange(n_slots) + 0.5) * capacity.sum() / n_slots)
+    per_segment = np.bincount(np.searchsorted(np.cumsum(capacity), picks, side='right'), minlength=len(segments))
     centres = []
-    for g0 in range(0, n_chan - gulp + 1, gulp):
-        n_slots = (gulp - 2 * edge) // spacing
-        centres.extend(g0 + edge + spacing * (np.arange(max(n_slots, 0)) + 0.5))
-    centres = np.asarray(centres, dtype='float64')
-    if nfpc and len(centres):
-        pos = np.mod(centres, nfpc)
-        near_edge = np.minimum(pos, nfpc - pos) < edge
-        near_dc = np.abs(pos - nfpc // 2) < spacing / 2 + 4
-        centres = centres[~(near_edge | near_dc)]
-    return centres
+    for (lo, hi), n in zip(segments, per_segment):
+        if n == 0:
+            continue
+        spare = (hi - lo) - (n - 1) * spacing
+        # n + 1 random shares: before the first slot, between slots, and after the last
+        shares = rng.uniform(size=n + 1)
+        centres.append(lo + spacing * np.arange(n) + spare * np.cumsum(shares)[:n] / shares.sum())
+    return np.concatenate(centres)
 
 
 def _grid(values, unit: u.UnitBase | None = None) -> list[float]:
@@ -578,7 +627,7 @@ def _slot_layout(config: dict, meta: DataArray, drift_rates: list[float], widths
     min_fd = config['hitsearch'].get('min_fdistance', 'auto')
     min_fd = int(np.ceil(1.25 * n_drift)) if is_auto(min_fd) else int(min_fd)
     max_width = max(widths) / abs(float(meta.frequency.step.to('Hz').value))
-    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_width) + 2 * max_boxcar(config) + 16)
+    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_width) + 2 * max_search_width(config) + 16)
     return spacing, _blank_edge_chans(config) + spacing // 2
 
 
@@ -589,14 +638,73 @@ def _chans_per_signal(config: dict, snr: np.ndarray, n_time: int, max_noise_bias
     return float(np.mean(snr ** 2)) / (n_time * float(max_noise_bias))
 
 
-def _choose_slots(slots: np.ndarray, band_chans: int, chans_per_signal: float) -> np.ndarray:
-    """Slots used in each batch: all of them, or as many as the noise budget allows, spread evenly."""
-    if chans_per_signal <= 0:
-        return slots
-    n_use = max(1, min(len(slots), int(band_chans // chans_per_signal)))
-    if n_use == len(slots):
-        return slots
-    return slots[np.round(np.linspace(0, len(slots) - 1, n_use)).astype(int)]
+def _drift_groups(drift_rates: np.ndarray, delta_dd: float) -> np.ndarray:
+    """Group number of each drift rate; rates the comb detector could cluster share a group."""
+    rates, inverse = np.unique(drift_rates, return_inverse=True)
+    tol = np.maximum(_SAME_DRIFT['steps'] * abs(delta_dd), _SAME_DRIFT['frac'] * np.abs(rates[1:]))
+    new_group = np.diff(rates) > tol
+    return np.concatenate([[0], np.cumsum(new_group)])[inverse]
+
+
+def _max_same_drift(config: dict, n_gulps: int) -> int | None:
+    """Signals of one drift group allowed in each gulp-sized range (None: no limit).
+
+    Comb blanking looks for combs among ``min_cluster_hits`` or more hits at one drift rate
+    in a gulp, so fewer than that are never merged. When there are several gulps, they
+    overlap, and each can cover parts of two of the ranges that signals are placed in.
+    """
+    from .pipeline import _comb_blanking_active
+    if not _comb_blanking_active(config):
+        return None
+    # harvest_comb_teeth takes min_cluster_hits below 2 as 2
+    n_max = max(2, int(config['hitsearch']['comb_blanking'].get('min_cluster_hits', 4))) - 1
+    return n_max if n_gulps == 1 else max(1, n_max // 2)
+
+
+def _assign_gulps(groups: np.ndarray, capacity: list[int], max_same: int | None) -> np.ndarray:
+    """Place each signal in the first gulp with room for it.
+
+    Args:
+        groups (np.ndarray): Drift group of each signal.
+        capacity (list of int): Signals that each gulp of a batch can hold.
+        max_same (int or None): Signals of one drift group that a gulp can hold.
+
+    Returns:
+        np.ndarray: Gulp of each signal, counted through the batches: gulp ``j`` of batch
+        ``b`` is ``b * len(capacity) + j``.
+    """
+    out = np.empty(len(groups), dtype='int64')
+    totals: list[int] = []
+    first: dict[int, int] = {}      # first gulp that may still have room for a group ...
+    n_there: dict[int, int] = {}    # ... and the group's signals already in it
+    for i, g in enumerate(groups.tolist()):
+        k, n = first.get(g, 0), n_there.get(g, 0)
+        while True:
+            if k == len(totals):
+                totals.append(0)
+            if totals[k] < capacity[k % len(capacity)] and (max_same is None or n < max_same):
+                break
+            k, n = k + 1, 0
+        out[i] = k
+        totals[k] += 1
+        first[g], n_there[g] = k, n + 1
+    return out
+
+
+def _count_lost_to_combs(matched: pd.DataFrame, hits: pd.DataFrame, foff_hz: float, delta_dd: float) -> int:
+    """Unrecovered injections that lie on a hit merged from a comb, in frequency and drift rate."""
+    if 'comb_n_teeth' not in hits or not len(hits):
+        return 0
+    lost = matched[~matched['recovered']]
+    in_comb = np.zeros(len(lost), dtype=bool)
+    f_tol = _DEFAULT_MATCH_TOL['freq_chans'] * abs(foff_hz) / 1e6
+    f, d = lost['f_start'].to_numpy(), lost['drift_rate'].to_numpy()
+    d_tol = np.maximum(_SAME_DRIFT['steps'] * abs(delta_dd), _SAME_DRIFT['frac'] * np.abs(d))
+    for comb in hits[hits['comb_n_teeth'] > 1].itertuples(index=False):
+        in_comb |= ((f >= comb.comb_f_min - f_tol) & (f <= comb.comb_f_max + f_tol)
+                    & (np.abs(d - comb.drift_rate) <= d_tol)
+                    & (lost['beam'].to_numpy() == getattr(comb, 'beam_idx', 0)))
+    return int(in_comb.sum())
 
 
 def _check_same_layout(background: DataArray, meta: DataArray, band_chans: int) -> None:
@@ -627,19 +735,38 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     injects them into a background, runs :func:`hyperseti.pipeline.find_et` once per
     batch, and matches the hits to injections with :func:`match_hits`.
 
-    Slot spacing is ``2 * max(N_drift, min_fdistance) + 4 * max_width + 2 * max_boxcar + 16``
+    The minimum slot spacing is ``2 * max(N_drift, min_fdistance) + 4 * max_width + 2 * max_boxcar + 16``
     channels, where N_drift is the channel span of the larger of ``max(|drift_rate|)``
     and ``dedoppler.max_dd``. Slots stay ``blank_edges + spacing / 2`` channels away
     from gulp edges (and, for a background with known coarse channels, away from
     coarse-channel edges and DC bins); each signal's path is centred in its slot.
+
+    Comb blanking (``hitsearch.comb_blanking``, on by default) merges tones that share a
+    drift rate into one hit, and would count almost all of a regular grid of signals as not
+    recovered. The config is run as given, so the signals are arranged to avoid this:
+
+    * A gulp holds fewer signals with (nearly) the same drift rate than comb blanking needs
+      to look for a comb: at most ``min_cluster_hits - 1``, which is 3 by default, or 1 in
+      each gulp when the band has several overlapping gulps. A grid with many signals per
+      drift rate therefore needs many batches; with a long ``background``, a shorter stretch
+      of it makes each batch faster. Random intervals would not be enough, as comb
+      blanking also merges irregularly spaced tones whose power varies along the drift path,
+      as it does for bright tones that drift by a few channels. The limit is not applied when
+      comb blanking is off.
+    * The intervals between slots are random, drawn afresh for each batch, and average about
+      1.5 times the minimum spacing or more, so the signals do not form a frequency comb.
+
+    If injections are still lost on a merged hit, for example on a comb in a real
+    background, a warning is logged and ``df.attrs['n_lost_to_combs']`` counts them.
+
     Signal order is shuffled, so position in the band does not correlate with the grid
     parameters.
 
-    Injected power also limits how many signals share a batch. With
+    Injected power also limits how many signals share a gulp. With
     ``preprocess.normalize.method: std``, the pipeline's noise estimate is the RMS of
     all pixels, signals included, and a signal of S/N s adds s**2 / N_time to the summed
-    variance. A batch therefore holds at most
-    ``max_noise_bias * N_time * n_chan / mean(snr**2)`` signals, which keeps the
+    variance. A gulp therefore holds at most
+    ``max_noise_bias * N_time * gulp_size / mean(snr**2)`` signals, which keeps the
     variance inflation below max_noise_bias (1 % by default, about 0.5 % in S/N).
     With ``method: mad`` (the default) this limit is not applied.
 
@@ -654,8 +781,8 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             more signals are requested than fit, the backgrounds are reused (cycled) for
             further batches. Default: fresh GBT-like chi-squared noise per batch from
             :func:`make_background`.
-        seed (int or np.random.Generator): Seed for the noise, the shuffle and
-            sub-channel offsets. None: unseeded.
+        seed (int or np.random.Generator): Seed for the noise, the shuffle, the slot
+            positions and sub-channel offsets. None: unseeded.
         gulp_size (int): find_et gulp size. Default: the whole band in one gulp.
         match_tol (dict): See :func:`match_hits`.
         profile (str): 'box' or 'gaussian' signal profile for width > 0.
@@ -680,8 +807,9 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         f_start (MHz), channel, snr, drift_rate, width, profile, beam, batch; recovered flag; rec_f_start,
         rec_drift_rate, rec_snr, rec_channel_idx, rec_boxcar_size; errors f_err_hz,
         f_mid_err_hz, drift_err and snr_ratio (NaN when not recovered).
-        ``df.attrs`` holds n_batches, n_hits, n_unmatched_hits, delta_dd, foff_hz,
-        path_len_s, spacing_chans, per_batch and band_chans. With return_hits=True, (df, hits).
+        ``df.attrs`` holds n_batches, n_hits, n_unmatched_hits, n_lost_to_combs, delta_dd,
+        foff_hz, path_len_s, spacing_chans (minimum slot spacing), per_batch (signals in the
+        largest batch) and band_chans. With return_hits=True, (df, hits).
 
     Raises:
         ValueError: If the grid is empty, no signal slot fits in the band, or the
@@ -716,12 +844,17 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     if n_inj == 0:
         raise ValueError("injection_recovery: empty grid")
 
+    groups = _drift_groups(params[:, 1], delta_dd)
     chans_per_signal = _chans_per_signal(full_cfg, params[:, 0], n_time, max_noise_bias)
 
     # Band and gulp layout
     if backgrounds is None:
         if n_chan is None:
-            need = n_inj * max(spacing, chans_per_signal) + 2 * edge
+            # Room for the fullest batch
+            max_same = _max_same_drift(full_cfg, n_gulps=1)
+            per_group = np.bincount(groups)
+            n_batch = int((per_group if max_same is None else np.minimum(per_group, max_same)).sum())
+            need = n_batch * max(_SLOT_FILL * spacing, chans_per_signal) + 2 * edge
             n_chan = int(min(max(2 ** int(np.ceil(np.log2(max(need, 2)))), 2 * spacing + 2 * edge), max_chan))
         band_chans = int(n_chan)
     else:
@@ -731,22 +864,34 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     if backgrounds is not None:
         from .coarse_channel import get_nfpc
         nfpc = get_nfpc(bg_meta)
-    slots = _slot_centres(band_chans, gulp, spacing, edge, nfpc)
-    if len(slots) == 0:
+    segments = [_slot_segments(g0, gulp, spacing, edge, nfpc) for g0 in range(0, band_chans - gulp + 1, gulp)]
+    segments = [seg for seg in segments if seg]
+    if len(segments) == 0:
         raise ValueError(
             f"injection_recovery: no signal slots fit (band {band_chans}, gulp {gulp} channels, "
             f"slot spacing {spacing}, edge margin {edge}); use a larger gulp/background or smaller max_dd"
         )
-    slots = _choose_slots(slots, band_chans, chans_per_signal)
-    per_batch = len(slots)
-    n_batches = int(np.ceil(n_inj / per_batch))
-    logger.info(f"injection_recovery: {n_inj} injections, {per_batch} per batch, "
-                f"{n_batches} batch(es), slot spacing {spacing} channels, band {band_chans} channels")
+    capacity = [int(_slot_capacity(seg, spacing).sum()) for seg in segments]
+    if chans_per_signal > 0:        # the pipeline measures the noise of each gulp
+        capacity = [max(1, min(n, int(gulp // chans_per_signal))) for n in capacity]
+    n_gulps = len(segments)
+    gulp_idx = _assign_gulps(groups, capacity, _max_same_drift(full_cfg, 1 if gulp == band_chans else 2))
+    n_batches = int(gulp_idx.max()) // n_gulps + 1
+    per_batch = int(np.bincount(gulp_idx // n_gulps).max())
+    logger.info(f"injection_recovery: {n_inj} injections, at most {per_batch} per batch, "
+                f"{n_batches} batch(es), minimum slot spacing {spacing} channels, band {band_chans} channels")
 
     results, all_hits = [], []
-    n_hits = n_unmatched = 0
+    n_hits = n_unmatched = n_lost_to_combs = 0
     for b in range(n_batches):
-        p = params[b * per_batch:(b + 1) * per_batch]
+        # Shuffle again: signals placed last in a gulp come from the less common drift rates
+        p, slots = [], []
+        for j, seg in enumerate(segments):
+            members = rng.permutation(np.flatnonzero(gulp_idx == b * n_gulps + j))
+            if len(members):
+                p.append(params[members])
+                slots.append(_draw_slots(seg, spacing, len(members), rng))
+        p, slots = np.concatenate(p), np.concatenate(slots)
         if backgrounds is None:
             bg = make_background(n_chan=band_chans, seed=rng.integers(2**63))
         else:
@@ -754,7 +899,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         _check_same_layout(bg, bg_meta, band_chans)
 
         shift = p[:, 1] * tsamp_s * drift_denominator(n_time) / foff_hz
-        chan = np.round(slots[:len(p)] - shift / 2.0)
+        chan = np.round(slots - shift / 2.0)
         if subchannel_offset:
             chan = chan + rng.uniform(-0.5, 0.5, size=len(p))
         signals = pd.DataFrame({'channel': chan, 'snr': p[:, 0], 'drift_rate': p[:, 1],
@@ -771,6 +916,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
         results.append(matched)
         n_hits += len(hits)
         n_unmatched += int((~used).sum())
+        n_lost_to_combs += _count_lost_to_combs(matched, hits, foff_hz, delta_dd)
         if return_hits:
             hits = hits.copy()
             hits['batch'] = b
@@ -778,11 +924,17 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
             all_hits.append(hits)
         del injected_da
 
+    if n_lost_to_combs:
+        logger.warning(f"injection_recovery: {n_lost_to_combs} of {n_inj} injections were not recovered and lie on "
+                       "hits that comb blanking merged from several tones. Compare with "
+                       "hitsearch.comb_blanking.enabled: false")
+
     df = pd.concat(results, ignore_index=True)
     df.insert(0, 'inj_id', np.arange(len(df)))
     df.attrs.update({'n_batches': n_batches, 'n_hits': n_hits, 'n_unmatched_hits': n_unmatched,
                      'delta_dd': delta_dd, 'foff_hz': foff_hz, 'path_len_s': path_len_s,
-                     'spacing_chans': spacing, 'per_batch': per_batch, 'band_chans': band_chans})
+                     'n_lost_to_combs': n_lost_to_combs, 'spacing_chans': spacing, 'per_batch': per_batch,
+                     'band_chans': band_chans})
     if return_hits:
         return df, pd.concat(all_hits, ignore_index=True) if all_hits else pd.DataFrame()
     return df

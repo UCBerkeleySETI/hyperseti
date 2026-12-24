@@ -421,7 +421,9 @@ def _query_hits(df: pd.DataFrame, expr: str) -> pd.DataFrame:
 def _with_hit_index(df: pd.DataFrame) -> pd.DataFrame:
     """Add ``hit_index``, the row position in the stored table, before any sort or filter."""
     df = df.reset_index(drop=True)
-    if 'hit_index' not in df.columns:
+    if 'hit_index' in df.columns:
+        df['hit_index'] = range(len(df))
+    else:
         df.insert(0, 'hit_index', range(len(df)))
     return df
 
@@ -462,21 +464,29 @@ def _require_gpu() -> None:
                            "Hit tables, screening and plots still work without a GPU.")
 
 
-def _check_named_file(value: str, bundled: list[str], must_exist: bool = True) -> str:
+def _check_named_file(value: str, bundled: list[str], must_exist: bool = True,
+                      bundled_dir: str | None = None) -> str:
     """Check an option that is either the name of a bundled file or a path.
 
     Args:
         value (str): Bundled name (with or without ``.yaml``) or a path.
         bundled (list of str): Names of the bundled files, without extension.
         must_exist (bool): Raise if a path does not exist.
+        bundled_dir (str or None): Directory holding the bundled YAML files; if a local
+            file with the same name exists in CWD, returns the bundled path directly so
+            a CWD file outside HYPERSETI_MCP_ROOTS cannot shadow the bundled file.
 
     Returns:
-        str: ``value`` for a name, else the resolved path.
+        str: ``value`` (or the bundled file path if shadowed in CWD) for a bundled name,
+            else the resolved path.
 
     Raises:
         PermissionError: If the path is outside HYPERSETI_MCP_ROOTS.
     """
-    if value.removesuffix('.yaml') in bundled:
+    stem = value.removesuffix('.yaml')
+    if stem in bundled:
+        if bundled_dir is not None and os.path.exists(value):
+            return os.path.join(bundled_dir, f'{stem}.yaml')
         return value
     if os.path.basename(value) == value and not os.path.lexists(value):
         return value      # a misspelt name: the loader's error lists the bundled ones
@@ -491,7 +501,10 @@ def _resolve_search_config(preset: str, config_path: str | None, overrides: dict
         ValueError: If the preset, an override or the resulting config is invalid.
         PermissionError: If the config, or a file it names, is outside HYPERSETI_MCP_ROOTS.
     """
+    from hyperseti.classify import CATALOGS_DIR
     from hyperseti.config import CONFIG_PRESETS, resolve_config
+    from hyperseti.preflag import FLAGS_DIR
+    from hyperseti.screening import RULES_DIR
     if config_path:
         source = str(_check_path(config_path))
     elif preset in CONFIG_PRESETS:
@@ -504,13 +517,22 @@ def _resolve_search_config(preset: str, config_path: str | None, overrides: dict
         raise ValueError(f"{not_options} cannot be given in overrides; pass them as tool arguments")
     cfg = resolve_config(source, set_values=set_values, **overrides)
 
-    file_options = [(cfg['preprocess']['preflag'].get('file'), _bundled_flags()),
-                    (cfg['screening'].get('rules'), _bundled_rules()),
-                    (cfg['classification'].get('catalogs'), _bundled_catalogs())]
-    for value, bundled in file_options:
-        for item in value if isinstance(value, (list, tuple)) else [value]:
-            if isinstance(item, str):
-                _check_named_file(item, bundled, must_exist=False)
+    file_options = [
+        (cfg['preprocess']['preflag'], 'file', _bundled_flags(), FLAGS_DIR),
+        (cfg['screening'], 'rules', _bundled_rules(), RULES_DIR),
+        (cfg['classification'], 'catalogs', _bundled_catalogs(), CATALOGS_DIR),
+    ]
+    for section, key, bundled, bdir in file_options:
+        value = section.get(key)
+        if isinstance(value, str):
+            section[key] = _check_named_file(value, bundled, must_exist=False, bundled_dir=bdir)
+        elif isinstance(value, (list, tuple)):
+            resolved = [
+                _check_named_file(item, bundled, must_exist=False, bundled_dir=bdir)
+                if isinstance(item, str) else item
+                for item in value
+            ]
+            section[key] = type(value)(resolved)
     return cfg
 
 
@@ -562,10 +584,11 @@ def _resolve_catalog_arg(catalogs: str | list[str] | None) -> str | list[str] | 
     """Validate any file-path entries in ``catalogs`` against HYPERSETI_MCP_ROOTS."""
     if catalogs is None:
         return None
+    from hyperseti.classify import CATALOGS_DIR
     bundled = _bundled_catalogs()
     if isinstance(catalogs, str):
-        return _check_named_file(catalogs, bundled)
-    return [_check_named_file(item, bundled) for item in catalogs]
+        return _check_named_file(catalogs, bundled, bundled_dir=CATALOGS_DIR)
+    return [_check_named_file(item, bundled, bundled_dir=CATALOGS_DIR) for item in catalogs]
 
 
 def _resolve_data_path(hits_path: str, data_path: str | None, obs_id: str | None) -> Path:
@@ -637,7 +660,7 @@ def _save_hit_table(df: pd.DataFrame, output_path: str, overwrite: bool,
     if out.suffix.lower() != '.csv':
         raise ValueError(f"Annotated hits can be saved as .csv or a hit database (.hitdb), not {out.name}; "
                          "use convert_hits for .dat, .hits and stamps files")
-    df.to_csv(out, index=False)
+    df.drop(columns=['hit_index'], errors='ignore').to_csv(out, index=False)
     return str(out)
 
 
@@ -690,8 +713,8 @@ def _summarize_hits(df: pd.DataFrame) -> dict[str, Any]:
                 out[key] = counts
     if 'screen_pass' in df.columns:
         out['screen_pass'] = {
-            'pass': int(df['screen_pass'].astype(bool).sum()),
-            'fail': int((~df['screen_pass'].astype(bool)).sum()),
+            'pass': int(df['screen_pass'].eq(True).fillna(False).sum()),
+            'fail': int(df['screen_pass'].eq(False).fillna(False).sum()),
         }
     if 'coarse_channel' in df.columns:
         out['top_coarse_channels'] = _counts(df['coarse_channel'], 10)
@@ -803,12 +826,15 @@ def hyperseti_status() -> dict[str, Any]:
     gpus = []
     if hyperseti.HAS_CUPY:
         import cupy as cp
-        for i in range(cp.cuda.runtime.getDeviceCount()):
-            name = cp.cuda.runtime.getDeviceProperties(i)['name']
-            with cp.cuda.Device(i):
-                free, total = cp.cuda.Device(i).mem_info
-            gpus.append({'gpu_id': i, 'name': name.decode() if isinstance(name, bytes) else name,
-                         'free_mb': free // 2**20, 'total_mb': total // 2**20})
+        try:
+            for i in range(cp.cuda.runtime.getDeviceCount()):
+                name = cp.cuda.runtime.getDeviceProperties(i)['name']
+                with cp.cuda.Device(i):
+                    free, total = cp.cuda.Device(i).mem_info
+                gpus.append({'gpu_id': i, 'name': name.decode() if isinstance(name, bytes) else name,
+                             'free_mb': free // 2**20, 'total_mb': total // 2**20})
+        except cp.cuda.runtime.CUDARuntimeError:
+            gpus = []
     roots = _allowed_roots()
     return {
         'version': hyperseti.__version__,
@@ -1071,7 +1097,7 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
         from hyperseti.pipeline import stamps_filename
         if _is_hit_database(out) and not overwrite:
             _refuse_existing_obs(out, [obs_id or data.name])
-        writes_stamps = config['output']['stamps'].get('enabled') and not out.name.endswith(('.stamps', '.stamps.h5'))
+        writes_stamps = config['output']['stamps'].get('enabled') and not out.name.lower().endswith(('.stamps', '.stamps.h5'))
         if writes_stamps:
             _check_flat_output(stamps_filename(out), overwrite)
 
@@ -1365,9 +1391,9 @@ def screen_hits_tool(hits_path: str, rules: str = 'gbt_seticore2', telescope: st
     Returns:
         n_hits, n_pass, n_failing_by_rule, passing_hits (and optionally failing_hits, output_path).
     """
-    from hyperseti.screening import SCREEN_FLAGS, screen_hits
+    from hyperseti.screening import RULES_DIR, SCREEN_FLAGS, screen_hits
     hits = _load_hits(hits_path, obs_id)
-    rule_arg = _check_named_file(rules, _bundled_rules())
+    rule_arg = _check_named_file(rules, _bundled_rules(), bundled_dir=RULES_DIR)
     screened = screen_hits(hits, rule_arg, telescope=telescope)
     flags = screened['screen_flags'].astype(int)
     passing = screened[screened['screen_pass']].sort_values('snr', ascending=False)
@@ -1494,12 +1520,23 @@ async def plot_hit(hits_path: str, data_path: str | None = None, hit_index: int 
     if not 0 <= idx < len(hits):
         raise IndexError(f"hit_index {idx} is out of range: the table has {len(hits)} hits")
     data = _resolve_data_path(hits_path, data_path, obs_id)
+    obs_cfg = None
+    hp = _check_path(hits_path)
+    if _is_existing_hit_database(hp):
+        from hyperseti.io import HitDatabase
+        with HitDatabase(str(hp), mode='r') as db:
+            obs_list = db.list_obs()
+            oid = obs_id if obs_id is not None else (obs_list[0] if len(obs_list) == 1 else None)
+            if oid is not None and oid in obs_list:
+                obs_cfg = db.get_obs_config(oid)
     if save_path is not None:
         _check_flat_output(save_path, overwrite)
 
     def _plot() -> Image | dict[str, Any]:
-        with HitBrowser(load_data(data), hits) as hb:
-            fig, _ = hb.view_hit(idx, padding=padding, plot=plot, overlay_hit=True)
+        from matplotlib import rcParams
+        figsize = rcParams['figure.figsize'] if plot in ('waterfall', 'dedoppler', 'ddsk') else None
+        with HitBrowser(load_data(data), hits, config=obs_cfg) as hb:
+            fig, _ = hb.view_hit(idx, padding=padding, plot=plot, overlay_hit=True, figsize=figsize)
             out = _finalize_figure(fig, dpi=dpi, save_path=save_path, overwrite=overwrite)
             if isinstance(out, dict):
                 row = hits.iloc[idx]
@@ -1556,6 +1593,11 @@ async def plot_spectrum(data_path: str, f_min_mhz: float | None = None,
                 f_edges = sorted([fch1, fch1 + foff * (n_chan - 1)])
                 lo = f_edges[0] if f_min_mhz is None else f_min_mhz
                 hi = f_edges[1] if f_max_mhz is None else f_max_mhz
+                if lo > hi:
+                    raise ValueError(
+                        f"Frequency range [{lo}, {hi}] MHz is invalid or outside the band "
+                        f"[{f_edges[0]:.4f}, {f_edges[1]:.4f}] MHz"
+                    )
                 sub = ds.sel_freq(lo, hi, space='cpu')
             else:
                 sub = ds

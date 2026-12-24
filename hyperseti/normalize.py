@@ -621,8 +621,8 @@ def normalize_cutout(
 
         if full_data_array is not None:
             g_lo, g_hi = gulp_start, gulp_start + gulp_size
-            w0 = max(chan0 - window, g_lo, 0)
-            w1 = min(chanX + window, g_hi, full_data_array.shape[2])
+            w0 = max(chan0 - window, min(g_lo, chan0), 0)
+            w1 = min(chanX + window, max(g_hi, chanX), full_data_array.shape[2])
             wide = to_numpy(
                 full_data_array.sel({'frequency': slice(w0, w1)}, space='cpu').data
             )[:, beam_start:beam_start + n_beam, :].astype('float32', copy=False)

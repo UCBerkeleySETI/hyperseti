@@ -127,11 +127,20 @@ DEFAULT_CONFIG: dict = {
         },
     },
     'dedoppler': {
-        'kernel': 'ddsk',                # 'ddsk' or 'dedoppler'
+        'kernel': 'ddsk',                # 'ddsk', 'dedoppler' or 'jetsum'
         'max_dd': 10.0,                  # Hz/s
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
         'plan': 'stepped',               # 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
+        'jetsum': {                      # Used by kernel 'jetsum' only
+            'smearing': 'exact',         # 'exact' or 'boxcar' (that of the other kernels)
+            'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
+            'lorentzian': {
+                'enabled': False,        # Broadened drifting signals (bliss-broadened-signals bank)
+                'widths': [1, 3, 8, 20, 50, 120],
+                'width_tol': 0.03,
+            },
+        },
     },
     'hitsearch': {
         'threshold': 20.0,
@@ -207,6 +216,10 @@ def load_config_schema() -> dict:
     return deepcopy(_SCHEMA_CACHE)
 
 
+#: Most boxcar widths that jetsum can search in one pass (its widest is 1024 channels)
+JETSUM_MAX_BOXCARS = 11
+
+
 def is_schema_node(spec: dict) -> bool:
     """True if a schema entry is a nested node (a step with ``fields`` and/or ``methods``)."""
     return 'fields' in spec or 'methods' in spec
@@ -222,9 +235,14 @@ def field_types(fspec: dict) -> list[str]:
     return fspec['type'] if isinstance(fspec['type'], list) else [fspec['type']]
 
 
+def method_key(node: dict) -> str:
+    """Key that selects the method blocks of a step: ``method``, or ``kernel`` in ``dedoppler``."""
+    return 'kernel' if isinstance(node, dict) and 'kernel' in node else 'method'
+
+
 def active_methods(node: dict) -> list[str]:
-    """Method blocks selected by a step's ``method`` value (a name or a list of names)."""
-    method = node.get('method') if isinstance(node, dict) else None
+    """Method blocks selected by a step's ``method`` (or ``kernel``) value, a name or a list of names."""
+    method = node.get(method_key(node)) if isinstance(node, dict) else None
     if method is None:
         return []
     return list(method) if isinstance(method, (list, tuple)) else [method]
@@ -430,6 +448,26 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
     if _is_number(max_dd) and _is_number(min_dd) and float(min_dd) > float(max_dd):
         errors.append(f"'dedoppler.min_dd' ({min_dd}) must be <= 'dedoppler.max_dd' ({max_dd})")
 
+    hs = config.get('hitsearch', {}) if isinstance(config.get('hitsearch'), dict) else {}
+    bs = hs.get('boxcar_search', {}) if isinstance(hs.get('boxcar_search'), dict) else {}
+    js = dd.get('jetsum', {}) if isinstance(dd.get('jetsum'), dict) else {}
+    ls = js.get('lorentzian', {}) if isinstance(js.get('lorentzian'), dict) else {}
+    if (dd.get('kernel') == 'jetsum' and bs.get('enabled') is True and _is_int(bs.get('n_trials'))
+            and bs['n_trials'] > JETSUM_MAX_BOXCARS):
+        errors.append(f"'hitsearch.boxcar_search.n_trials' ({bs['n_trials']}) must be <= {JETSUM_MAX_BOXCARS} "
+                      f"(boxcars of up to {2**(JETSUM_MAX_BOXCARS - 1)} channels) with 'dedoppler.kernel: jetsum'")
+    if dd.get('kernel') == 'jetsum' and ls.get('enabled') is True and bs.get('enabled') is True:
+        errors.append("'dedoppler.jetsum.lorentzian' and 'hitsearch.boxcar_search' cannot both be enabled")
+    ls_widths = ls.get('widths')
+    if isinstance(ls_widths, list):
+        if len(ls_widths) == 0:
+            errors.append("'dedoppler.jetsum.lorentzian.widths' must not be empty")
+        elif all(_is_int(w) for w in ls_widths) and ls_widths != sorted(set(ls_widths)):
+            errors.append("'dedoppler.jetsum.lorentzian.widths' must be strictly increasing positive integers")
+    ls_tol = ls.get('width_tol')
+    if _is_number(ls_tol) and float(ls_tol) >= 1.0:
+        errors.append(f"'dedoppler.jetsum.lorentzian.width_tol' ({ls_tol}) must be < 1")
+
     scr = config.get('screening', {}) if isinstance(config.get('screening'), dict) else {}
     if scr.get('enabled') is True and not scr.get('rules'):
         errors.append("'screening.rules' is required when 'screening.enabled' is True")
@@ -623,6 +661,7 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'preprocess.normalize.bandpass': _expand_method_step,
     'preprocess.blank_extrema': _expand_blank_extrema,
     'preprocess.block_sk': _expand_enable(),
+    'dedoppler.jetsum.lorentzian': _expand_enable(),
     'hitsearch.boxcar_search': _expand_enable(),
     'hitsearch.iterative_blanking': _expand_enable(),
     'hitsearch.comb_blanking': _expand_enable(),
@@ -635,7 +674,7 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
 # does not: 'hitsearch.iterative_blanking.padding' must not switch blanking back on.
 _ENABLED_BY_MAPPING = (
     'preprocess.sk_flag', 'pipeline.iterative_blanking', 'preprocess.preflag', 'preprocess.dc_spike',
-    'preprocess.normalize', 'preprocess.block_sk', 'hitsearch.boxcar_search',
+    'preprocess.normalize', 'preprocess.block_sk', 'dedoppler.jetsum.lorentzian', 'hitsearch.boxcar_search',
     'hitsearch.iterative_blanking', 'hitsearch.comb_blanking', 'classification',
 )
 
@@ -1017,7 +1056,8 @@ def add_override_args(parser: Any) -> None:
     parser.add_argument("--min-dd", type=float, default=None, help="Minimum drift rate (Hz/s); default -max-dd.")
     parser.add_argument("--threshold", "--snr", dest="threshold", type=float, default=None,
                         help="S/N detection threshold.")
-    parser.add_argument("--kernel", choices=["dedoppler", "ddsk"], default=None, help="Dedoppler kernel.")
+    parser.add_argument("--kernel", choices=["dedoppler", "ddsk", "jetsum"], default=None,
+                        help="Dedoppler kernel.")
     parser.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
     parser.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
     parser.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
@@ -1060,7 +1100,8 @@ def _inactive_method_warnings(node: dict, default: dict, spec: dict, path: str, 
         active = active_methods(node)
         for name in methods:
             if name not in active and name in node and node[name] != default.get(name):
-                out.append(f"'{path}{name}' is changed but not used: '{path}method' is {node.get('method')!r}")
+                out.append(f"'{path}{name}' is changed but not used: "
+                           f"'{path}{method_key(node)}' is {node.get(method_key(node))!r}")
     for key, child in spec.get('fields', {}).items():
         if is_schema_node(child) and key in node:
             _inactive_method_warnings(node[key], (default or {}).get(key, {}), child, f"{path}{key}.", out)
@@ -1122,6 +1163,11 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
             out.append("'preprocess.flagging.sumthreshold.axes' sums along time, which also flags channels "
                        "crossed by slowly drifting signals (their flag_frac rises); 'frequency' does not")
 
+    dd, ddd = config.get('dedoppler', {}), defaults.get('dedoppler', {})
+    if (dd.get('kernel') == 'jetsum' and not dd.get('apply_smearing_corr')
+            and (dd.get('jetsum') or {}).get('smearing') != ddd.get('jetsum', {}).get('smearing')):
+        out.append("'dedoppler.jetsum.smearing' is changed but only used when 'dedoppler.apply_smearing_corr' is true")
+
     hs = config.get('hitsearch', {})
     ib, cb = hs.get('iterative_blanking') or {}, hs.get('comb_blanking') or {}
     if (cb.get('enabled') and cb != defaults.get('hitsearch', {}).get('comb_blanking')
@@ -1140,8 +1186,8 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
         if 'blk_sk_limit' in limits and not (pp.get('block_sk') or {}).get('enabled'):
             out.append("screening rules use 'blk_sk_limit' but 'preprocess.block_sk' is disabled, "
                        "so that check is skipped")
-        if 'hit_sk_limit' in limits and config.get('dedoppler', {}).get('kernel') != 'ddsk':
-            out.append("screening rules use 'hit_sk_limit' but 'dedoppler.kernel' is not 'ddsk', "
+        if 'hit_sk_limit' in limits and config.get('dedoppler', {}).get('kernel') not in ('ddsk', 'jetsum'):
+            out.append("screening rules use 'hit_sk_limit' but 'dedoppler.kernel' is not 'ddsk' or 'jetsum', "
                        "so that check is skipped")
     return out
 
@@ -1205,6 +1251,37 @@ def boxcar_widths(config: dict) -> list[int]:
 def max_boxcar(config: dict) -> int:
     """Widest boxcar trial (channels) for a canonical config (see ``boxcar_widths``)."""
     return boxcar_widths(config)[-1]
+
+
+def lorentzian_widths(config: dict) -> list[int] | None:
+    """Lorentzian template FWHM widths (channels) when ``dedoppler.jetsum.lorentzian`` is active, else None.
+
+    Args:
+        config (dict): Pipeline config; reads ``dedoppler.kernel`` and ``dedoppler.jetsum.lorentzian``.
+
+    Returns:
+        list[int] | None: Width list when ``dedoppler.kernel == 'jetsum'`` and Lorentzian search is enabled,
+        else ``None``.
+    """
+    dd = config.get('dedoppler', {}) or {}
+    if dd.get('kernel') != 'jetsum':
+        return None
+    ls = (dd.get('jetsum', {}) or {}).get('lorentzian', {}) or {}
+    if not ls.get('enabled'):
+        return None
+    return [int(w) for w in ls.get('widths', [1, 3, 8, 20, 50, 120])]
+
+
+def max_search_width(config: dict) -> int:
+    """Effective widest intrinsic filter width (channels) for gulp overlap and injection spacing.
+
+    Returns ``max_boxcar(config)`` for boxcar searches, or ``4 * max(lorentzian_widths)`` when
+    the Lorentzian bank is active (covering >95% of a Lorentzian profile's energy).
+    """
+    lw = lorentzian_widths(config)
+    if lw is not None:
+        return max(max_boxcar(config), 4 * max(lw))
+    return max_boxcar(config)
 
 
 def preset_config(name: str) -> dict:

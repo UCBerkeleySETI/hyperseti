@@ -82,7 +82,7 @@ For every option, its default, and what it does, read `references/config.md`.
 - `n_boxcar` > 1 (`hitsearch.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
   channels). The smearing correction (on by default) already recovers the S/N of fast
   drifters, so only use boxcars for signals that are intrinsically wide.
-- Out of GPU memory: lower `gulp_size` (a power of 2, for example `2**18`) or `max_dd`.
+- Out of GPU memory: lower `gulp_size` (a power of 2, for example `2**18`) or `max_dd`, or use `kernel: jetsum`. Fewer boxcar widths do not help.
 - Never turn off the bandpass (`bandpass=None`) on real data unless the user asks: the
   coarse-channel edges then give hundreds of false hits.
 

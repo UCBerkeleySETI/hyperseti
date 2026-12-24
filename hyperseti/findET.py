@@ -220,7 +220,7 @@ def _summary_statistics(hits: pd.DataFrame, dest: str) -> list[str]:
     if (drift := _finite('drift_rate')) is not None:
         lines.append(f"  Drift rate : {float(drift.min()):+.4f} to {float(drift.max()):+.4f} Hz/s")
     if 'screen_pass' in hits.columns:
-        n_pass = int(hits['screen_pass'].astype(bool).sum())
+        n_pass = int(hits['screen_pass'].eq(True).fillna(False).sum())
         lines.append(f"  Screening  : {n_pass:,} / {n_total:,} passed ({100.0 * n_pass / n_total:.1f}%)")
     return lines
 
@@ -246,7 +246,9 @@ def _summary_columns(shown: pd.DataFrame) -> list[tuple[str, list[str]]]:
     if 'coarse_channel' in shown.columns and (shown['coarse_channel'] >= 0).any():
         _add("cc", 'coarse_channel', 'd')
     if 'screen_pass' in shown.columns:
-        cols.append(("screen", ["pass" if bool(v) else "FAIL" for v in shown['screen_pass']]))
+        is_pass = shown['screen_pass'].eq(True).fillna(False)
+        is_fail = shown['screen_pass'].eq(False).fillna(False)
+        cols.append(("screen", ["pass" if p else ("FAIL" if f else "-") for p, f in zip(is_pass, is_fail)]))
     return cols
 
 

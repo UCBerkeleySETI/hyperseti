@@ -117,9 +117,9 @@ def _labels_from_tree(linkage_tree: np.ndarray, min_cluster_size: int, epsilon: 
     if epsilon > 0 and selected != {root}:
         merged = set()
         for cluster in selected:
-            if 1 / birth[cluster] < epsilon:
+            if birth[cluster] > 0.0 and 1 / birth[cluster] < epsilon:
                 cluster = parent_of[cluster]
-                while cluster != root and 1 / birth[cluster] <= epsilon:
+                while cluster != root and birth[cluster] > 0.0 and 1 / birth[cluster] <= epsilon:
                     cluster = parent_of[cluster]
             merged.add(cluster)
         selected = {c for c in merged if not any(c in descendants(other) for other in merged)}
@@ -232,8 +232,11 @@ def _extract_extra_features(df: pd.DataFrame,
 def _cadence_project(f_mid: np.ndarray, t_mid: np.ndarray,
                      drift: np.ndarray) -> tuple[np.ndarray, float]:
     """Project hits to the cadence midpoint time and return (f_cadence_mid, cadence_span_s)."""
-    t_min = float(np.min(t_mid))
-    t_max = float(np.max(t_mid))
+    fin_t = t_mid[np.isfinite(t_mid)]
+    if fin_t.size == 0:
+        return np.full(f_mid.shape, np.nan, dtype='float64'), 0.0
+    t_min = float(np.min(fin_t))
+    t_max = float(np.max(fin_t))
     t_cadence_mid = 0.5 * (t_min + t_max)
     cadence_span_s = t_max - t_min
     return f_mid + drift * (t_cadence_mid - t_mid), cadence_span_s
@@ -692,7 +695,16 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
         }
 
     f_c, cadence_span = _cadence_project(f_mid, t_mid, drift)
-    order = np.argsort(f_c, kind='mergesort')
+    valid_pos = np.flatnonzero(np.isfinite(f_c) & np.isfinite(f_mid) & np.isfinite(t_mid) & np.isfinite(drift))
+    if len(valid_pos) < min_size:
+        return {
+            'comb_id': comb_id,
+            'comb_spacing_hz': comb_spacing_hz,
+            'comb_size': comb_size,
+            'comb_has_off': comb_has_off,
+            'combs': [],
+        }
+    order = valid_pos[np.argsort(f_c[valid_pos], kind='mergesort')]
     f_c_sorted = f_c[order]
 
     w_comb = float(max_gap) * float(max_spacing_hz) + float(tol_hz) + (
@@ -705,7 +717,7 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     d_max = float(max_gap) * float(max_spacing_hz) + float(tol_hz)
     d_tol_max = float(drift_tol) + float(accel_tol) * cadence_span
 
-    for pos_a in range(m - 1):
+    for pos_a in range(len(order) - 1):
         pos_hi = int(hi_bounds[pos_a])
         if pos_hi <= pos_a + 1:
             continue
@@ -927,7 +939,11 @@ def _prune_dense_blocks_by_support(idx: np.ndarray, f_cadence_mid: np.ndarray,
     if req_on <= 1 or len(idx) == 0:
         return idx
 
-    cadence_span_s = float(np.max(t_mid) - np.min(t_mid))
+    idx = idx[np.isfinite(f_cadence_mid[idx])]
+    if len(idx) == 0:
+        return idx
+    fin_t = t_mid[np.isfinite(t_mid)]
+    cadence_span_s = float(np.max(fin_t) - np.min(fin_t)) if fin_t.size > 0 else 0.0
     order = idx[np.argsort(f_cadence_mid[idx], kind='mergesort')]
     w_scale = max(float(max_distance) if max_distance is not None else 2.0, 2.0)
     w_on = _freq_block_width(freq_tol_hz, drift_tol, accel_tol, cadence_span_s, scale=w_scale, min_scale=5.0)
@@ -1028,14 +1044,15 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     feature_scales = [float(s) for s in (feature_scales or ())]
 
     f_cadence_mid, cadence_span_s = _cadence_project(f_mid, t_mid, drift)
+    finite_kin = np.isfinite(f_mid) & np.isfinite(t_mid) & np.isfinite(drift) & np.isfinite(f_cadence_mid)
 
     # P1: Zero-drift ON pre-filter
     if remove_zero_drift:
-        pre_zero_drift = is_on & (np.abs(drift) <= float(zero_drift_tol))
+        pre_zero_drift = is_on & finite_kin & (np.abs(drift) <= float(zero_drift_tol))
     else:
         pre_zero_drift = np.zeros(n, dtype=bool)
 
-    active_on = is_on & (~pre_zero_drift)
+    active_on = is_on & finite_kin & (~pre_zero_drift)
     active_on_idx = np.flatnonzero(active_on)
 
     # P2: Kinematic ON-scan support pre-filter
@@ -1050,7 +1067,7 @@ def prefilter_candidates(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
 
     # P3: Fast direct OFF-match pre-veto
     pre_off_match = np.zeros(n, dtype=bool)
-    off_idx = np.flatnonzero(~is_on)
+    off_idx = np.flatnonzero((~is_on) & finite_kin)
     if pre_off_distance is not None and float(pre_off_distance) > 0 and len(cand_on_idx) > 0 and len(off_idx) > 0:
         pre_off_d = float(pre_off_distance)
         pre_off_d2 = pre_off_d ** 2
@@ -1209,6 +1226,10 @@ def fast_group_off_tracks(off_idx: np.ndarray, f_mid_hz: np.ndarray, t_mid_s: np
     feature_scales = list(feature_scales or ())
 
     f_cadence_mid, cadence_span_s = _cadence_project(f_mid, t_mid, drift)
+    finite_off = np.isfinite(f_mid[off_idx]) & np.isfinite(t_mid[off_idx]) & np.isfinite(drift[off_idx]) & np.isfinite(f_cadence_mid[off_idx])
+    off_idx = off_idx[finite_off]
+    if len(off_idx) == 0:
+        return np.empty(0, dtype='int64'), np.empty(0, dtype='int64')
 
     order = np.argsort(f_cadence_mid[off_idx], kind='mergesort')
     sorted_off = off_idx[order]

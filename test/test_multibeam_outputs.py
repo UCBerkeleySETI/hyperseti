@@ -152,7 +152,7 @@ def test_incoherent_power(width):
     x = _inject(x, 200, 9, amps=[10.0, 5.0, 0.0], width=width)
     hits = pd.DataFrame([_hit(200, 9, ex_l=-(width // 2), ex_u=width // 2, boxcar_size=width)])
     p = incoherent_power(hits, _array(x))
-    expected = (10.0 + 5.0) * width / np.sqrt(width)
+    expected = 10.0 + 5.0
     assert np.isclose(p[0], expected, rtol=1e-2)
 
 

@@ -126,6 +126,8 @@ def load_catalog(catalog: dict | str | os.PathLike | list | tuple) -> list[dict]
                 entry['morphology'] = [s.strip() for s in entry['morphology'].split('|') if s.strip()]
             if isinstance(entry.get('comb_spacing_hz'), str):
                 entry['comb_spacing_hz'] = [float(s.strip()) for s in entry['comb_spacing_hz'].split('|') if s.strip()]
+            if isinstance(entry.get('subcarrier_hz'), str):
+                entry['subcarrier_hz'] = [float(s.strip()) for s in entry['subcarrier_hz'].split('|') if s.strip()]
             sources.append(entry)
         return [{'name': Path(path).stem, 'telescope': None, 'sources': sources}]
 
@@ -587,7 +589,9 @@ def identify_rfi_sources(
         if not cat_mask.any():
             continue
         for src in cat.get('sources') or []:
-            src_tel = src.get('telescope', cat_tel)
+            src_tel = src.get('telescope')
+            if src_tel is None:
+                src_tel = cat_tel
             mask = cat_mask if src_tel == cat_tel else _applies_mask(src_tel, tel_ids_arr, tel_valid, n)
             if mask.any():
                 entries.append((src, mask))

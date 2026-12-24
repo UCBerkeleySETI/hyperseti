@@ -133,6 +133,10 @@ cuda-version = "12.*"
 cupy = ">=13"
 pycapnp = ">=2.0"
 
+# dedoppler.kernel 'jetsum'. Not on PyPI, so it cannot be an extra of the published package
+[tool.pixi.feature.gpu.pypi-dependencies]
+jetsum = { git = "https://github.com/telegraphic/jetsum" }
+
 [tool.pixi.feature.mcp.dependencies]
 mcp = ">=2.4"
 

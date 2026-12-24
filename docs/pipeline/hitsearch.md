@@ -51,7 +51,8 @@ S/N by summing adjacent channels. With `config['hitsearch']['boxcar_search'] = {
 'n_trials': N}`, the pipeline runs the dedoppler once per gulp, then filters the dedoppler plane and runs
 hitsearch for boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, so extra widths cost a filter pass each
 rather than a dedoppler. The filtered sums are scaled so the noise level, and therefore the threshold, stays
-the same.
+the same. The [jetsum kernel](dedoppler.md#jetsum-kernel) searches all the widths together instead, which is
+faster when there are many of them.
 
 The boxcar search is off by default, and the `wideband` preset turns it on with 10 trials. It is now mostly
 superseded by the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction), which
@@ -144,7 +145,7 @@ groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) g
 
 | Group | Columns |
 |---|---|
-| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `f_corrected` (MHz, `f_start` in `output.rest_frame`), `snr`, and `ddsk` when `kernel: 'ddsk'` |
+| Detection | `drift_rate` (Hz/s), `f_start` (MHz), `f_corrected` (MHz, `f_start` in `output.rest_frame`), `snr`, and `ddsk` when `kernel` is `'ddsk'` or `'jetsum'` |
 | Position | `channel_idx` (in the file), `gulp_channel_idx` (in the gulp), `beam_idx`, `driftrate_idx` |
 | Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
 | Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
@@ -175,6 +176,11 @@ The interference features describe each hit's drift path in the raw data:
 
 * `power` is the mean excess power per time sample, in the input data units.
 * `hit_sk` is the spectral kurtosis along the drift path, which is about 1 for noise, about 0 for a steady tone, and much larger than 1 for bursty interference.
+  It is measured in one channel per time sample, the hit's own channel, however wide the boxcar that found the hit, and
+  the `ddsk` column is the same quantity. A burst that is spread over many channels has little power in any one of them, so its
+  `hit_sk` is lower than that of a narrow burst: in a test with simulated signals of S/N 150 that were on for 4 of 16 time samples, the
+  median was about 160 for one-channel signals but 7 for signals 64 channels wide. A `hit_sk_limit` chosen for narrow
+  signals can therefore pass wide bursts.
 * `flag_frac` is the fraction of the path that lies on channels flagged by [SK flagging](preprocessing.md#spectral-kurtosis-flagging).
 * `blk_sk` and `in_bb_segment` give the block SK of the hit's subband, and whether that subband is flagged as [broadband interference](preprocessing.md#block-spectral-kurtosis-and-broadband-interference).
 

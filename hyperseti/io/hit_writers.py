@@ -406,7 +406,7 @@ def incoherent_power(hits: pd.DataFrame, data: DataArray | str | os.PathLike,
 
     For each hit and each beam b of the input data:
 
-        P_b = (1 / N_t) sum_t (1 / sqrt(w)) sum_{k in W} [ raw[t, b, c(t) + k] - L_b ]
+        P_b = (1 / (N_t * w)) sum_t sum_{k in W} [ raw[t, b, c(t) + k] - L_b ]
 
     where c(t) = channel_idx + drift_offsets(shift, t, N_time) is the hit's drift path
     (the dedoppler convention), W the boxcar window {-(w // 2), ..., w - 1 - w // 2} of
@@ -415,8 +415,8 @@ def incoherent_power(hits: pd.DataFrame, data: DataArray | str | os.PathLike,
     incoherentPower = sum_b P_b.
 
     This is the same normalisation as the hit table's power column (rfi.hit_features:
-    snr * scale / sqrt(N_time), i.e. the mean raw power above the bandpass level per time
-    step, with the boxcar's 1/sqrt(w) weighting), so for the hit's own beam P_b ~ power;
+    snr * scale / sqrt(N_time * w), i.e. the mean raw power above the bandpass level per
+    time-frequency pixel), so for the hit's own beam P_b ~ power;
     only the bandpass level is estimated locally here, because the normalisation applied
     in the pipeline is not stored per channel. Samples off the band edge are skipped.
 
@@ -470,7 +470,7 @@ def incoherent_power(hits: pd.DataFrame, data: DataArray | str | os.PathLike,
             if not on_t.any():
                 continue
             vals = x[t[:, None], :, np.clip(pc - c_lo, 0, c_hi - c_lo - 1)]      # (T, w, B)
-            excess = (vals - level[None, None, :]).sum(axis=1) / np.sqrt(w)     # (T, B)
+            excess = (vals - level[None, None, :]).mean(axis=1)                 # (T, B)
             out[ii] = excess[on_t].mean(axis=0).sum()
         return out
     finally:
