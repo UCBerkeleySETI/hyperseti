@@ -287,3 +287,122 @@ def test_same_filtered_plane_as_hyperseti(plan, boxcar):
     inner = slice(400, -400)
     assert ours.shape == theirs.shape
     np.testing.assert_allclose(ours[:, inner], theirs[:, inner], atol=5e-4, rtol=5e-6)
+
+
+# ------------------------------------------------------------------ Lorentzian bank
+def add_lorentzian(x, chan, shift, amp, fwhm, beam=0):
+    """Add a drifting Lorentzian profile of FWHM ``fwhm`` channels starting at ``chan``."""
+    f = np.arange(x.shape[2], dtype=np.float32)
+    for t in range(x.shape[0]):
+        ct = chan + shift * t / (x.shape[0] - 1)
+        x[t, beam, :] += amp / (1.0 + (2.0 * (f - ct) / fwhm) ** 2)
+
+
+def test_lorentzian_config_validation():
+    cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': True}})
+    assert cfg['hitsearch']['lorentzian_search'] == {
+        'enabled': True, 'widths': [1, 3, 8, 20, 50, 120], 'width_tol': 0.03,
+    }
+    assert config_warnings(cfg) == []
+
+    # Requires jetsum kernel
+    with pytest.raises(ValueError, match="dedoppler.kernel: jetsum"):
+        merge_config({'dedoppler': {'kernel': 'ddsk'}, 'hitsearch': {'lorentzian_search': True}})
+
+    # Mutually exclusive with boxcar_search
+    with pytest.raises(ValueError, match="cannot both be enabled"):
+        merge_config({
+            'dedoppler': {'kernel': 'jetsum'},
+            'hitsearch': {'boxcar_search': True, 'lorentzian_search': True},
+        })
+
+    # Invalid widths and width_tol
+    with pytest.raises(ValueError, match="widths"):
+        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'widths': []}}})
+    with pytest.raises(ValueError, match="strictly increasing"):
+        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'widths': [8, 3, 20]}}})
+    with pytest.raises(ValueError, match="width_tol"):
+        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'width_tol': 1.0}}})
+
+    # Warning when disabled with non-default options
+    warns = config_warnings(merge_config({
+        'hitsearch': {'lorentzian_search': {'enabled': False, 'widths': [1, 8, 20]}},
+    }))
+    assert any('lorentzian_search' in w for w in warns)
+
+
+@needs_jetsum
+def test_lorentzian_search_recovers_broadened_drifting_signal():
+    """Lorentzian bank recovers both a broadened drifting signal and a narrow tone, with iterative blanking."""
+    from hyperseti.pipeline import GulpPipeline
+    x = make_data(seed=7)
+    # Broadened drifting signal: FWHM=20 ch, shift=+25 ch
+    add_lorentzian(x, 6000.0, 25.0, amp=1.6, fwhm=20.0)
+    # Narrow drifting tone elsewhere in the band
+    add_signal(x, 11000, -30, amp=8.0, width=1)
+
+    cfg = resolve_config(
+        'standard', kernel='jetsum', normalize=False, max_dd=2.0, threshold=12, n_blank=2,
+        set_values={
+            'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 3, 8, 20, 50], 'width_tol': 0.03},
+        },
+    )
+    hits = GulpPipeline(to_data_array(x), cfg).run()
+    assert len(hits) >= 2
+    assert 'ddsk' in hits.columns
+
+    # Broadened signal recovered near channel 6000 with FWHM 20 and high S/N
+    broad = hits[(hits['gulp_channel_idx'] - 6000).abs() <= 5]
+    assert len(broad) >= 1
+    best_broad = broad.loc[broad['snr'].idxmax()]
+    assert best_broad['boxcar_size'] == 20
+    assert best_broad['snr'] > 25.0
+    assert best_broad['drift_rate'] == pytest.approx(25 * FOFF / ((N_TIME - 1) * TSAMP), abs=2 * DRIFT_STEP)
+    assert np.isfinite(best_broad['ddsk'])
+    assert best_broad['extent_lower'] <= 0 <= best_broad['extent_upper']
+
+    # Narrow tone also recovered near channel 11000
+    narrow = hits[(hits['gulp_channel_idx'] - 11000).abs() <= 3]
+    assert len(narrow) >= 1
+    best_narrow = narrow.loc[narrow['snr'].idxmax()]
+    assert best_narrow['boxcar_size'] <= 3
+    assert best_narrow['drift_rate'] == pytest.approx(-30 * FOFF / ((N_TIME - 1) * TSAMP), abs=2 * DRIFT_STEP)
+
+
+@needs_jetsum
+def test_lorentzian_search_without_width_1():
+    """Even if widths omits 1, the narrow pass still reports boxcar_size == 1."""
+    from hyperseti.pipeline import GulpPipeline
+    x = make_data(seed=11)
+    add_signal(x, 8000, 15, amp=9.0, width=1)
+    cfg = resolve_config(
+        'standard', kernel='jetsum', normalize=False, max_dd=2.0, threshold=12, n_blank=1,
+        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [3, 8, 20]}},
+    )
+    hits = GulpPipeline(to_data_array(x), cfg).run()
+    near = hits[(hits['gulp_channel_idx'] - 8000).abs() <= 3]
+    assert len(near) >= 1
+    assert 1 in set(near['boxcar_size'])
+
+
+@needs_jetsum
+def test_lorentzian_plan_reuse():
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    d = to_data_array(make_data())
+    cfg1 = resolve_config(
+        'standard', kernel='jetsum', normalize=False, max_dd=2.0,
+        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 8, 20], 'width_tol': 0.03}},
+    )
+    cfg2 = resolve_config(
+        'standard', kernel='jetsum', normalize=False, max_dd=2.0,
+        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 8, 50], 'width_tol': 0.03}},
+    )
+    man = JetsumMan()
+    man.init(d, cfg1)
+    plan1, nbytes1 = man._plan, man.nbytes
+    man.init(d, cfg1)
+    assert man._plan is plan1 and man.nbytes == nbytes1 > 0
+    man.init(d, cfg2)
+    assert man._plan is not plan1
+    man.free()
+    assert man.nbytes == 0

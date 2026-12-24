@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import cupy as cp
 import numpy as np
 
-from ..config import boxcar_widths, none_if_auto
+from ..config import boxcar_widths, lorentzian_widths, none_if_auto
 from ..data_array import DataArray
 from ..dedoppler import _drift_trials
 from ..gpu import require_jetsum
@@ -41,7 +41,7 @@ from .kernel_manager import KernelManager, ceil_div
 logger = get_logger('hyperseti.dedoppler')
 
 if TYPE_CHECKING:
-    from jetsum import EsamPlan, NarrowbandConfig, SearchResult
+    from jetsum import EsamPlan, LorentzianPlan, NarrowbandConfig, SearchResult
 
 TRACK_BLOCK = 256
 TRACKS_PER_LAUNCH = 1 << 20     # limits the memory of JetsumMan.refine and extents
@@ -146,8 +146,11 @@ class JetsumMan(KernelManager):
         super().__init__('JetsumMan')
         self._jetsum = require_jetsum()
         self._key = None
-        self._plan: EsamPlan | None = None
+        self._plan: EsamPlan | LorentzianPlan | None = None
+        self._is_lorentzian = False
         self._gains = {}
+        self._lorentzian_gains: dict[int, np.ndarray] = {}
+        self._lorentzian_kernels: dict[int, cp.ndarray] = {}
         self.search = None
 
     def init(self, data_array: DataArray, config: dict) -> None:
@@ -159,15 +162,32 @@ class JetsumMan(KernelManager):
         """
         settings = search_config(data_array, config)
         planner = config['dedoppler']['jetsum']['planner']
-        key = (settings, planner, data_array.shape)
+        l_widths = lorentzian_widths(config)
+        width_tol = float(config['hitsearch']['lorentzian_search']['width_tol']) if l_widths is not None else 0.0
+        key = (settings, planner, tuple(l_widths) if l_widths is not None else None, width_tol, data_array.shape)
         if self._plan is not None and key == self._key:
             return
         self.free()
 
         search = self._jetsum.NarrowbandSearch(settings)
         _, n_beam, n_chan = data_array.shape
-        # 'both' gives the best trial one channel wide, and the best of all widths, in one pass
-        self._plan = search.plan(n_chan, n_beam, flags=planner, output='both' if len(search.widths) > 1 else 'max')
+        if l_widths is not None:
+            self._plan = search.lorentzian_plan(
+                n_chan, n_beam, widths=tuple(l_widths), width_tol=width_tol, flags=planner, output='both',
+            )
+            self._is_lorentzian = True
+            widths_arr = cp.asarray(l_widths, dtype=cp.int32)
+            self._lorentzian_gains = {
+                int(w): search.bank.norm / self._plan.norms[:, i] for i, w in enumerate(l_widths)
+            }
+            self._lorentzian_kernels = {
+                int(w): cp.asarray(k, dtype=cp.float32) for w, k in zip(l_widths, self._plan.kernels)
+            }
+        else:
+            # 'both' gives the best trial one channel wide, and the best of all widths, in one pass
+            self._plan = search.plan(n_chan, n_beam, flags=planner, output='both' if len(search.widths) > 1 else 'max')
+            self._is_lorentzian = False
+            widths_arr = cp.asarray(search.widths, dtype=cp.int32)
         self.search, self._key = search, key
         start, width = search.bank.to_tracks()
         self.workspace.update(
@@ -175,7 +195,7 @@ class JetsumMan(KernelManager):
             len=cp.ascontiguousarray(cp.asarray(width, dtype=cp.int32)),
             # 1 / sqrt(mean smearing width) of each trial
             weight=cp.asarray(np.sqrt(np.count_nonzero(width, axis=1) / width.sum(axis=1)), dtype=cp.float32),
-            widths=cp.asarray(search.widths, dtype=cp.int32),
+            widths=widths_arr,
         )
         logger.debug(f"JetsumMan: {self._plan.describe()}")
 
@@ -189,7 +209,10 @@ class JetsumMan(KernelManager):
         if self._plan is not None:
             self._plan.destroy()
         self._plan, self.search, self._key = None, None, None
+        self._is_lorentzian = False
         self._gains = {}
+        self._lorentzian_gains = {}
+        self._lorentzian_kernels = {}
         super().free()
 
     def _track_snr(self, data: cp.ndarray, blank_mask: cp.ndarray | None, *tracks: cp.ndarray) -> cp.ndarray:
@@ -237,6 +260,14 @@ class JetsumMan(KernelManager):
         x, plan = self._data(data_array), self._plan
         plan.rank_threshold = float(threshold)
         out = plan(x)
+        if self._is_lorentzian:
+            narrow = self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask)
+            wide_w = self.workspace['widths'][out.wide.width]
+            wide = BestTrials(
+                out.wide.snr, out.wide.mask, wide_w,
+                cp.where(out.wide.snr > threshold, out.wide.snr, cp.float32(-1e30)),
+            )
+            return [narrow, wide]
         if plan.output == 'max':        # one width
             return [self._best_trials(out, 1, plan.rank is not None, x, float(threshold), blank_mask)]
         return [self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask),
@@ -245,7 +276,8 @@ class JetsumMan(KernelManager):
     def _best_trials(self, best: SearchResult, widest: int, ranked: bool, x: cp.ndarray, threshold: float,
                      blank_mask: cp.ndarray | None) -> BestTrials:
         """S/N from valid samples, and peak-finding score, of a jetsum result with boxcars of up to ``widest``."""
-        snr, width = best.snr, self.workspace['widths'][best.width]
+        snr = best.snr
+        width = cp.ones_like(best.width) if widest == 1 else self.workspace['widths'][best.width]
 
         redo = snr > threshold / np.sqrt(2.0)
         if blank_mask is None:
@@ -283,6 +315,9 @@ class JetsumMan(KernelManager):
             channel at the centre of the boxcar.
         """
         width = cp.asnumpy(best.width[beam][cp.asarray(channel)]).astype('int64')
+        if self._is_lorentzian:
+            # Lorentzian templates are symmetric, so channel is already the signal centre
+            return snr, channel.astype('int32'), trial, width
         n_chan, n_trial = data_array.shape[2], self.search.bank.n_mask
         centre = np.minimum(channel + width // 2, n_chan - 1).astype('int32')
         widest = self.search.widths[-1]
@@ -328,9 +363,34 @@ class JetsumMan(KernelManager):
         order = np.argsort(width, kind='stable')
         trial, beam, channel = (cp.asarray(a, dtype=cp.int32) for a in (trial, beam, channel))
         for w in np.unique(width):
+            of_w = order[np.searchsorted(width[order], w):np.searchsorted(width[order], w, side='right')]
+            if self._is_lorentzian and int(w) in self._lorentzian_kernels:
+                k_gpu = self._lorentzian_kernels[int(w)]
+                h = int(k_gpu.size) // 2
+                offset = cp.arange(-max_extent - h, max_extent + h + 1, dtype=cp.int32)
+                n_fft = 1 << (len(offset) + int(k_gpu.size) - 2).bit_length()
+                fk = cp.fft.rfft(k_gpu, n=n_fft)
+                gain = cp.asarray(self._lorentzian_gains[int(w)], dtype=cp.float32)
+                n_batch = max(1, TRACKS_PER_LAUNCH // len(offset))
+                for i in range(0, len(of_w), n_batch):
+                    sel = of_w[i:i + n_batch]
+                    sel_gpu, n = cp.asarray(sel), len(sel) * len(offset)
+                    g = channel[sel_gpu]
+                    snr = self._track_snr(data, blank_mask, cp.repeat(trial[sel_gpu], len(offset)),
+                                          cp.repeat(beam[sel_gpu], len(offset)), (g[:, None] + offset).ravel(), cp.ones(n))
+                    F = cp.fft.rfft(snr.reshape(len(sel), -1), n=n_fft, axis=1)
+                    conv = cp.fft.irfft(F * fk[None, :], n=n_fft, axis=1)[:, 2 * h:2 * h + 2 * max_extent + 1]
+                    row = conv * gain[trial[sel_gpu], None]
+                    above = row > float(threshold)
+                    stop = cp.minimum(max_extent, n_chan - g)
+                    first = cp.maximum(-max_extent, -g)
+                    up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
+                    eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
+                    el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
+                    edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
+                continue
             # A run of w + 2 max_extent tracks per hit, without the boxcar, gives the filtered
             # row around the hit as a running sum
-            of_w = order[np.searchsorted(width[order], w):np.searchsorted(width[order], w, side='right')]
             offset = cp.arange(-max_extent - w // 2, max_extent - w // 2 + w, dtype=cp.int32)
             gain = cp.asarray(self._boxcar_gain(int(w)))
             n_batch = max(1, TRACKS_PER_LAUNCH // len(offset))
