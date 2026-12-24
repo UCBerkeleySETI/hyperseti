@@ -177,6 +177,29 @@ The two are close in sensitivity. For tones of S/N 100 injected at 79 drift rate
 higher than with `boxcar`, and ranged from 2% lower to 19% higher depending on the drift rate. With four
 boxcar widths the average gain was 0.3%, and the range was 1% lower to 4% higher.
 
+### Lorentzian matched-filter bank
+
+For spectrally broadened drifting signals (such as plasma-scattered narrowband carriers), `dedoppler.jetsum.lorentzian`
+replaces boxcar width trials with a bank of unit-L2 Lorentzian matched-filter templates of increasing FWHM
+(from `bliss-broadened-signals`), evaluated in frequency chunks on top of ESAM with exact smearing-aware noise
+normalization (`jetsum.filter_norms`):
+
+```yaml
+dedoppler:
+  kernel: jetsum
+  apply_smearing_corr: true
+  jetsum:
+    lorentzian:
+      enabled: true
+      widths: [1, 3, 8, 20, 50, 120]   # FWHM in channels (strictly increasing)
+      width_tol: 0.03                   # pick narrowest template within 3% of max S/N
+```
+
+The search returns both the single-channel narrow pass (with `S/N / √S` ranking) and the Lorentzian-bank pass,
+which are merged and iteratively blanked like boxcar trials. Each hit's `boxcar_size` records its winning template
+FWHM in channels, and gulp overlap (`_auto_overlap`) automatically widens to cover the broadest template.
+`dedoppler.jetsum.lorentzian` cannot be enabled alongside `hitsearch.boxcar_search`.
+
 ### Choice of the best trial
 
 Without boxcar trials, the best drift rate for a channel is the one with the highest S/N divided by √S, where S

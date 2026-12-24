@@ -4,6 +4,10 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [2.0.0] (unreleased)
 
+### Lorentzian matched-filter bank (`dedoppler.jetsum.lorentzian`)
+
+- Lorentzian bank search (`dedoppler.jetsum.lorentzian`, `hyperseti/kernels/jetsum_search.py`): added support for `jetsum.LorentzianPlan` to search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian templates (`widths: [1, 3, 8, 20, 50, 120]`, `width_tol: 0.03`) and exact smearing-aware noise normalization (`jetsum.filter_norms`). Off by default; mutually exclusive with `hitsearch.boxcar_search`. Automatically widens gulp overlap and injection slot spacing (`max_search_width`), computes Lorentzian-matched signal extents, and appears in `hyperseti_check_config` flow output.
+
 ### Flagging methods, preflag lists, and rest frames
 
 None of these changes affect the default search: with the default config, hit tables are identical to before apart from the new `f_corrected` column (checked on Voyager and setigen data for every preset and moved key).
