@@ -28,8 +28,8 @@ There are two supported ways to get a working environment. Both use the repo's o
 - If this checkout sits inside a larger pixi workspace, running `pixi` from inside the
   repo uses the repo's `[tool.pixi]` tables, not the outer workspace. Pass
   `--manifest-path` to choose the other one.
-- `dedoppler.kernel: jetsum` needs the jetsum package, which is not on PyPI. The pixi `gpu` environment pins
-  a commit of github.com/telegraphic/ESAM; with uv, install it by hand. `test/test_jetsum_kernel.py` skips
+- `dedoppler.kernel: jetsum` needs the jetsum package, which is not on PyPI. The pixi `gpu` environment takes
+  github.com/telegraphic/jetsum unpinned (`pixi.lock` records the commit); with uv, install it by hand. `test/test_jetsum_kernel.py` skips
   its GPU tests without it.
 - After changing dependencies in `pyproject.toml`, update both lockfiles:
   `pixi install -e <env>` (rewrites `pixi.lock`) and `uv lock` (rewrites `uv.lock`).

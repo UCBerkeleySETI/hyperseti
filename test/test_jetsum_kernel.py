@@ -102,7 +102,7 @@ def test_config_limits_boxcars():
 
 def test_missing_package(monkeypatch):
     monkeypatch.setitem(sys.modules, 'jetsum', None)            # None makes the import fail
-    with pytest.raises(ImportError, match='telegraphic/ESAM'):
+    with pytest.raises(ImportError, match='telegraphic/jetsum'):
         require_jetsum()
 
 

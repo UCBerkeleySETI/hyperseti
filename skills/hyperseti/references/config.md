@@ -96,7 +96,7 @@ for other names it keeps the configured value. To set any other option, pass
 
 | Key | Default | Meaning |
 |---|---|---|
-| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only; `jetsum` searches all boxcar widths together with the smearing correction (faster with many boxcars; needs `pip install git+https://github.com/telegraphic/ESAM`) |
+| `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only; `jetsum` searches all boxcar widths together with the smearing correction (faster with many boxcars; needs `pip install git+https://github.com/telegraphic/jetsum`) |
 | `max_dd` | 10.0 | Largest drift rate searched, Hz/s |
 | `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
 | `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |

@@ -1721,7 +1721,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/widgetsnbextension-4.0.16-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/telegraphic/ESAM?rev=8ddfa61fe57dffe71effe666a609fdd583938cde#8ddfa61fe57dffe71effe666a609fdd583938cde
+      - pypi: git+https://github.com/telegraphic/jetsum#47dbd9422b9fa0e1d2a15f29bb2187eb6c410560
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/54/6f679c435d28e0a568d8e8a7c0a93a09010818634c3c3907fc98d8983770/roman_numerals-4.1.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/7b/18a8c0bcec9182c05a0b3ec2a776bba4ead82750a55ff798e8d406dae604/sphinxcontrib_htmlhelp-2.1.0-py3-none-any.whl
@@ -2130,7 +2130,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/widgetsnbextension-4.0.16-pyhd8ed1ab_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
       - pypi: ./
-      - pypi: git+https://github.com/telegraphic/ESAM?rev=8ddfa61fe57dffe71effe666a609fdd583938cde#8ddfa61fe57dffe71effe666a609fdd583938cde
+      - pypi: git+https://github.com/telegraphic/jetsum#47dbd9422b9fa0e1d2a15f29bb2187eb6c410560
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/54/6f679c435d28e0a568d8e8a7c0a93a09010818634c3c3907fc98d8983770/roman_numerals-4.1.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/0a/7b/18a8c0bcec9182c05a0b3ec2a776bba4ead82750a55ff798e8d406dae604/sphinxcontrib_htmlhelp-2.1.0-py3-none-any.whl
@@ -8821,7 +8821,7 @@ packages:
   - pycapnp>=2.0 ; extra == 'capnp'
   - mcp>=2.4 ; extra == 'mcp'
   requires_python: '>=3.11'
-- pypi: git+https://github.com/telegraphic/ESAM?rev=8ddfa61fe57dffe71effe666a609fdd583938cde#8ddfa61fe57dffe71effe666a609fdd583938cde
+- pypi: git+https://github.com/telegraphic/jetsum#47dbd9422b9fa0e1d2a15f29bb2187eb6c410560
   name: jetsum
   version: 0.5.0
   requires_dist:

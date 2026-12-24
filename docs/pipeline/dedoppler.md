@@ -137,13 +137,13 @@ comparison.
 The `ddsk` and `dedoppler` kernels store the dedoppler plane, then filter it and search it for peaks once per
 boxcar width. With `dedoppler.kernel: jetsum`, one search covers every drift rate and boxcar width, with the
 smearing correction included, and returns the best drift rate and width for each channel. It never stores the
-dedoppler plane. The search uses [jetsum](https://github.com/telegraphic/ESAM), a GPU implementation of the
+dedoppler plane. The search uses [jetsum](https://github.com/telegraphic/jetsum), a GPU implementation of the
 ESAM algorithm, which [technote 21](../technotes/21_esam.md) introduces.
 [Technote 24](../technotes/24_jetsum_kernel.md) explains the search in detail and gives the measurements.
 jetsum is not on PyPI, so install version 0.5.0 or later from GitHub:
 
 ```bash
-pip install git+https://github.com/telegraphic/ESAM
+pip install git+https://github.com/telegraphic/jetsum
 ```
 
 The repository's pixi `gpu` environment already includes it. This config searches for signals of 1 to 32

@@ -73,7 +73,7 @@ def require_jetsum(lorentzian: bool = False) -> ModuleType:
     except ImportError as err:
         raise ImportError(
             "dedoppler.kernel 'jetsum' needs the ESAM package jetsum. Install it with "
-            "'pip install git+https://github.com/telegraphic/ESAM'."
+            "'pip install git+https://github.com/telegraphic/jetsum'."
         ) from err
     if not hasattr(jetsum.MaskBank, 'to_tracks'):       # new in 0.5.0
         raise ImportError(f"dedoppler.kernel 'jetsum' needs jetsum 0.5.0 or later, not {jetsum.__version__}")
@@ -83,7 +83,7 @@ def require_jetsum(lorentzian: bool = False) -> ModuleType:
         if plan is None or 'valid' not in signature(plan.execute).parameters:
             raise ImportError("dedoppler.jetsum.lorentzian needs a jetsum whose LorentzianPlan accepts blanked samples, "
                               "newer than the one installed. Update it with "
-                              "'pip install --upgrade git+https://github.com/telegraphic/ESAM'.")
+                              "'pip install --upgrade git+https://github.com/telegraphic/jetsum'.")
     return jetsum
 
 

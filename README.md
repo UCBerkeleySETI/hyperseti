@@ -58,7 +58,7 @@ The optional `jetsum` kernel (`dedoppler.kernel: jetsum`), for fast searches ove
 more package, jetsum 0.5.0 or later:
 
 ```bash
-pip install git+https://github.com/telegraphic/ESAM
+pip install git+https://github.com/telegraphic/jetsum
 ```
 
 #### From a clone, for development

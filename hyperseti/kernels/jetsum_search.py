@@ -1,6 +1,6 @@
 """Dedoppler search with jetsum: every boxcar width combined with the smearing correction.
 
-jetsum (https://github.com/telegraphic/ESAM) sums each drift trial, widened by its smearing,
+jetsum (https://github.com/telegraphic/jetsum) sums each drift trial, widened by its smearing,
 with Efficient Summation of Arbitrary Masks (Gupta et al. 2024), and applies the running sums of
 all boxcar widths to each trial while it is in shared memory. Only the best combination of drift
 rate and width is kept for each channel, so the (drift, beam, frequency) plane is never stored.
