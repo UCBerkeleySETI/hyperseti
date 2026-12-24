@@ -21,7 +21,7 @@ document.addEventListener("DOMContentLoaded", function () {
         clusterBkg: "#faf6f2",
         clusterBorder: "#c4b5af",
         edgeLabelBackground: "#ffffff",
-        fontFamily: "inherit",
+        fontFamily: 'Lato, "Helvetica Neue", Arial, sans-serif',
         fontSize: "14px"
       }
     });

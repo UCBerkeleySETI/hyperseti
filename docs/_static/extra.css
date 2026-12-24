@@ -73,6 +73,7 @@ footer p { color: var(--jet);}
 }
 
 pre.mermaid {
+    font-family: Lato, "Helvetica Neue", Arial, sans-serif;  /* as in mermaid_init.js */
     background: #fffdfb;
     border: 1px solid #e6dcd5;
     border-radius: 6px;
