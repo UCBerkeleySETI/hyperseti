@@ -135,7 +135,7 @@ pycapnp = ">=2.0"
 
 # dedoppler.kernel 'jetsum'. Not on PyPI, so it cannot be an extra of the published package
 [tool.pixi.feature.gpu.pypi-dependencies]
-jetsum = { git = "https://github.com/telegraphic/ESAM", rev = "146d242d9e8fc8d261e88c505cc9b87cd1830c53" }
+jetsum = { git = "https://github.com/telegraphic/ESAM", rev = "8ddfa61fe57dffe71effe666a609fdd583938cde" }
 
 [tool.pixi.feature.mcp.dependencies]
 mcp = ">=2.4"
