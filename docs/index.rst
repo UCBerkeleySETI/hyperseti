@@ -21,27 +21,32 @@ quantify the prevalence of intelligent life within the Universe.
 .. admonition:: Hyperseti 2.0.0 is out!
    :class: release-announcement
 
-   **Hyperseti 2.0.0** is a major release introducing a redesigned pipeline configuration, faster
-   storage and search kernels, new RFI mitigation tools, and full CPU-only inspection workflows:
+   **Hyperseti 2.0.0** is a major release introducing a new ESAM search kernel and Lorentzian
+   filter bank, comb-aware blanking and signal classification, a redesigned v2 configuration,
+   Parquet hit databases, and full CPU-only inspection workflows:
 
+   * **ESAM search kernel & Lorentzian filter bank:** ``dedoppler.kernel: jetsum`` searches drift
+     rates, Doppler smearing, and boxcar widths together without storing a dedoppler plane (~9×
+     faster with 10 boxcar widths and ~4× less GPU memory), while ``dedoppler.jetsum.lorentzian``
+     adds a Lorentzian matched-filter bank for spectrally broadened, plasma-scattered signals.
+   * **Smarter search & RFI mitigation:** calibrated combined boxcar + smearing matched filter,
+     exact raw-power drift-path spectral kurtosis (``ddsk``), comb-aware iterative blanking
+     (``comb_blanking``), post-search morphology classification and extensible YAML carrier/RFI
+     catalogues (``classify_hits``), and ``gbt_seticore2`` / multi-beam screening.
+   * **Upgraded preprocessing & rest frames:** robust moving-median bandpass with MAD noise
+     estimation as default, adaptive DC-spike leakage blanking (``n_chan: 'auto'``), GPU ``iqrm``
+     and ``sumthreshold`` flagging, known-RFI ``preflag`` lists (including ``gbt_known_rfi``),
+     coarse-channel-aligned overlapping gulps, and exact rest-frame frequencies (``barycentric``,
+     ``lsrk``, and ``topocentric``).
    * **Schema-validated v2 config & CLI:** stage-grouped YAML layout (``preprocess``, ``dedoppler``,
      ``hitsearch``, ``screening``, ``output``) with ``'auto'`` derived defaults,
      ``hyperseti_check_config`` validation, and an expanded ``findET`` CLI supporting multi-file
      runs, end-to-end cadences, multi-GPU splitting, and background gulp prefetching.
-   * **Upgraded preprocessing & rest frames:** robust moving-median bandpass with MAD noise
-     estimation as default, GPU ``iqrm`` and ``sumthreshold`` flagging, known-RFI ``preflag`` lists
-     (including ``gbt_known_rfi``), coarse-channel-aligned overlapping gulps, and exact rest-frame
-     frequencies (``barycentric``, ``lsrk``, and ``topocentric``).
-   * **Smarter search & RFI mitigation:** calibrated combined boxcar + smearing matched filter,
-     comb-aware iterative blanking (``comb_blanking``), post-search morphology classification and
-     carrier/RFI catalog matching (``classify_hits``), and ``gbt_seticore2`` / multi-beam screening.
-   * **Parquet hit databases & CPU-only workflows:** Hive-partitioned ``.hitdb`` Parquet directories
-     (~10× faster queries, readable by pandas, DuckDB, and Polars), per-hit ``.stamps.h5`` cutouts,
-     injection-recovery tools, upgraded ``HitBrowser`` and plotting, and full CPU-only inspection
-     without CuPy.
-   * **Cadence filtering & AI agent support:** ``HDBSCANEventSearch`` (midpoint track clustering
-     with comb and property RFI vetoing) alongside ``SeticoreEventSearch``, plus the
-     ``hyperseti-mcp`` MCP server and Agent Skill.
+   * **Parquet hit databases, cadences & AI agent support:** Hive-partitioned ``.hitdb`` Parquet
+     directories (~10× faster queries, readable by pandas, DuckDB, and Polars), per-hit
+     ``.stamps.h5`` cutouts, injection-recovery tools, upgraded ``HitBrowser`` and CPU-only
+     workflows without CuPy, ``HDBSCANEventSearch`` cadence clustering, plus the ``hyperseti-mcp``
+     MCP server and Agent Skill.
 
    See the `Changelog <https://github.com/UCBerkeleySETI/hyperseti/blob/master/CHANGELOG.md>`_ for
    full details, or get started with the :doc:`quickstart <usage/quickstart>` and
@@ -106,40 +111,11 @@ quantify the prevalence of intelligent life within the Universe.
    pipeline/cadence_filtering
 
 .. toctree::
-   :maxdepth: 1
+   :maxdepth: 2
    :caption: Reference
 
    api
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Technical notes
-
    technotes/index
-   technotes/01_api_and_metadata
-   technotes/02_the_data_array
-   technotes/03_logging
-   technotes/04_sk_flag
-   technotes/05_peak_finding_comparison
-   technotes/06_doppler_smearing
-   technotes/07_ddsk_dedoppler_spectral_kurtosis
-   technotes/08_current_state_2022.04.29
-   technotes/09_sk_flagging_revisited
-   technotes/10_mars_hyperseti_0p3
-   technotes/11_gpu_kernels_and_blanking
-   technotes/12_cadence_clustering_and_screening
-   technotes/13_cyberether_flowgraph_study
-   technotes/14_pipeline_comparison
-   technotes/15_config_v2_and_parquet_hitdb
-   technotes/16_normalization_and_gpu_flagging
-   technotes/17_rest_frame_corrections
-   technotes/18_lband_performance_optimization
-   technotes/19_agent_support_and_mcp_server
-   technotes/20_comb_aware_blanking
-   technotes/21_esam
-   technotes/22_dedoppler_deconvolution
-   technotes/23_lband_v2_cross_pipeline_comparison
-   technotes/24_jetsum_kernel
 
 Indices and tables
 ==================
