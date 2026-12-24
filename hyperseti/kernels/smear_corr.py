@@ -378,7 +378,7 @@ def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
     drates = np.asarray(dedopp_array.drift_rate, dtype='float64')
     df = float(dedopp_array.frequency.step.to('Hz').value)
     dt = float(dedopp_array.attrs['integration_time'].to('s').value) / dedopp_array.attrs['n_integration']
-    return np.maximum(np.abs(dt * drates / df).astype('int32'), 1)
+    return np.maximum(np.floor(np.abs(dt * drates / df) + 1e-9).astype('int32'), 1)
 
 
 def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan | None = None) -> DataArray:

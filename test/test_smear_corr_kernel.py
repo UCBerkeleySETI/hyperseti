@@ -99,5 +99,26 @@ def test_smear_corr():
     dd_smear = apply_smear_corr(dd, mm=mm)
     print(mm.info())
 
+
+def test_smearing_nchan_exact_integer_ratio():
+    """Exact integer drift-per-integration ratios must not truncate downward due to float rounding."""
+    from astropy.time import Time
+    from hyperseti.data_array import from_metadata
+    from hyperseti.kernels.smear_corr import smearing_nchan
+
+    d = from_metadata(cp.zeros((16, 1, 64), dtype=cp.float32), {
+        'dims': ('time', 'beam_id', 'frequency'),
+        'time_start': Time(59046.0, format='mjd'),
+        'time_step': 0.3 * u.s,
+        'beam_id_start': 0, 'beam_id_step': 1,
+        'frequency_start': 1000.0 * u.MHz,
+        'frequency_step': 0.1 * u.Hz,
+    })
+    dd = dedoppler(d, max_dd=10.0, plan='optimal')
+    got = smearing_nchan(dd)
+    shifts = np.round(np.asarray(dd.drift_rate) / (0.1 / (15 * 0.3))).astype(int)
+    expected = np.maximum(np.abs(shifts) // 15, 1)
+    np.testing.assert_array_equal(got, expected)
+
 if __name__ == "__main__":
     test_smear_corr()

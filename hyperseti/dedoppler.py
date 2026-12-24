@@ -135,7 +135,7 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
     df = float(data_array.frequency.step.to('Hz').value)
     dt = float(attrs['integration_time'].to('s').value) / attrs['n_integration']
 
-    smearing_nchan = cupy.abs(dt * drates / df).astype('int32')
+    smearing_nchan = cupy.floor(cupy.abs(dt * drates / df) + 1e-9).astype('int32')
     boxcars = map(int, list(cupy.asnumpy(cupy.unique(smearing_nchan))))
     for boxcar_size in boxcars:
         idxs = cupy.where(smearing_nchan == boxcar_size)
