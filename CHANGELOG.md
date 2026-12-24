@@ -109,6 +109,14 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `check_cadence` (`cadence.py`): applies `rtol` to `foff`, so scans with different channel widths now raise an error.
 - HDBSCAN cadence search (`cadence_cluster.py`): works around a scikit-learn `TypeError` with recent NumPy versions (seen with 2.4.6), and keeps the `comb_spacing_hz` values from comb blanking.
 - `injection_recovery` with comb blanking (`hyperseti/injection.py`): places signals so that `hitsearch.comb_blanking` (on by default) does not merge them. Before, signals sat at regular intervals, so comb blanking could take them for a comb of interference: in one test, 1 of 300 signals at S/N 100 counted as recovered, and now all 300 do. Signals now have random, seeded intervals, and a gulp holds at most `min_cluster_hits - 1` signals (3 by default) with nearly the same drift rate, because comb blanking also merges bright, slowly drifting tones at irregular intervals. Tests with comb blanking on therefore take more batches, and results for a given seed differ from before. Added a warning and `df.attrs['n_lost_to_combs']` for injections lost on a merged hit.
+- `find_et_batch` (`survey.py`): applies config options given as keyword arguments, including `set_values`, before the config is checked.
+- Screening summaries (`findET`): a missing `screen_pass` value counts as neither pass nor fail, and is shown as `-`.
+- Nullable columns (`io/hit_db.py`, `io/stamps.py`): HDF5 hit databases and stamps files now accept hit tables with pandas nullable types.
+- `HitDatabase.to_dataframe(columns=...)`: keeps the rows of observations that have none of the columns asked for. Old HDF5 databases with nested groups (an `obs_id` containing `/`) are recognised again.
+- `HitBrowser` and plots (`hit_browser.py`, `plotting.py`): fixed cutouts of hits at the band edge, closed the figure when a grid of hits fails to plot, and `plot_hit_summary` now works without an `snr` column.
+- Stamps and cutouts with a moving bandpass (`normalize.normalize_cutout`): a cutout that reaches past its gulp is no longer cut short.
+- SIGPROC files (`thirdparty/sigproc.py`): headers are read and written as little-endian, truncated or implausibly long strings raise an error, and the length of 1-bit files can be computed.
+- Cadence search (`cadence_cluster.py`): hits with a non-finite frequency, time or drift rate are left out of the pre-filters and comb search, and a zero cluster birth no longer divides by zero.
 
 ### MCP server
 
@@ -123,6 +131,8 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - `inspect_file`: recommends the gulp size that `find_et` would choose.
 - `list_files`: skips links outside the allowed directories and reports what it could not read as `unreadable`.
 - Tools that write files are marked as destructive, and searches release cached GPU memory when they finish.
+- File names (`mcp_server.py`): a file in the working directory can no longer take the place of a bundled flag list, rule set or catalogue of the same name, and so bypass `HYPERSETI_MCP_ROOTS`.
+- Tools (`mcp_server.py`): `plot_hit` uses the config stored in the hit database, `plot_spectrum` rejects a frequency range outside the band, `hit_index` is always the row in the stored table and is not saved to CSV, screening counts skip missing values, and `hyperseti_status` works when the GPU cannot be queried.
 
 ### Search behaviour (changes results)
 
@@ -151,6 +161,13 @@ The remaining entries in this section are from phase 1 (new machinery under the 
 - OFF-scan combs (`seticore` and `hdbscan` cadence searches): every tooth of a regularly spaced comb that comb blanking reduced to one hit now counts as an OFF hit, so signals on a comb seen in OFF scans no longer pass as events.
 - Chance combs (`hdbscan` cadence search, `comb_max_chance`): a comb must now be unlikely to be a chance alignment of unrelated tracks (probability at most 0.01). Before, any three aligned tracks made a comb, so a clean signal could be vetoed as `comb_rfi`; with 100 OFF tracks within 250 kHz at its drift rate, this happened in about 30% of simulated cases and now in none of 208. Real combs of three teeth in a crowded band may no longer be recognised; `comb_max_chance=None` restores the previous behaviour.
 - Carrier catalogs (`classify.identify_rfi_sources`): the tolerance for harmonics of a tone spacing is at most 10% of the spacing, so `GPS_L2C` no longer matches almost any comb.
+- Drift-path spectral kurtosis with boxcars (`kernels/dedoppler.py`): the `ddsk` kernel now scales the per-integration baseline by the square root of the boxcar width, which changes `hit_sk` for widths above 1.
+- Smearing widths (`dedoppler.apply_boxcar_drift`, `kernels/smear_corr.smearing_nchan`): a drift of a whole number of channels per integration is no longer rounded down by one through floating-point error.
+- Signal extents with boxcars (`kernels/signal_extent.py`): fixed a read out of bounds when boxcar trials run without the smearing correction.
+- `min_fdistance: auto` (`pipeline.py`): now follows the larger of `|max_dd|` and `|min_dd|`, so it grows for drift ranges that reach further below zero than above.
+- Gulped searches of a sliced `DataArray` (`pipeline.search_gulps`): hits are assigned to gulps by their position within the slice, so hits are no longer lost.
+- `incoherentPower` (`io.hit_writers.incoherent_power`, `.hits` output): now the mean per time-frequency pixel, like the `power` column, so values for boxcar hits are smaller by the square root of the width.
+- RFI catalogues (`classify.py`): CSV catalogues may list several `subcarrier_hz` values separated by `|`, and a source without a telescope of its own keeps that of its catalogue.
 
 ### New features
 
