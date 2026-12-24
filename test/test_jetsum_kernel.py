@@ -479,3 +479,84 @@ def test_jetsum_refine_preserves_trial_when_all_below_threshold():
     assert int(w_r[0]) == 32
     assert int(tr_r[0]) == t0
     assert float(snr_r[0]) == pytest.approx(peak_snr)
+
+
+# ------------------------------------------------------------------ Lorentzian bank with blanked and bad samples
+LORENTZIAN_WIDTHS = [1, 3, 8, 20, 50]
+
+
+def lorentzian_config(**kwargs):
+    return resolve_config(
+        'standard', kernel='jetsum', max_dd=2.0, threshold=12, n_blank=1, **{'normalize': False, **kwargs},
+        set_values={'dedoppler.jetsum.lorentzian': {'enabled': True, 'widths': LORENTZIAN_WIDTHS}},
+    )
+
+
+def exact_lorentzian_snr(man, x, blank, trial, width, channels):
+    """Matched-filter S/N of one trial and template at some channels, from valid samples only.
+
+    0 where less than half of the noise variance of the filter falls on valid samples, as in the search.
+    """
+    kernel = man._plan.kernels[LORENTZIAN_WIDTHS.index(width)].astype('float64')
+    start, length = (man.workspace[name].get()[trial] for name in ('start', 'len'))
+    out = []
+    for c in channels:
+        total = var = full = 0.0
+        for t in range(N_TIME):
+            weights = np.convolve(np.ones(length[t]), kernel)
+            f = c + start[t] - kernel.size // 2 + np.arange(weights.size)
+            full += np.sum(weights**2)
+            weights = weights * ~blank[t, 0, f]
+            total += np.sum(weights * x[t, 0, f])
+            var += np.sum(weights**2)
+        out.append(total / np.sqrt(var) if var >= 0.5 * full else 0.0)
+    return np.array(out)
+
+
+@needs_jetsum
+@pytest.mark.parametrize('rows, lo, hi', [(7, 7800, 8200), (9, 8010, 8060)])
+def test_lorentzian_snr_and_extent_with_blanking(rows, lo, hi):
+    """Blanked samples lower neither the S/N of the Lorentzian bank nor the extents of its hits."""
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    x = make_data(seed=3)
+    add_lorentzian(x, 8000.0, 0.0, amp=1.4, fwhm=20.0)
+    blank = np.zeros(x.shape, dtype=bool)
+    blank[:rows, 0, lo:hi] = True
+    x[blank] = 0
+    d, man = to_data_array(x), JetsumMan()
+    man.init(d, lorentzian_config())
+    _, wide = man.execute(d, threshold=12.0, blank_mask=cp.asarray(blank))
+    c = 7980 + int(wide.snr[0, 7980:8020].argmax())
+    trial, width = int(wide.trial[0, c]), int(wide.width[0, c])
+    exact = exact_lorentzian_snr(man, x, blank, trial, width, range(c - 64, c + 65))
+    assert float(wide.snr[0, c]) == pytest.approx(exact[64], rel=0.02)
+
+    el, eu = man.extents(d, np.array([trial]), np.array([0]), np.array([c]), np.array([width]),
+                         threshold=6.0, max_extent=64, blank_mask=cp.asarray(blank))
+    above = exact > 6.0
+    assert abs(int(eu[0]) - int(np.argmin(above[64:]))) <= 1
+    assert abs(int(el[0]) + int(np.argmin(above[64::-1]))) <= 1
+
+
+@needs_jetsum
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_lorentzian_search_survives_bad_sample(bad):
+    """A bad sample far from a broad signal does not hide it, also when normalization is off."""
+    from hyperseti.pipeline import GulpPipeline
+    x = make_data(seed=2)
+    add_lorentzian(x, 8000.0, 0.0, amp=1.3, fwhm=20.0)
+    x[3, 0, 3000] = bad
+    hits = GulpPipeline(to_data_array(x), lorentzian_config()).run()
+    assert ((hits['gulp_channel_idx'] - 8000).abs() < 30).any()
+
+
+@needs_jetsum
+def test_lorentzian_needs_recent_jetsum(monkeypatch):
+    """jetsum 0.5.0 runs the other searches, but its lack of a Lorentzian bank gives a clear error."""
+    import jetsum
+
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    monkeypatch.delattr(jetsum, 'LorentzianPlan')
+    require_jetsum()
+    with pytest.raises(ImportError, match='lorentzian'):
+        JetsumMan().init(to_data_array(make_data()), lorentzian_config())

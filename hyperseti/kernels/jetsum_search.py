@@ -54,14 +54,15 @@ track_snr_kernel = cp.RawKernel(r'''
 /* S/N of a track over the samples that are in band and not blanked. The sum is divided by the
    noise of those samples alone, so that S/N stays calibrated on a partly blanked track. Tracks
    that keep less than half of the variance of the filter give 0, like the min_valid rule of the
-   dedoppler kernel.
+   dedoppler kernel. Samples that are not finite are left out too.
+   If var_out is given, snr takes the sum itself and var_out its noise variance, without that rule.
    data, blank: (T x B x F); start, len: (mask x T); mask, beam, chan, width, snr: (N) */
 extern "C" __global__
 void trackSnrKernel(const float* __restrict__ data, const unsigned char* __restrict__ blank,
                     const int* __restrict__ start, const int* __restrict__ len,
                     const int* __restrict__ mask, const int* __restrict__ beam,
                     const int* __restrict__ chan, const int* __restrict__ width,
-                    float* __restrict__ snr,
+                    float* __restrict__ snr, float* __restrict__ var_out,
                     const int T, const int B, const int F, const int N)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -80,11 +81,12 @@ void trackSnrKernel(const float* __restrict__ data, const unsigned char* __restr
             const float w = (float)min(min(k + 1, L - k), top);
             var_full += w * w;
             const int f = c + m_start[t] + k;
-            if (f < 0 || f >= F || (blank && blank[row + f])) continue;
+            if (f < 0 || f >= F || (blank && blank[row + f]) || !isfinite(data[row + f])) continue;
             acc += w * data[row + f];
             var += w * w;
         }
     }
+    if (var_out) { snr[i] = acc; var_out[i] = var; return; }
     snr[i] = (var > 0.0f && 2.0f * var >= var_full) ? acc * rsqrtf(var) : 0.0f;
 }
 ''', 'trackSnrKernel')
@@ -149,8 +151,7 @@ class JetsumMan(KernelManager):
         self._plan: EsamPlan | LorentzianPlan | None = None
         self._is_lorentzian = False
         self._gains = {}
-        self._lorentzian_gains: dict[int, np.ndarray] = {}
-        self._lorentzian_kernels: dict[int, cp.ndarray] = {}
+        self._lorentzian: dict[int, tuple[cp.ndarray, cp.ndarray]] = {}
         self.search = None
 
     def init(self, data_array: DataArray, config: dict) -> None:
@@ -169,6 +170,8 @@ class JetsumMan(KernelManager):
             return
         self.free()
 
+        if l_widths is not None:
+            require_jetsum(lorentzian=True)
         search = self._jetsum.NarrowbandSearch(settings)
         _, n_beam, n_chan = data_array.shape
         if l_widths is not None:
@@ -177,11 +180,10 @@ class JetsumMan(KernelManager):
             )
             self._is_lorentzian = True
             widths_arr = cp.asarray(l_widths, dtype=cp.int32)
-            self._lorentzian_gains = {
-                int(w): search.bank.norm / self._plan.norms[:, i] for i, w in enumerate(l_widths)
-            }
-            self._lorentzian_kernels = {
-                int(w): cp.asarray(k, dtype=cp.float32) for w, k in zip(l_widths, self._plan.kernels)
+            # Template of each width, and 1 / noise of each trial filtered with it
+            self._lorentzian = {
+                int(w): (cp.asarray(k, dtype=cp.float32), cp.asarray(1 / self._plan.norms[:, i], dtype=cp.float32))
+                for i, (w, k) in enumerate(zip(l_widths, self._plan.kernels))
             }
         else:
             # 'both' gives the best trial one channel wide, and the best of all widths, in one pass
@@ -211,23 +213,27 @@ class JetsumMan(KernelManager):
         self._plan, self.search, self._key = None, None, None
         self._is_lorentzian = False
         self._gains = {}
-        self._lorentzian_gains = {}
-        self._lorentzian_kernels = {}
+        self._lorentzian = {}
         super().free()
 
-    def _track_snr(self, data: cp.ndarray, blank_mask: cp.ndarray | None, *tracks: cp.ndarray) -> cp.ndarray:
-        """S/N of tracks given as arrays (trial, beam, channel, width) of equal length, from valid samples only."""
+    def _track_snr(self, data: cp.ndarray, blank_mask: cp.ndarray | None, *tracks: cp.ndarray,
+                   sums: bool = False) -> cp.ndarray | tuple[cp.ndarray, cp.ndarray]:
+        """S/N of tracks given as arrays (trial, beam, channel, width) of equal length, from valid samples only.
+
+        With ``sums``, returns the weighted sum of each track and its noise variance instead.
+        """
         n = len(tracks[0])
         # None is passed as a null pointer: nothing is blanked
         blank = None if blank_mask is None else cp.ascontiguousarray(blank_mask).view(cp.uint8)
         tracks = [cp.ascontiguousarray(cp.asarray(a, dtype=cp.int32)) for a in tracks]
         snr = cp.empty(n, dtype=cp.float32)
+        var = cp.empty(n, dtype=cp.float32) if sums else None
         track_snr_kernel(
             (ceil_div(n, TRACK_BLOCK),), (TRACK_BLOCK,),
-            (data, blank, self.workspace['start'], self.workspace['len'], *tracks, snr,
+            (data, blank, self.workspace['start'], self.workspace['len'], *tracks, snr, var,
              *(np.int32(v) for v in data.shape), np.int32(n)),
         )
-        return snr
+        return (snr, var) if sums else snr
 
     def _data(self, data_array: DataArray) -> cp.ndarray:
         """Contiguous float32 data of a gulp, checked against ``init()``."""
@@ -249,6 +255,9 @@ class JetsumMan(KernelManager):
         needed only above threshold / sqrt(2), because a track is kept only if at least half of
         its noise variance is valid. The choice of trial is left as jetsum made it.
 
+        The Lorentzian bank corrects the S/N in jetsum, for every trial and template, also at the
+        edges of the band. Its second result is the best combination of trial and template.
+
         Args:
             data_array (DataArray): Normalized gulp, with blanked samples set to zero.
             threshold (float): S/N threshold.
@@ -259,8 +268,10 @@ class JetsumMan(KernelManager):
         """
         x, plan = self._data(data_array), self._plan
         plan.rank_threshold = float(threshold)
+        valid = None if blank_mask is None else ~cp.ascontiguousarray(blank_mask, dtype=cp.bool_)
         if self._is_lorentzian:
-            out = plan(x)
+            # A mask is needed even if nothing is blanked, for the noise at the edges of the band
+            out = plan(x, valid=cp.ones(x.shape, dtype=cp.bool_) if valid is None else valid)
             narrow = self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask)
             wide_w = self.workspace['widths'][out.wide.width]
             wide = BestTrials(
@@ -268,7 +279,6 @@ class JetsumMan(KernelManager):
                 cp.where(out.wide.snr > threshold, out.wide.snr, cp.float32(-1e30)),
             )
             return [narrow, wide]
-        valid = None if blank_mask is None else ~cp.ascontiguousarray(blank_mask, dtype=cp.bool_)
         out = plan(x, valid=valid)
         if plan.output == 'max':        # one width
             return [self._best_trials(out, 1, plan.rank is not None, x, float(threshold), blank_mask)]
@@ -372,23 +382,32 @@ class JetsumMan(KernelManager):
         trial, beam, channel = (cp.asarray(a, dtype=cp.int32) for a in (trial, beam, channel))
         for w in np.unique(width):
             of_w = order[np.searchsorted(width[order], w):np.searchsorted(width[order], w, side='right')]
-            if self._is_lorentzian and int(w) in self._lorentzian_kernels:
-                k_gpu = self._lorentzian_kernels[int(w)]
+            if self._is_lorentzian and int(w) in self._lorentzian:
+                # The filtered row around each hit, and the valid part of its noise variance: a
+                # convolution with the squared template, as in jetsum
+                k_gpu, inv_norm = self._lorentzian[int(w)]
                 h = int(k_gpu.size) // 2
                 offset = cp.arange(-max_extent - h, max_extent + h + 1, dtype=cp.int32)
                 n_fft = 1 << (len(offset) + int(k_gpu.size) - 2).bit_length()
-                fk = cp.fft.rfft(k_gpu, n=n_fft)
-                gain = cp.asarray(self._lorentzian_gains[int(w)], dtype=cp.float32)
+                fk = cp.fft.rfft(cp.stack((k_gpu, k_gpu**2 / (k_gpu**2).sum())), n=n_fft, axis=1)
+                n_cells = cp.asarray(self.search.bank.n_cells, dtype=cp.float32)
                 n_batch = max(1, TRACKS_PER_LAUNCH // len(offset))
                 for i in range(0, len(of_w), n_batch):
                     sel = of_w[i:i + n_batch]
                     sel_gpu, n = cp.asarray(sel), len(sel) * len(offset)
                     g = channel[sel_gpu]
-                    snr = self._track_snr(data, blank_mask, cp.repeat(trial[sel_gpu], len(offset)),
-                                          cp.repeat(beam[sel_gpu], len(offset)), (g[:, None] + offset).ravel(), cp.ones(n))
-                    F = cp.fft.rfft(snr.reshape(len(sel), -1), n=n_fft, axis=1)
-                    conv = cp.fft.irfft(F * fk[None, :], n=n_fft, axis=1)[:, 2 * h:2 * h + 2 * max_extent + 1]
-                    row = conv * gain[trial[sel_gpu], None]
+                    chan = g[:, None] + offset
+                    sums = cp.stack(self._track_snr(
+                        data, blank_mask, cp.repeat(trial[sel_gpu], len(offset)),
+                        cp.repeat(beam[sel_gpu], len(offset)), chan.ravel(), cp.ones(n), sums=True,
+                    )).reshape(2, len(sel), -1)
+                    sums *= (chan >= 0) & (chan < n_chan)       # the plan has no output outside the band
+                    F = cp.fft.rfft(sums, n=n_fft, axis=2)
+                    conv = cp.fft.irfft(F * fk[:, None, :], n=n_fft, axis=2)[:, :, 2 * h:2 * h + 2 * max_extent + 1]
+                    fraction = cp.minimum(conv[1] / n_cells[trial[sel_gpu], None], 1.0)
+                    enough = fraction >= 0.5 - 1e-5             # as min_valid in execute()
+                    row = cp.where(enough, conv[0] * inv_norm[trial[sel_gpu], None]
+                                   / cp.sqrt(cp.where(enough, fraction, 1.0)), 0.0)
                     above = row > float(threshold)
                     stop = cp.minimum(max_extent, n_chan - g)
                     first = cp.maximum(-max_extent, -g)

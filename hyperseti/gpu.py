@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from inspect import signature
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -54,14 +55,18 @@ def require_cupy(feature: str = "GPU operations") -> ModuleType:
     return cp
 
 
-def require_jetsum() -> ModuleType:
+def require_jetsum(lorentzian: bool = False) -> ModuleType:
     """Return the jetsum module, used by ``dedoppler.kernel: jetsum``, or raise a clear ImportError.
+
+    Args:
+        lorentzian (bool): Also require what ``dedoppler.jetsum.lorentzian`` needs.
 
     Returns:
         ModuleType: the imported ``jetsum`` module.
 
     Raises:
-        ImportError: if jetsum is not installed, or is older than version 0.5.0.
+        ImportError: if jetsum is not installed, is older than version 0.5.0, or has no Lorentzian
+            search that accepts blanked samples when ``lorentzian`` is set.
     """
     try:
         import jetsum
@@ -72,6 +77,13 @@ def require_jetsum() -> ModuleType:
         ) from err
     if not hasattr(jetsum.MaskBank, 'to_tracks'):       # new in 0.5.0
         raise ImportError(f"dedoppler.kernel 'jetsum' needs jetsum 0.5.0 or later, not {jetsum.__version__}")
+    if lorentzian:
+        # Added after 0.5.0 without a new version number, so look for the feature itself
+        plan = getattr(jetsum, 'LorentzianPlan', None)
+        if plan is None or 'valid' not in signature(plan.execute).parameters:
+            raise ImportError("dedoppler.jetsum.lorentzian needs a jetsum whose LorentzianPlan accepts blanked samples, "
+                              "newer than the one installed. Update it with "
+                              "'pip install --upgrade git+https://github.com/telegraphic/ESAM'.")
     return jetsum
 
 

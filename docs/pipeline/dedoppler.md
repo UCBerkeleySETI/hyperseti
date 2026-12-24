@@ -200,6 +200,11 @@ which are merged and iteratively blanked like boxcar trials. Each hit's `boxcar_
 FWHM in channels, and gulp overlap (`_auto_overlap`) automatically widens to cover the broadest template.
 `dedoppler.jetsum.lorentzian` cannot be enabled alongside `hitsearch.boxcar_search`.
 
+Blanked samples are left out of both the sum and the noise of each template, so S/N stays calibrated in later blanking
+iterations and at the edges of the band. Filters with less than half of their noise variance on valid samples give 0.
+Samples that are not finite are treated as blanked. This needs a `jetsum` newer than the first 0.5.0 release; an older one
+raises an `ImportError` when the Lorentzian bank is enabled.
+
 ### Choice of the best trial
 
 Without boxcar trials, the best drift rate for a channel is the one with the highest S/N divided by √S, where S

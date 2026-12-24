@@ -7,6 +7,9 @@ All notable changes to `hyperseti` are documented in this file.
 ### Lorentzian matched-filter bank (`dedoppler.jetsum.lorentzian`)
 
 - Lorentzian bank search (`dedoppler.jetsum.lorentzian`, `hyperseti/kernels/jetsum_search.py`): added support for `jetsum.LorentzianPlan` to search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian templates (`widths: [1, 3, 8, 20, 50, 120]`, `width_tol: 0.03`) and exact smearing-aware noise normalization (`jetsum.filter_norms`). Off by default; mutually exclusive with `hitsearch.boxcar_search`. Automatically widens gulp overlap and injection slot spacing (`max_search_width`), computes Lorentzian-matched signal extents, and appears in `hyperseti_check_config` flow output.
+- Blanking with the Lorentzian bank (`hyperseti/kernels/jetsum_search.py`): fixed S/N that was too low for signals that cross blanked samples, which could hide them from every blanking iteration after the first (11.8 instead of 15.7 with 7 of 16 integrations blanked). `JetsumMan` now passes the blanking mask to `LorentzianPlan`, and hit extents use the noise of the valid samples as well.
+- Bad samples with the Lorentzian bank (`hyperseti/kernels/jetsum_search.py`): fixed a single NaN or infinite sample hiding all broad signals in the same chunk when `preprocess.normalize` is off. S/N along single tracks also leaves such samples out.
+- `require_jetsum(lorentzian=True)` (`hyperseti/gpu.py`): raises a clear `ImportError` if the installed `jetsum` has no suitable `LorentzianPlan`, instead of an `AttributeError` during the search.
 
 ### Flagging methods, preflag lists, and rest frames
 
