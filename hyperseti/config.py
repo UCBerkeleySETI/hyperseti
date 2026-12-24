@@ -135,6 +135,11 @@ DEFAULT_CONFIG: dict = {
         'jetsum': {                      # Used by kernel 'jetsum' only
             'smearing': 'exact',         # 'exact' or 'boxcar' (that of the other kernels)
             'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
+            'lorentzian': {
+                'enabled': False,        # Broadened drifting signals (bliss-broadened-signals bank)
+                'widths': [1, 3, 8, 20, 50, 120],
+                'width_tol': 0.03,
+            },
         },
     },
     'hitsearch': {
@@ -144,11 +149,6 @@ DEFAULT_CONFIG: dict = {
         'boxcar_search': {
             'enabled': False,            # Mostly superseded by apply_smearing_corr
             'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
-        },
-        'lorentzian_search': {
-            'enabled': False,            # Broadened drifting signals (needs dedoppler.kernel: jetsum)
-            'widths': [1, 3, 8, 20, 50, 120],
-            'width_tol': 0.03,
         },
         'iterative_blanking': {
             'enabled': True,
@@ -450,25 +450,23 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
 
     hs = config.get('hitsearch', {}) if isinstance(config.get('hitsearch'), dict) else {}
     bs = hs.get('boxcar_search', {}) if isinstance(hs.get('boxcar_search'), dict) else {}
-    ls = hs.get('lorentzian_search', {}) if isinstance(hs.get('lorentzian_search'), dict) else {}
+    js = dd.get('jetsum', {}) if isinstance(dd.get('jetsum'), dict) else {}
+    ls = js.get('lorentzian', {}) if isinstance(js.get('lorentzian'), dict) else {}
     if (dd.get('kernel') == 'jetsum' and bs.get('enabled') is True and _is_int(bs.get('n_trials'))
             and bs['n_trials'] > JETSUM_MAX_BOXCARS):
         errors.append(f"'hitsearch.boxcar_search.n_trials' ({bs['n_trials']}) must be <= {JETSUM_MAX_BOXCARS} "
                       f"(boxcars of up to {2**(JETSUM_MAX_BOXCARS - 1)} channels) with 'dedoppler.kernel: jetsum'")
-    if ls.get('enabled') is True:
-        if dd.get('kernel') != 'jetsum':
-            errors.append("'hitsearch.lorentzian_search' requires 'dedoppler.kernel: jetsum'")
-        if bs.get('enabled') is True:
-            errors.append("'hitsearch.lorentzian_search' and 'hitsearch.boxcar_search' cannot both be enabled")
+    if dd.get('kernel') == 'jetsum' and ls.get('enabled') is True and bs.get('enabled') is True:
+        errors.append("'dedoppler.jetsum.lorentzian' and 'hitsearch.boxcar_search' cannot both be enabled")
     ls_widths = ls.get('widths')
     if isinstance(ls_widths, list):
         if len(ls_widths) == 0:
-            errors.append("'hitsearch.lorentzian_search.widths' must not be empty")
+            errors.append("'dedoppler.jetsum.lorentzian.widths' must not be empty")
         elif all(_is_int(w) for w in ls_widths) and ls_widths != sorted(set(ls_widths)):
-            errors.append("'hitsearch.lorentzian_search.widths' must be strictly increasing positive integers")
+            errors.append("'dedoppler.jetsum.lorentzian.widths' must be strictly increasing positive integers")
     ls_tol = ls.get('width_tol')
     if _is_number(ls_tol) and float(ls_tol) >= 1.0:
-        errors.append(f"'hitsearch.lorentzian_search.width_tol' ({ls_tol}) must be < 1")
+        errors.append(f"'dedoppler.jetsum.lorentzian.width_tol' ({ls_tol}) must be < 1")
 
     scr = config.get('screening', {}) if isinstance(config.get('screening'), dict) else {}
     if scr.get('enabled') is True and not scr.get('rules'):
@@ -663,8 +661,8 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'preprocess.normalize.bandpass': _expand_method_step,
     'preprocess.blank_extrema': _expand_blank_extrema,
     'preprocess.block_sk': _expand_enable(),
+    'dedoppler.jetsum.lorentzian': _expand_enable(),
     'hitsearch.boxcar_search': _expand_enable(),
-    'hitsearch.lorentzian_search': _expand_enable(),
     'hitsearch.iterative_blanking': _expand_enable(),
     'hitsearch.comb_blanking': _expand_enable(),
     'classification': _expand_classification,
@@ -676,7 +674,7 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
 # does not: 'hitsearch.iterative_blanking.padding' must not switch blanking back on.
 _ENABLED_BY_MAPPING = (
     'preprocess.sk_flag', 'pipeline.iterative_blanking', 'preprocess.preflag', 'preprocess.dc_spike',
-    'preprocess.normalize', 'preprocess.block_sk', 'hitsearch.boxcar_search', 'hitsearch.lorentzian_search',
+    'preprocess.normalize', 'preprocess.block_sk', 'dedoppler.jetsum.lorentzian', 'hitsearch.boxcar_search',
     'hitsearch.iterative_blanking', 'hitsearch.comb_blanking', 'classification',
 )
 
@@ -1256,18 +1254,34 @@ def max_boxcar(config: dict) -> int:
 
 
 def lorentzian_widths(config: dict) -> list[int] | None:
-    """Lorentzian template FWHM widths (channels) when ``hitsearch.lorentzian_search`` is enabled, else None.
+    """Lorentzian template FWHM widths (channels) when ``dedoppler.jetsum.lorentzian`` is active, else None.
 
     Args:
-        config (dict): Pipeline config; reads ``hitsearch.lorentzian_search``.
+        config (dict): Pipeline config; reads ``dedoppler.kernel`` and ``dedoppler.jetsum.lorentzian``.
 
     Returns:
-        list[int] | None: Width list when enabled, else ``None``.
+        list[int] | None: Width list when ``dedoppler.kernel == 'jetsum'`` and Lorentzian search is enabled,
+        else ``None``.
     """
-    ls = config.get('hitsearch', {}).get('lorentzian_search', {}) or {}
+    dd = config.get('dedoppler', {}) or {}
+    if dd.get('kernel') != 'jetsum':
+        return None
+    ls = (dd.get('jetsum', {}) or {}).get('lorentzian', {}) or {}
     if not ls.get('enabled'):
         return None
     return [int(w) for w in ls.get('widths', [1, 3, 8, 20, 50, 120])]
+
+
+def max_search_width(config: dict) -> int:
+    """Effective widest intrinsic filter width (channels) for gulp overlap and injection spacing.
+
+    Returns ``max_boxcar(config)`` for boxcar searches, or ``4 * max(lorentzian_widths)`` when
+    the Lorentzian bank is active (covering >95% of a Lorentzian profile's energy).
+    """
+    lw = lorentzian_widths(config)
+    if lw is not None:
+        return max(max_boxcar(config), 4 * max(lw))
+    return max_boxcar(config)
 
 
 def preset_config(name: str) -> dict:

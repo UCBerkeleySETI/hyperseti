@@ -25,7 +25,7 @@ from typing import IO
 import yaml
 
 from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
-                     config_warnings, field_types, is_auto, is_schema_node, load_config_schema,
+                     config_warnings, field_types, is_auto, is_schema_node, load_config_schema, lorentzian_widths,
                      method_key, node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
 from .version import HYPERSETI_VERSION
 
@@ -280,7 +280,9 @@ def flow_summary(cfg: dict) -> list[str]:
     max_dd, min_dd = dd.get('max_dd'), dd.get('min_dd')
     rng = f"±{max_dd}" if is_auto(min_dd) else f"{min_dd}..{max_dd}"
     smear = ', smearing corr' if dd.get('apply_smearing_corr') else ''
-    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {dd.get('plan')}{smear})")
+    lw = lorentzian_widths(cfg)
+    lor = f', lorentzian ×{len(lw)}' if lw is not None else ''
+    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {dd.get('plan')}{smear}{lor})")
     hs_parts = [f"S/N ≥ {hs.get('threshold')}"]
     bs = hs.get('boxcar_search', {})
     if bs.get('enabled') and bs.get('n_trials', 1) > 1:

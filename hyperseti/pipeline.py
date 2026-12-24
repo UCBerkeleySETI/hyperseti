@@ -20,8 +20,8 @@ from .classify import classify_hits
 from .coarse_channel import check_gulp_size, get_nfpc
 from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
-from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_boxcar, merge_config,
-                     none_if_auto, resolve_config)
+from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_search_width,
+                     merge_config, none_if_auto, resolve_config)
 from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_grid, drift_to_shift
 from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .hit_browser import HitBrowser
@@ -716,7 +716,7 @@ def auto_overlap(data_array: DataArray, config: dict) -> int:
     df = abs(float(data_array.frequency.step.to('Hz').value))
     dt = float(data_array.time.step.to('s').value)
     n_smear = int(np.ceil(dd_abs * dt / df)) if dd_conf.get('apply_smearing_corr', False) else 0
-    half = int(np.ceil(ndrift / 2)) + max_boxcar(config) + n_smear + 16
+    half = int(np.ceil(ndrift / 2)) + max_search_width(config) + n_smear + 16
     return int(-(-2 * half // 64) * 64)
 
 

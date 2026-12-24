@@ -73,7 +73,11 @@ def crowded_data(n_beam=1):
 # ------------------------------------------------------------------ configuration (CPU)
 def test_config_options():
     cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}})
-    assert cfg['dedoppler']['jetsum'] == {'smearing': 'exact', 'planner': 'estimate'}
+    assert cfg['dedoppler']['jetsum'] == {
+        'smearing': 'exact',
+        'planner': 'estimate',
+        'lorentzian': {'enabled': False, 'widths': [1, 3, 8, 20, 50, 120], 'width_tol': 0.03},
+    }
     assert config_warnings(cfg) == []
     with pytest.raises(ValueError, match='smearing'):
         merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'smearing': 'none'}}})
@@ -299,36 +303,36 @@ def add_lorentzian(x, chan, shift, amp, fwhm, beam=0):
 
 
 def test_lorentzian_config_validation():
-    cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': True}})
-    assert cfg['hitsearch']['lorentzian_search'] == {
+    cfg = merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': True}}})
+    assert cfg['dedoppler']['jetsum']['lorentzian'] == {
         'enabled': True, 'widths': [1, 3, 8, 20, 50, 120], 'width_tol': 0.03,
     }
     assert config_warnings(cfg) == []
 
-    # Requires jetsum kernel
-    with pytest.raises(ValueError, match="dedoppler.kernel: jetsum"):
-        merge_config({'dedoppler': {'kernel': 'ddsk'}, 'hitsearch': {'lorentzian_search': True}})
+    # Warns when kernel != 'jetsum'
+    unused = config_warnings(merge_config({'dedoppler': {'kernel': 'ddsk', 'jetsum': {'lorentzian': True}}}))
+    assert any("'dedoppler.kernel' is 'ddsk'" in w for w in unused)
 
-    # Mutually exclusive with boxcar_search
+    # Mutually exclusive with boxcar_search when kernel == 'jetsum'
     with pytest.raises(ValueError, match="cannot both be enabled"):
         merge_config({
-            'dedoppler': {'kernel': 'jetsum'},
-            'hitsearch': {'boxcar_search': True, 'lorentzian_search': True},
+            'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': True}},
+            'hitsearch': {'boxcar_search': True},
         })
 
     # Invalid widths and width_tol
     with pytest.raises(ValueError, match="widths"):
-        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'widths': []}}})
+        merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': {'widths': []}}}})
     with pytest.raises(ValueError, match="strictly increasing"):
-        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'widths': [8, 3, 20]}}})
+        merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': {'widths': [8, 3, 20]}}}})
     with pytest.raises(ValueError, match="width_tol"):
-        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': {'lorentzian_search': {'width_tol': 1.0}}})
+        merge_config({'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': {'width_tol': 1.0}}}})
 
     # Warning when disabled with non-default options
     warns = config_warnings(merge_config({
-        'hitsearch': {'lorentzian_search': {'enabled': False, 'widths': [1, 8, 20]}},
+        'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': {'enabled': False, 'widths': [1, 8, 20]}}},
     }))
-    assert any('lorentzian_search' in w for w in warns)
+    assert any('lorentzian' in w for w in warns)
 
 
 @needs_jetsum
@@ -344,7 +348,7 @@ def test_lorentzian_search_recovers_broadened_drifting_signal():
     cfg = resolve_config(
         'standard', kernel='jetsum', normalize=False, max_dd=2.0, threshold=12, n_blank=2,
         set_values={
-            'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 3, 8, 20, 50], 'width_tol': 0.03},
+            'dedoppler.jetsum.lorentzian': {'enabled': True, 'widths': [1, 3, 8, 20, 50], 'width_tol': 0.03},
         },
     )
     hits = GulpPipeline(to_data_array(x), cfg).run()
@@ -377,7 +381,7 @@ def test_lorentzian_search_without_width_1():
     add_signal(x, 8000, 15, amp=9.0, width=1)
     cfg = resolve_config(
         'standard', kernel='jetsum', normalize=False, max_dd=2.0, threshold=12, n_blank=1,
-        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [3, 8, 20]}},
+        set_values={'dedoppler.jetsum.lorentzian': {'enabled': True, 'widths': [3, 8, 20]}},
     )
     hits = GulpPipeline(to_data_array(x), cfg).run()
     near = hits[(hits['gulp_channel_idx'] - 8000).abs() <= 3]
@@ -391,11 +395,11 @@ def test_lorentzian_plan_reuse():
     d = to_data_array(make_data())
     cfg1 = resolve_config(
         'standard', kernel='jetsum', normalize=False, max_dd=2.0,
-        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 8, 20], 'width_tol': 0.03}},
+        set_values={'dedoppler.jetsum.lorentzian': {'enabled': True, 'widths': [1, 8, 20], 'width_tol': 0.03}},
     )
     cfg2 = resolve_config(
         'standard', kernel='jetsum', normalize=False, max_dd=2.0,
-        set_values={'hitsearch.lorentzian_search': {'enabled': True, 'widths': [1, 8, 50], 'width_tol': 0.03}},
+        set_values={'dedoppler.jetsum.lorentzian': {'enabled': True, 'widths': [1, 8, 50], 'width_tol': 0.03}},
     )
     man = JetsumMan()
     man.init(d, cfg1)
@@ -406,3 +410,72 @@ def test_lorentzian_plan_reuse():
     assert man._plan is not plan1
     man.free()
     assert man.nbytes == 0
+
+
+@needs_jetsum
+def test_jetsum_execute_uses_valid_mask_with_blanking():
+    """Partly blanked stronger drifting tone beats weaker unblanked competing tone when blank_mask is given."""
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    x = np.zeros((N_TIME, 1, 4096), dtype='float32')
+    offs = drift_offsets(10, np.arange(N_TIME), N_TIME)
+    for t in range(N_TIME):
+        x[t, 0, 2000 + offs[t]] += 15.0 / np.sqrt(9)
+    x[:, 0, 2000] += 12.0 / np.sqrt(N_TIME)
+    blank = cp.zeros(x.shape, dtype=cp.bool_)
+    for t in range(1, 8):
+        blank[t, 0, 2000 + offs[t]] = True
+        x[t, 0, 2000 + offs[t]] = 0.0
+    d = to_data_array(x)
+    man = JetsumMan()
+    man.init(d, config(n_boxcar=6))
+    narrow, _ = man.execute(d, threshold=10.0, blank_mask=blank)
+    t_true = int(np.argmin(np.abs(man.search.trials['shift'] - 10)))
+    assert int(narrow.trial[0, 2000]) == t_true
+    assert float(narrow.snr[0, 2000]) == pytest.approx(16.0, abs=0.2)
+
+
+@needs_jetsum
+def test_jetsum_extents_with_blanking_and_boxcar():
+    """extents() computes exact trapezoid extents for width > 1 when blank_mask blanks >50% of some channels."""
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    x = np.zeros((N_TIME, 1, 4096), dtype='float32')
+    x[:, 0, 2000:2016] = 1.6
+    blank = cp.zeros(x.shape, dtype=cp.bool_)
+    blank[:9, 0, 2000:2010] = True
+    x[:9, 0, 2000:2010] = 0.0
+    d = to_data_array(x)
+    man = JetsumMan()
+    man.init(d, config(n_boxcar=6))
+    t0 = int(np.argmin(np.abs(man.search.trials['shift'])))
+    el, eu = man.extents(d, np.array([t0]), np.array([0]), np.array([2008]), np.array([16]),
+                         threshold=10.0, max_extent=64, blank_mask=blank)
+    exact_row = [float(man._track_snr(cp.asarray(x), blank, cp.array([t0]), cp.array([0]),
+                                      cp.array([2000 + o]), cp.array([16]))[0]) for o in range(-64, 65)]
+    exact_above = np.array(exact_row) > 10.0
+    assert int(eu[0]) == int(np.argmin(exact_above[64:]))
+    assert int(el[0]) == -int(np.argmin(exact_above[64::-1]))
+    assert el[0] < 0 < eu[0]
+
+
+@needs_jetsum
+def test_jetsum_refine_preserves_trial_when_all_below_threshold():
+    """Borderline widest-boxcar hits keep their original (trial, snr) if no trial exceeds threshold in refine()."""
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    x = np.zeros((N_TIME, 1, 4096), dtype='float32')
+    x[:, 0, 4064:4096] = 4.0
+    d = to_data_array(x)
+    man = JetsumMan()
+    man.init(d, config(n_boxcar=6))
+    _, wide = man.execute(d, threshold=10.0)
+    c_peak = int(cp.argmax(wide.snr[0]))
+    peak_snr = float(wide.snr[0, c_peak])
+    t0 = int(np.argmin(np.abs(man.search.trials['shift'])))
+    snr_r, _, tr_r, w_r = man.refine(
+        d, wide, threshold=peak_snr + 1.0, blank_mask=None, beam=0,
+        snr=np.array([peak_snr], dtype='float32'),
+        channel=np.array([c_peak], dtype='int32'),
+        trial=np.array([t0], dtype='int32'),
+    )
+    assert int(w_r[0]) == 32
+    assert int(tr_r[0]) == t0
+    assert float(snr_r[0]) == pytest.approx(peak_snr)

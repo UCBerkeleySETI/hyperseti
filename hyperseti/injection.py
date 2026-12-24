@@ -44,7 +44,7 @@ import pandas as pd
 from astropy import units as u
 from scipy.special import ndtr
 
-from .config import is_auto, max_boxcar, resolve_config
+from .config import is_auto, max_search_width, resolve_config
 from .data_array import DataArray
 from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
 from .dimension_scale import DimensionScale, TimeScale
@@ -627,7 +627,7 @@ def _slot_layout(config: dict, meta: DataArray, drift_rates: list[float], widths
     min_fd = config['hitsearch'].get('min_fdistance', 'auto')
     min_fd = int(np.ceil(1.25 * n_drift)) if is_auto(min_fd) else int(min_fd)
     max_width = max(widths) / abs(float(meta.frequency.step.to('Hz').value))
-    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_width) + 2 * max_boxcar(config) + 16)
+    spacing = int(2 * max(n_drift, min_fd, 1) + np.ceil(4 * max_width) + 2 * max_search_width(config) + 16)
     return spacing, _blank_edge_chans(config) + spacing // 2
 
 

@@ -163,7 +163,7 @@ class JetsumMan(KernelManager):
         settings = search_config(data_array, config)
         planner = config['dedoppler']['jetsum']['planner']
         l_widths = lorentzian_widths(config)
-        width_tol = float(config['hitsearch']['lorentzian_search']['width_tol']) if l_widths is not None else 0.0
+        width_tol = float(config['dedoppler']['jetsum']['lorentzian']['width_tol']) if l_widths is not None else 0.0
         key = (settings, planner, tuple(l_widths) if l_widths is not None else None, width_tol, data_array.shape)
         if self._plan is not None and key == self._key:
             return
@@ -259,8 +259,8 @@ class JetsumMan(KernelManager):
         """
         x, plan = self._data(data_array), self._plan
         plan.rank_threshold = float(threshold)
-        out = plan(x)
         if self._is_lorentzian:
+            out = plan(x)
             narrow = self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask)
             wide_w = self.workspace['widths'][out.wide.width]
             wide = BestTrials(
@@ -268,6 +268,8 @@ class JetsumMan(KernelManager):
                 cp.where(out.wide.snr > threshold, out.wide.snr, cp.float32(-1e30)),
             )
             return [narrow, wide]
+        valid = None if blank_mask is None else ~cp.ascontiguousarray(blank_mask, dtype=cp.bool_)
+        out = plan(x, valid=valid)
         if plan.output == 'max':        # one width
             return [self._best_trials(out, 1, plan.rank is not None, x, float(threshold), blank_mask)]
         return [self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask),
@@ -334,10 +336,16 @@ class JetsumMan(KernelManager):
             out = self._track_snr(data, blank_mask, cp.tile(cp.arange(n_trial), len(sel)), cp.full(n, beam),
                                   cp.repeat(cp.asarray(channel[sel]), n_trial), cp.full(n, widest))
             out = out.reshape(len(sel), n_trial)
-            score = cp.where(out > float(threshold), out * self.workspace['weight'], cp.float32(-1e30))
+            above = out > float(threshold)
+            score = cp.where(above, out * self.workspace['weight'], cp.float32(-1e30))
             choice = score.argmax(axis=1)
-            trial[sel] = cp.asnumpy(choice)
-            snr[sel] = cp.asnumpy(cp.take_along_axis(out, choice[:, None], axis=1)[:, 0])
+            has_above = cp.asnumpy(above.any(axis=1))
+            if has_above.any():
+                sel_ok = sel[has_above]
+                ok_gpu = cp.asarray(has_above)
+                choice_ok = choice[ok_gpu]
+                trial[sel_ok] = cp.asnumpy(choice_ok)
+                snr[sel_ok] = cp.asnumpy(cp.take_along_axis(out[ok_gpu], choice_ok[:, None], axis=1)[:, 0])
         return snr, centre, trial, width
 
     def extents(self, data_array: DataArray, trial: np.ndarray, beam: np.ndarray, channel: np.ndarray,
@@ -389,10 +397,38 @@ class JetsumMan(KernelManager):
                     el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
                     edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
                 continue
+            w_int = int(w)
+            lo_ext, hi_ext = self.search.bank.extent
+            g_w = channel[cp.asarray(of_w)]
+            near_edge = bool((g_w - max_extent - w_int // 2 + lo_ext < 0).any()
+                             or (g_w + max_extent - w_int // 2 + w_int - 1 + hi_ext > n_chan).any())
+            if w_int > 1 and (blank_mask is not None or near_edge):
+                # With blanking or band-edge truncation, single-channel S/N values have varying
+                # valid variances and cannot be summed with a constant full-band gain; evaluate
+                # the exact trapezoid S/N directly.
+                offset = cp.arange(-max_extent - w_int // 2, max_extent + 1 - w_int // 2, dtype=cp.int32)
+                n_batch = max(1, TRACKS_PER_LAUNCH // len(offset))
+                for i in range(0, len(of_w), n_batch):
+                    sel = of_w[i:i + n_batch]
+                    sel_gpu, n = cp.asarray(sel), len(sel) * len(offset)
+                    g = channel[sel_gpu]
+                    row = self._track_snr(
+                        data, blank_mask, cp.repeat(trial[sel_gpu], len(offset)),
+                        cp.repeat(beam[sel_gpu], len(offset)), (g[:, None] + offset).ravel(),
+                        cp.full(n, w_int, dtype=cp.int32),
+                    ).reshape(len(sel), -1)
+                    above = row > float(threshold)
+                    stop = cp.minimum(max_extent, n_chan - g)
+                    first = cp.maximum(-max_extent, -g)
+                    up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
+                    eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
+                    el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
+                    edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
+                continue
             # A run of w + 2 max_extent tracks per hit, without the boxcar, gives the filtered
             # row around the hit as a running sum
-            offset = cp.arange(-max_extent - w // 2, max_extent - w // 2 + w, dtype=cp.int32)
-            gain = cp.asarray(self._boxcar_gain(int(w)))
+            offset = cp.arange(-max_extent - w_int // 2, max_extent - w_int // 2 + w_int, dtype=cp.int32)
+            gain = cp.asarray(self._boxcar_gain(w_int))
             n_batch = max(1, TRACKS_PER_LAUNCH // len(offset))
             for i in range(0, len(of_w), n_batch):
                 sel = of_w[i:i + n_batch]
@@ -402,7 +438,7 @@ class JetsumMan(KernelManager):
                                       cp.repeat(beam[sel_gpu], len(offset)), (g[:, None] + offset).ravel(), cp.ones(n))
                 total = cp.zeros((len(sel), len(offset) + 1), dtype=cp.float64)
                 cp.cumsum(snr.reshape(len(sel), -1), axis=1, dtype=cp.float64, out=total[:, 1:])
-                row = (total[:, w:] - total[:, :-w]) * gain[trial[sel_gpu], None]     # offsets -max_extent .. max_extent
+                row = (total[:, w_int:] - total[:, :-w_int]) * gain[trial[sel_gpu], None]     # offsets -max_extent .. max_extent
                 above = row > float(threshold)
                 # First channel not above the threshold on each side, or the end of the scan
                 stop = cp.minimum(max_extent, n_chan - g)

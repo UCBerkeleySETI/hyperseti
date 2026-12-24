@@ -370,6 +370,29 @@ sections:
             description: >-
               How jetsum chooses the steps of its sums. 'measure' and 'patient' time them on the GPU
               first, which can take several seconds, and their plans can need over ten times more GPU memory.
+          lorentzian:
+            description: >-
+              Search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian
+              matched-filter templates of increasing FWHM (bliss-broadened-signals style), using
+              exact smearing-aware noise normalization. Cannot be enabled alongside
+              hitsearch.boxcar_search.
+            fields:
+              enabled:
+                type: bool
+                default: false
+                description: Run Lorentzian matched-filter width trials instead of boxcars.
+              widths:
+                type: list
+                default: [1, 3, 8, 20, 50, 120]
+                items: {type: int, min: 1}
+                description: Lorentzian template FWHM widths in channels (sorted ascending).
+              width_tol:
+                type: number
+                min: 0
+                default: 0.03
+                description: >-
+                  Pick the narrowest template whose S/N is within this fraction of the best S/N
+                  (0 = pure argmax; must be < 1).
 
   hitsearch:
     description: Peak finding in dedoppler space, with optional boxcar width trials and iterative blanking.
@@ -404,29 +427,6 @@ sections:
             min: 1
             default: 10
             description: Number of trials, widths 2**0 .. 2**(n_trials - 1) channels.
-      lorentzian_search:
-        description: >-
-          Search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian
-          matched-filter templates of increasing FWHM (bliss-broadened-signals style), using
-          exact smearing-aware noise normalization. Requires dedoppler.kernel: 'jetsum' and
-          cannot be enabled alongside boxcar_search.
-        fields:
-          enabled:
-            type: bool
-            default: false
-            description: Run Lorentzian matched-filter width trials.
-          widths:
-            type: list
-            default: [1, 3, 8, 20, 50, 120]
-            items: {type: int, min: 1}
-            description: Lorentzian template FWHM widths in channels (sorted ascending).
-          width_tol:
-            type: number
-            min: 0
-            default: 0.03
-            description: >-
-              Pick the narrowest template whose S/N is within this fraction of the best S/N
-              (0 = pure argmax; must be < 1).
       iterative_blanking:
         description: Search, blank the drift paths of the hits found, and search again.
         fields:
