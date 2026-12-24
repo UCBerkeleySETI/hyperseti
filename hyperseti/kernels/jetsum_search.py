@@ -98,10 +98,11 @@ class BestTrials(NamedTuple):
     A running sum of ``width`` channels at channel c covers c to c + width - 1, so the signal
     is centred on channel c + width // 2.
     """
-    snr: cp.ndarray      #: float32, S/N of the best combination
-    trial: cp.ndarray    #: int32, index of its drift trial
-    width: cp.ndarray    #: int32, its boxcar width in channels
-    rank: cp.ndarray     #: float32, score for peak finding; -1e30 at or below the threshold
+    snr: cp.ndarray          #: float32, S/N of the best combination
+    trial: cp.ndarray        #: int32, index of its drift trial
+    width: cp.ndarray        #: int32, its boxcar width in channels
+    rank: cp.ndarray         #: float32, score for peak finding; -1e30 at or below the threshold
+    lorentzian: bool = False #: True when S/N came from the Lorentzian template bank
 
 
 def search_config(data_array: DataArray, config: dict) -> NarrowbandConfig:
@@ -277,13 +278,20 @@ class JetsumMan(KernelManager):
             wide = BestTrials(
                 out.wide.snr, out.wide.mask, wide_w,
                 cp.where(out.wide.snr > threshold, out.wide.snr, cp.float32(-1e30)),
+                lorentzian=True,
             )
             return [narrow, wide]
+        finite = cp.isfinite(x)
+        eff_blank = blank_mask
+        if not bool(finite.all()):
+            x = cp.where(finite, x, cp.float32(0))
+            valid = finite if valid is None else (valid & finite)
+            eff_blank = ~valid
         out = plan(x, valid=valid)
         if plan.output == 'max':        # one width
-            return [self._best_trials(out, 1, plan.rank is not None, x, float(threshold), blank_mask)]
-        return [self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), blank_mask),
-                self._best_trials(out.wide, plan.widths[-1], False, x, float(threshold), blank_mask)]
+            return [self._best_trials(out, 1, plan.rank is not None, x, float(threshold), eff_blank)]
+        return [self._best_trials(out.narrow, 1, plan.rank is not None, x, float(threshold), eff_blank),
+                self._best_trials(out.wide, plan.widths[-1], False, x, float(threshold), eff_blank)]
 
     def _best_trials(self, best: SearchResult, widest: int, ranked: bool, x: cp.ndarray, threshold: float,
                      blank_mask: cp.ndarray | None) -> BestTrials:
@@ -360,7 +368,8 @@ class JetsumMan(KernelManager):
 
     def extents(self, data_array: DataArray, trial: np.ndarray, beam: np.ndarray, channel: np.ndarray,
                 width: np.ndarray, threshold: float, max_extent: int = 512,
-                blank_mask: cp.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+                blank_mask: cp.ndarray | None = None,
+                lorentzian: bool | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Extent of each hit in channels, measured with the hit's own drift rate and filter.
 
         Args:
@@ -372,17 +381,22 @@ class JetsumMan(KernelManager):
             threshold (float): S/N level that defines the signal edge.
             max_extent (int): Maximum number of channels to scan on each side.
             blank_mask (cp.ndarray): As in ``execute()``.
+            lorentzian (bool | None): Whether the hits came from the Lorentzian template bank.
+                Defaults to ``self._is_lorentzian``; pass ``False`` for the unfiltered narrow
+                pass of a Lorentzian search so ``width == 1`` is not convolved with the FWHM=1
+                Lorentzian kernel.
 
         Returns:
             (np.ndarray, np.ndarray): int32 ``(edge_l, edge_u)`` per hit, as ``SignalExtentMan.execute``.
         """
+        use_lorentzian = self._is_lorentzian if lorentzian is None else bool(lorentzian)
         data, n_chan, n_hit = self._data(data_array), data_array.shape[2], len(trial)
         edges = np.zeros((2, n_hit), dtype='int32')
         order = np.argsort(width, kind='stable')
         trial, beam, channel = (cp.asarray(a, dtype=cp.int32) for a in (trial, beam, channel))
         for w in np.unique(width):
             of_w = order[np.searchsorted(width[order], w):np.searchsorted(width[order], w, side='right')]
-            if self._is_lorentzian and int(w) in self._lorentzian:
+            if use_lorentzian and int(w) in self._lorentzian:
                 # The filtered row around each hit, and the valid part of its noise variance: a
                 # convolution with the squared template, as in jetsum
                 k_gpu, inv_norm = self._lorentzian[int(w)]

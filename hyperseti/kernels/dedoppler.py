@@ -301,7 +301,7 @@ class DedopplerMan(KernelManager):
                 f"({self.N_time}, {self.N_beam}, {self.N_chan})"
             )
 
-        if self.N_chan == 0 or self.N_beam == 0 or self.N_dopp == 0:
+        if self.N_time == 0 or self.N_chan == 0 or self.N_beam == 0 or self.N_dopp == 0:
             return (ws['dedopp'], ws['dedopp_sk']) if self.kernel == 'ddsk' else ws['dedopp']
 
         if boxcar_size > 1:
@@ -336,6 +336,8 @@ class DedopplerMan(KernelManager):
             if t_off is not None:
                 t_off_arr = cp.ascontiguousarray(cp.asarray(t_off, dtype=cp.float32))
                 if t_off_arr.shape == (self.N_beam, T):
+                    if boxcar_size > 1:
+                        t_off_arr = t_off_arr * np.float32(np.sqrt(boxcar_size))
                     t_off_gpu = t_off_arr
                     has_time_offset = 1
             logger.debug(f'dedoppler {self.kernel}: rescaling SK by N_acc={N_acc}')

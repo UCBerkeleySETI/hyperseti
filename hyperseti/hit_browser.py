@@ -404,7 +404,9 @@ class HitBrowser(object):
         raw_chan0 = chan_idx + lo_offset
         raw_chanX = chan_idx + hi_offset + 1        # exclusive
         n_total = self.data_array.shape[2]
-        chan0 = max(0, raw_chan0)
+        if n_total == 0:
+            return 0, 0, 0, 0
+        chan0 = min(max(0, raw_chan0), n_total - 1)
         chanX = min(n_total, raw_chanX)
         if chanX <= chan0:
             chanX = min(n_total, chan0 + 1)
@@ -754,19 +756,23 @@ class HitBrowser(object):
         fig, axes = plt.subplots(nrows, ncols * panels, figsize=figsize, squeeze=False)
         hit_axes = axes.reshape(nrows, ncols, panels).reshape(nrows * ncols, panels)
 
-        for panel_i, hit_idx in enumerate(idx_list):
-            hit, label = self._resolve_hit(hit_idx)
-            target = tuple(hit_axes[panel_i]) if panels > 1 else hit_axes[panel_i, 0]
-            self.view_hit(
-                hit, padding=padding, show_summary=False,
-                plot=plot, overlay_hit=overlay_hit, ax=target, **kwargs,
-            )
-            title_ax = getattr(hit_axes[panel_i, 0], '_hyperseti_spectrum_ax', hit_axes[panel_i, 0])
-            title_ax.set_title(
-                f"#{label} | SNR={float(hit['snr']):.1f} | "
-                f"dr={float(hit['drift_rate']):.3f} Hz/s",
-                fontsize=9,
-            )
+        try:
+            for panel_i, hit_idx in enumerate(idx_list):
+                hit, label = self._resolve_hit(hit_idx)
+                target = tuple(hit_axes[panel_i]) if panels > 1 else hit_axes[panel_i, 0]
+                self.view_hit(
+                    hit, padding=padding, show_summary=False,
+                    plot=plot, overlay_hit=overlay_hit, ax=target, **kwargs,
+                )
+                title_ax = getattr(hit_axes[panel_i, 0], '_hyperseti_spectrum_ax', hit_axes[panel_i, 0])
+                title_ax.set_title(
+                    f"#{label} | SNR={float(hit['snr']):.1f} | "
+                    f"dr={float(hit['drift_rate']):.3f} Hz/s",
+                    fontsize=9,
+                )
+        except Exception:
+            plt.close(fig)
+            raise
 
         for unused in hit_axes[len(idx_list):].ravel():
             unused.set_visible(False)

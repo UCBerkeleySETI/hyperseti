@@ -17,7 +17,7 @@ from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags
 from .barycentric import add_rest_frame, check_rest_frame
 from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .classify import classify_hits
-from .coarse_channel import check_gulp_size, get_nfpc
+from .coarse_channel import check_gulp_size, get_nfpc, gulp_channel_offset
 from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_search_width,
@@ -120,9 +120,11 @@ class GulpPipeline(object):
         self.peaks = create_empty_hits_table(sk_col=_has_ddsk(self.config))
 
         min_fdistance = hs_conf.get('min_fdistance', 'auto')
-        max_dd = dd_conf.get('max_dd', 0.0)
+        max_dd = abs(float(dd_conf.get('max_dd', 0.0) or 0.0))
+        min_dd = none_if_auto(dd_conf.get('min_dd'))
+        dd_abs = max(max_dd, abs(float(min_dd)) if min_dd is not None else 0.0)
         if is_auto(min_fdistance):
-            min_fdistance = int(np.ceil(1.25 * calc_ndrift(data_array, max_dd)))
+            min_fdistance = int(np.ceil(1.25 * calc_ndrift(data_array, dd_abs)))
             hs_conf['min_fdistance'] = min_fdistance
             log_hitsearch.debug(f"min_fdistance={min_fdistance} bins")
 
@@ -366,7 +368,8 @@ class GulpPipeline(object):
             extra = {
                 'refine_func': partial(jetsum.refine, self.data_array, best_trials, hs_conf.get('threshold', 10),
                                        self._blank_mask),
-                'extent_func': partial(jetsum.extents, self.data_array, blank_mask=self._blank_mask),
+                'extent_func': partial(jetsum.extents, self.data_array, blank_mask=self._blank_mask,
+                                       lorentzian=best_trials.lorentzian),
             }
 
         return hitsearch(
@@ -777,12 +780,13 @@ def plan_gulps(n_chan: int, gulp_size: int, n_overlap: int = 0, nfpc: int | None
     return gulps
 
 
-def _owned(hits: pd.DataFrame, gulp: Gulp, n_time: int, tsamp: float, foff_hz: float) -> np.ndarray:
+def _owned(hits: pd.DataFrame, gulp: Gulp, n_time: int, tsamp: float, foff_hz: float,
+           channel_offset: int = 0) -> np.ndarray:
     """Boolean mask of hits whose drift-path midpoint lies in the gulp's ownership range."""
     if len(hits) == 0 or (np.isinf(gulp.own_lo) and np.isinf(gulp.own_hi)):
         return np.ones(len(hits), dtype=bool)
     shift = drift_to_shift(hits['drift_rate'].to_numpy(), n_time, tsamp, foff_hz)
-    mid = hits['channel_idx'].to_numpy(dtype='float64') + shift / 2.0
+    mid = hits['channel_idx'].to_numpy(dtype='float64') - float(channel_offset) + shift / 2.0
     return (mid >= gulp.own_lo) & (mid < gulp.own_hi)
 
 
@@ -852,6 +856,7 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     n_time = ds.shape[0]
     tsamp = float(ds.time.step.to('s').value)
     foff_hz = float(ds.frequency.step.to('Hz').value)
+    ds_offset = gulp_channel_offset(ds)
     n_gulps_total = n_gulps_total or len(gulps)
     resolved_cfg = merge_config(config)
     # If min_fdistance is still 'auto', GulpPipeline.__init__ mutates hitsearch['min_fdistance'],
@@ -889,7 +894,7 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
             hits = pipeline.run()
             if len(hits) == 0:
                 continue
-            keep = _owned(hits, gulp, n_time, tsamp, foff_hz)
+            keep = _owned(hits, gulp, n_time, tsamp, foff_hz, channel_offset=ds_offset)
             if not keep.all():
                 log_pipeline.debug(f"Gulp {gulp_idx} drops {int((~keep).sum())} hits owned by a neighbour")
                 hits = hits[keep].reset_index(drop=True)
@@ -1086,7 +1091,9 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
 
     hs = cfg.setdefault('hitsearch', {})
     if is_auto(hs.get('min_fdistance')):
-        hs['min_fdistance'] = int(np.ceil(1.25 * calc_ndrift(ds, max_dd)))
+        min_dd_val = none_if_auto(dd.get('min_dd'))
+        dd_abs = max(abs(float(max_dd or 0.0)), abs(float(min_dd_val)) if min_dd_val is not None else 0.0)
+        hs['min_fdistance'] = int(np.ceil(1.25 * calc_ndrift(ds, dd_abs)))
     else:
         hs['min_fdistance'] = int(hs['min_fdistance'])
 

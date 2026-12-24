@@ -560,3 +560,39 @@ def test_lorentzian_needs_recent_jetsum(monkeypatch):
     require_jetsum()
     with pytest.raises(ImportError, match='lorentzian'):
         JetsumMan().init(to_data_array(make_data()), lorentzian_config())
+
+
+@needs_jetsum
+def test_lorentzian_narrow_pass_extents_use_unfiltered_track():
+    """Unfiltered narrow-pass hits in a Lorentzian search use single-channel extents, not the FWHM=1 kernel."""
+    from hyperseti.kernels.jetsum_search import JetsumMan
+    # Pure 1-channel tone at channel 8000 (S/N = 160); FWHM=1 Lorentzian wings would stay > threshold
+    # across multiple adjacent channels, whereas the unfiltered track has extent_lower = -1, extent_upper = 1.
+    x = np.zeros((N_TIME, 1, N_CHAN), dtype='float32')
+    x[:, 0, 8000] = 40.0
+    d, man = to_data_array(x), JetsumMan()
+    man.init(d, lorentzian_config())
+    narrow, wide = man.execute(d, threshold=12.0)
+    assert not narrow.lorentzian
+    assert wide.lorentzian
+    t0 = int(narrow.trial[0, 8000])
+    el_n, eu_n = man.extents(d, np.array([t0]), np.array([0]), np.array([8000]), np.array([1]),
+                             threshold=10.0, max_extent=64, lorentzian=narrow.lorentzian)
+    el_w, eu_w = man.extents(d, np.array([t0]), np.array([0]), np.array([8000]), np.array([1]),
+                             threshold=10.0, max_extent=64, lorentzian=wide.lorentzian)
+    assert int(el_n[0]) == -1 and int(eu_n[0]) == 1
+    assert int(eu_w[0]) > 1 and int(el_w[0]) < -1
+
+
+@needs_jetsum
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_jetsum_boxcar_search_survives_bad_sample(bad):
+    """Non-Lorentzian jetsum search skips NaN/Inf samples instead of poisoning the signal."""
+    x = make_data(seed=5)
+    add_signal(x, 8000, 12, amp=10.0, width=1)
+    x[3, 0, 8000 + drift_offsets(12, 3, N_TIME)] = bad
+    hits, _ = search(x, n_boxcar=4, threshold=12)
+    near = hits[(hits['gulp_channel_idx'] - 8000).abs() <= 2]
+    assert len(near) >= 1
+    assert np.isfinite(near['snr']).all()
+
