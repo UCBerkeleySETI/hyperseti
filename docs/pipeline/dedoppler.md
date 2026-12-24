@@ -2,46 +2,57 @@
 
 Hyperseti searches for drifting signals with a brute-force dedoppler kernel that runs on the GPU. The same kernel
 can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes. A third kernel,
-`jetsum`, searches drift rates and boxcar widths together; the section on the
-[jetsum kernel](#jetsum-kernel) describes it.
+`jetsum`, uses the [ESAM](#esam) algorithm to search drift rates, Doppler smearing, and signal widths
+(boxcar or Lorentzian) together without storing a dedoppler plane; the [ESAM](#esam) and
+[jetsum kernel](#jetsum-kernel) sections describe it.
 
 ```mermaid
 flowchart TD
     gulp(["<b>Preprocessed gulp</b><br/>(T, B, F) in S/N units"])
+    plan["<b>Drift-rate plan</b><br/>'optimal' (uniform Δḟ) or 'stepped' (doubling every T trials)"]
+    kernel{"dedoppler.kernel"}
 
-    subgraph dd_stage ["1. Drift-rate search (once per gulp)"]
+    subgraph bf_path ["Brute-force path (stores dedoppler plane)"]
         direction TB
-        plan["<b>Drift-rate plan</b><br/>'optimal' (uniform Δḟ) or 'stepped' (doubling every T trials)"]
-        kernel{"dedoppler.kernel"}
         dd_sum["<b>GPU dedoppler kernel</b><br/>shift-and-sum along round(s · i / (N_time − 1))"]
         dd_sk["<b>GPU DDSK kernel</b><br/>shift-and-sum + path spectral kurtosis"]
         plane["<b>dedopp_raw</b><br/>shape (N_dd, B, F)"]
         sk_plane["<b>dedopp_sk</b><br/><i>unfiltered path SK plane</i>"]
-        plan --> kernel
-        kernel -->|"'dedoppler'"| dd_sum --> plane
-        kernel -->|"'ddsk'"| dd_sk --> plane
-        dd_sk -.-> sk_plane
-    end
-
-    js["<b>jetsum search</b><br/>all drift rates, smearing and boxcar widths together;<br/>no dedoppler plane"]
-
-    subgraph mf_stage ["2. Matched filter (per boxcar width B = 1, 2, 4, …)"]
-        direction TB
         filt_chk{"B > 1 or<br/>apply_smearing_corr?"}
         sc["<b>CUDA smear_corr</b><br/>convolve width B with drift-row smearing S<br/>trapezoidal filter (L = B + S − 1), unit-variance norm"]
         raw["<b>Use dedopp_raw directly</b><br/>(B = 1, smearing off)"]
+
+        dd_sum --> plane
+        dd_sk --> plane
+        dd_sk -.-> sk_plane
+        plane --> filt_chk
         filt_chk -->|"Yes"| sc
         filt_chk -->|"No"| raw
     end
 
+    subgraph esam_path ["ESAM path: jetsum (no stored dedoppler plane)"]
+        direction TB
+        esam_tree["<b>ESAM dyadic tree</b><br/>deduplicated partial sums over<br/>'exact' or 'boxcar' smearing masks"]
+        js_mode{"jetsum.lorentzian?"}
+        js_box["<b>Boxcar width doubling</b><br/>pairwise sums for B = 1, 2, 4, …<br/>+ narrow B = 1 pass"]
+        js_lor["<b>Lorentzian filter bank</b><br/>unit-L2 FWHM templates for<br/>plasma-broadened signals"]
+        js_pick["<b>Best-trial reduction</b><br/>keep winning (drift, width) per channel;<br/>compute ddsk at hits only"]
+
+        esam_tree --> js_mode
+        js_mode -->|"No"| js_box --> js_pick
+        js_mode -->|"Yes"| js_lor --> js_pick
+    end
+
     hs_in(["<b>To Hitsearch</b><br/>max-reduced (B, F) S/N, driftrate_idx & optional ddsk"])
 
-    gulp --> plan
-    kernel -->|"'jetsum'"| js --> hs_in
-    plane --> filt_chk
+    gulp --> plan --> kernel
+    kernel -->|"'dedoppler'"| dd_sum
+    kernel -->|"'ddsk'"| dd_sk
+    kernel -->|"'jetsum'"| esam_tree
     sc --> hs_in
     raw --> hs_in
     sk_plane -.->|"sampled at hit peak"| hs_in
+    js_pick --> hs_in
 
     classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
     classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
@@ -49,9 +60,9 @@ flowchart TD
     classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
 
     class gulp,hs_in io
-    class plan,dd_sum,dd_sk,plane,sc,raw,js stage
+    class plan,dd_sum,dd_sk,plane,sc,raw,esam_tree,js_box,js_lor,js_pick stage
     class sk_plane opt
-    class kernel,filt_chk decision
+    class kernel,filt_chk,js_mode decision
 ```
 
 ## DDSK kernel
@@ -131,6 +142,34 @@ boxcar width and smearing. Near band edges, only the in-band weights count. A si
 The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
 `dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
 comparison.
+
+## ESAM
+
+Efficient Summation of Arbitrary Masks (ESAM; Gupta et al. 2025,
+[doi:10.1017/pasa.2025.10050](https://doi.org/10.1017/pasa.2025.10050)) is a generalized, more flexible
+evolution of the [Taylor tree](https://ui.adsabs.harvard.edu/abs/1974A&AS...15..367T) and the fast dispersion
+measure transform (FDMT; Zackay & Ofek 2017,
+[doi:10.3847/1538-4357/835/1/11](https://doi.org/10.3847/1538-4357/835/1/11)). Whereas Taylor trees and FDMT
+are tied to fixed linear or dispersion-law sums, ESAM compiles a shared summation plan for any bank of
+two-dimensional time–frequency masks.
+
+The algorithm runs in two stages:
+
+1. **Ahead-of-time planning:** each search template (a drift path together with its per-integration Doppler
+   smearing footprint) is encoded as a sequence of per-timestep 1D channel masks and relative shifts. ESAM
+   recursively bisects the time axis into a dyadic binary tree and deduplicates identical sub-band sums at
+   every level, so overlapping segments shared by neighbouring drift trials are computed once and reused.
+2. **Tiled GPU evaluation:** at runtime, the compiled plan runs across chunks of the frequency axis, keeping
+   intermediate sums compact in GPU cache and never storing a full `(N_dd, B, F)` dedoppler plane in device
+   memory.
+
+In `hyperseti`, ESAM powers the [`jetsum` kernel](#jetsum-kernel). Stacking pairwise boxcar doubling on top
+of the ESAM sums lets each additional width cost roughly one addition per channel, cutting 10-width search
+time by ~9× and peak GPU memory by ~4× on $2^{20}$-channel gulps compared with filtering a stored dedoppler
+plane one width at a time. The same framework also evaluates non-boxcar profiles – including the
+[Lorentzian matched-filter bank](#lorentzian-matched-filter-bank) for plasma-broadened carriers (Gajjar &
+Brown 2026) – and extends naturally to curved or accelerating trajectories. See [TN-21](../technotes/21_esam.md)
+for the mathematical background and [TN-24](../technotes/24_jetsum_kernel.md) for GPU benchmarks.
 
 ## Jetsum kernel
 
