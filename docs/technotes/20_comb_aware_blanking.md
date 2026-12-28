@@ -82,11 +82,15 @@ Combining $z_{\text{mod}} > 3.0$ with drift-path spectral kurtosis `ddsk > 4.0` 
 
 *Figure 2. Performance of the dual steady-ETI exemption gate (`temporal_pack_gate`) on non-periodic dense narrowband packs. (a) Fraction of pack teeth above $20\sigma$ blanked across 10 real time-varying `blc43` packs comparing the single-template projection $z_{\text{mod}} > 3$ (grey bars) against the dual gate $z_{\text{mod}} > 3$ or $\mathrm{ddsk} > 4$ (blue bars). (b) Survival rate of an independent technosignature injected at the exact same drift rate over 5000 Monte Carlo Gamma-radiometer trials ($N_{\text{acc}} = 102$, $N_t = 16$) comparing raw Pearson correlation $r > 0.40$ (amber), template-only $z_{\text{mod}} > 3$ (grey), and the dual gate (green).*
 
+Passing that gate is not enough to belong to a pack. It says only that a candidate is not a steady carrier, and a 263 040-channel gulp row holds unrelated signals and, around bright signals of any drift rate, many noise-like peaks whose drift-path SK is high. In an injection test on clean `blc44` data, such peaks made 22 pack rows spanning 500–710 kHz, which absorbed or blanked nearby tones. Candidates are therefore split into groups at frequency gaps wider than `max_pack_gap_hz` (default 5 kHz), and a group of at least `min_cluster_hits` candidates is kept only if its members share a time profile: the median correlation of each member's drift-path series with the sum of the others must reach `min_pack_coherence` (default 0.4). Those 22 rows had no group above 0.03, against a median of 0.74 for groups on `blc43`. Users that burst independently stay in a pack when most of their neighbours share a profile.
+
+Teeth found on a later pass are merged into an earlier comb row only if their frequency span overlaps or lies within `max_pack_gap_hz` of it and, for two periodic combs, the spacings agree.
+
 ### 3.3 Blanked-pixel budget, deduplication, and hit collapsing
 
 Blanking thousands of wide comb tracks with the standard 8-channel padding can erase more than half of a gulp (57% on GLONASS CC 28 and 84% on Inmarsat CC 46 in early prototypes), pushing crossing signals below the dedoppler `min_valid` threshold ($N_t / 2$). Stage 1 avoids over-blanking in three ways: tooth extents are measured at a tighter threshold ($\max(6.0, 0.5 \times \text{threshold})$) capped at `max_tooth_extent = 48` channels with `padding = 3`; a per-beam budget `max_blank_frac = 0.35` trims harvested teeth to the highest-S/N subset when needed; and short-duration bursts whose drift rate is uncertain across adjacent trials are deduplicated within each pass whenever harvested teeth overlap by at least 50%.
 
-All harvested teeth are blanked in one `blank_hits_gpu` call before the next pass. In the hit table, matching cluster hits collapse into their brightest representative row (merging residual teeth found on later iterations into the same representative) and carry the eight Stage 1 summary columns listed in Table 2. Normal single hits receive `comb_n_teeth = 1`, `comb_f_min = comb_f_max = f_start`, `comb_bw_hz = 0.0`, and `NaN` for the remaining comb columns.
+All harvested teeth are blanked in one `blank_hits_gpu` call before the next pass. In the hit table, matching cluster hits collapse into their brightest representative row (merging residual teeth of the same comb found on later iterations into the same representative) and carry the eight Stage 1 summary columns listed in Table 2. Normal single hits receive `comb_n_teeth = 1`, `comb_f_min = comb_f_max = f_start`, `comb_bw_hz = 0.0`, and `NaN` for the remaining comb columns.
 
 | Column | Dtype | Stage | Meaning |
 | :--- | :--- | :--- | :--- |
@@ -184,17 +188,18 @@ Running `hyperseti.find_et()` with default settings across all 64 coarse channel
 
 ## 6. Limitations, configuration, and code availability
 
-Five limitations govern where the current implementation should be used with care:
+Six limitations govern where the current implementation should be used with care:
 
 1. Steady non-periodic dense packs (median path SK $< 6.0$) are intentionally skipped by Stage 1 because temporal modulation cannot separate steady pack carriers from a steady same-drift technosignature.
 2. Strong scintillation (30% amplitude variation across 18 s integrations) lowers same-drift ETI survival inside bursty non-periodic packs from 99.0% (at 15% scintillation) to 73.0% under the default `sk_gate = 4.0`.
 3. Like standard blanking, comb blanking zeroes tracks in the spectrogram; recovering a faint parallel signal sitting directly inside a bright steady comb tooth's padding window still requires local deconvolution as analysed in [TN-22](22_dedoppler_deconvolution.md).
-4. Stokes-I morphology labels cannot distinguish uncoded BPSK from QPSK or QAM, and residual-carrier sideband grouping (`sparse_gap_khz = 50 kHz`) requires at least two detected sidebands within 50 kHz of the carrier.
-5. Cadence ON/OFF event matching (`hyperseti.cadence`) matches on each hit's `f_start` and `drift_rate`. Because a collapsed comb reports its brightest tooth, which can shift between ON and OFF scans, component-span-aware cadence matching is not yet implemented.
+4. A dense pack of independent users with no time profile in common is no longer collapsed, so its carriers are listed one by one. Conversely, a time-varying signal within `max_pack_gap_hz` of a genuine pack at the same drift rate can still be taken as one of its members.
+5. Stokes-I morphology labels cannot distinguish uncoded BPSK from QPSK or QAM, and residual-carrier sideband grouping (`sparse_gap_khz = 50 kHz`) requires at least two detected sidebands within 50 kHz of the carrier.
+6. Cadence ON/OFF event matching (`hyperseti.cadence`) matches on each hit's `f_start` and `drift_rate`. Because a collapsed comb reports its brightest tooth, which can shift between ON and OFF scans, component-span-aware cadence matching is not yet implemented.
 
 Both stages are enabled by default in `DEFAULT_CONFIG` (`hyperseti/config.py` and `hyperseti/config_schema.yml`) and can be toggled or tuned via YAML, `--set`, or `find_et(..., comb_blanking=False, classification=False)`:
 
-- `hitsearch.comb_blanking`: `enabled` (`true`), `min_cluster_hits` (`4`), `drift_tol_steps` (`1`), `padding` (`3`), `max_tooth_extent` (`48`), `max_blank_frac` (`0.35`), `sk_gate` (`4.0`), `z_mod_gate` (`3.0`).
+- `hitsearch.comb_blanking`: `enabled` (`true`), `min_cluster_hits` (`4`), `drift_tol_steps` (`1`), `padding` (`3`), `max_tooth_extent` (`48`), `max_blank_frac` (`0.35`), `sk_gate` (`4.0`), `z_mod_gate` (`3.0`), `max_pack_gap_hz` (`5000.0`), `min_pack_coherence` (`0.4`).
 - `classification`: `enabled` (`true`), `catalogs` (`'satellites'`), `drift_tol` (`0.05`), `comb_gap_mhz` (`1.0`), `sparse_gap_khz` (`50.0`), `spacing_tol_hz` (`15.0`).
 
 Code, catalogues, and automated tests live in the `hyperseti` repository:
