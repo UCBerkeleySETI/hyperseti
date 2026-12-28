@@ -132,8 +132,9 @@ DEFAULT_CONFIG: dict = {
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
         'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
+        'smearing_width': 'next',        # Channels summed for it: 'next' or 'nearest' (not used by 'jetsum')
         'jetsum': {                      # Used by kernel 'jetsum' only
-            'smearing': 'exact',         # 'exact' or 'boxcar' (that of the other kernels)
+            'smearing': 'exact',         # 'exact' or 'boxcar' (channels crossed, rounded down)
             'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
             'lorentzian': {
                 'enabled': False,        # Broadened drifting signals (bliss-broadened-signals bank)

@@ -302,6 +302,7 @@ class GulpPipeline(object):
         kernel = dd_conf.get('kernel', 'dedoppler')
         dd_conf['boxcar_size'] = 1
         dd_conf['apply_smearing_corr'] = False
+        smearing_width = dd_conf.pop('smearing_width', None)     # an option of filter_dedoppler(), as the two above
         dd_conf['min_dd'] = none_if_auto(dd_conf.get('min_dd'))
 
         if kernel == 'ddsk':
@@ -317,6 +318,8 @@ class GulpPipeline(object):
                 blank_mask=self._blank_mask, trials=trials,
             )
             self.dedopp_sk = None
+        if smearing_width is not None:
+            self.dedopp_raw.attrs['smearing_width'] = smearing_width
         self.dedopp = self.dedopp_raw
 
     def filter_dedoppler(self, boxcar_size: int = 1) -> None:

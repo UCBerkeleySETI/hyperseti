@@ -101,7 +101,8 @@ for other names it keeps the configured value. To set any other option, pass
 | `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
 | `plan` | `auto` | Spacing of the drift trials. `hybrid` doubles it with the drift rate, and is the fastest with `jetsum`; `stepped` has about half as many trials, which saves time and memory with `ddsk` and `dedoppler`; `optimal` searches every step. `auto` means `hybrid` for `jetsum` and `stepped` for the other kernels |
 | `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
-| `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` is the correction of the other kernels |
+| `smearing_width` | `next` | Kernels `ddsk` and `dedoppler`: channels summed for the correction, drift per integration rounded down plus one (`next`) or to the nearest (`nearest`) |
+| `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` sums the drift per integration, rounded down |
 | `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first (up to 25% faster sums, but up to 13 times more GPU memory) |
 
 ## hitsearch

@@ -122,9 +122,22 @@ Smearing reduces the signal-to-noise ratio (S/N) of a single channel by a factor
 searches (i.e. on power spectra), summing N neighbouring channels recovers a factor of √N of that loss.
 
 The `apply_smearing_corr=True` argument of `dedoppler()` applies this correction: for every drift-rate trial,
-it sums the N channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
-variance. It is on by default. On the Voyager 1 test file it raises the carrier from S/N 788 to 1064,
-close to the ideal matched-filter value of about 1053.
+it sums the channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
+variance. It is on by default. On the Voyager 1 test file it raises the carrier from S/N 810 to 1078
+with the `ddsk` kernel, close to the ideal matched-filter value of about 1053.
+
+N is rarely a whole number, and `dedoppler.smearing_width` sets how the pipeline rounds it for the `dedoppler`
+and `ddsk` kernels:
+
+* `next` (the default) sums `floor(N) + 1` channels, because a tone also covers part of the channels at both ends of its path.
+* `nearest` rounds N to the nearest whole number.
+
+`next` finds more faint tones. In simulated noise with a threshold of 7, it found 70% of tones that cross 1.4 channels
+per time step, against 43% for `nearest`, and the two are within a few per cent of each other above 1.6 channels.
+`nearest` can report a higher S/N for bright tones that cross close to a whole number of channels: with `next`, their S/N is
+up to about a quarter lower at one channel per time step, and about 10% lower at two or three. Such tones are still
+found, but the trials are ranked by S/N per root smearing channel, which then prefers a neighbouring trial with a
+narrower filter.
 
 ## Boxcar trials and the smearing correction
 
@@ -204,8 +217,8 @@ for the other kernels. The `ddsk` column is filled in too, but only at the hits.
 
 * `exact` (the default) sums the channels that the drifting tone crosses in each integration. It allows for tones that
   start anywhere in a channel.
-* `boxcar` is the correction of the other kernels, a boxcar as wide as the drift in one integration. In a
-  search without boxcar trials and with a single blanking pass, it gives the same hits as `ddsk`.
+* `boxcar` sums the same number of channels in every integration: the drift in one integration, rounded down. The other
+  kernels sum one channel more by default (see [Doppler smearing](#doppler-smearing)).
 
 The two are close in sensitivity. For tones of S/N 100 injected at 79 drift rates, the S/N with `exact` averaged 1.1%
 higher than with `boxcar`, and ranged from 2% lower to 19% higher depending on the drift rate. With four
