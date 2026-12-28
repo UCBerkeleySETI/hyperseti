@@ -362,6 +362,11 @@ class SmearCorrMan(KernelManager):
         return maxval, maxidx, smearing_nchan_gpu
 
 
+# Added to the channels drifted per sample before truncation (dedoppler.smearing_width)
+SMEARING_WIDTHS = {'nearest': 0.5, 'next': 1.0}
+DEFAULT_SMEARING_WIDTH = 'next'
+
+
 def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
     """Channels a signal drifts during one time sample, per drift trial (int, >= 1).
 
@@ -372,13 +377,18 @@ def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
         dedopp_array (DataArray): Dedoppler array with a ``drift_rate`` scale in Hz/s.
 
     Returns:
-        np.ndarray: int32 smearing width in channels, shape (N_dedopp,), truncated
-        towards zero and clipped to at least 1.
+        np.ndarray: int32 smearing width in channels, shape (N_dedopp,), at least 1. The channels
+        drifted per sample are rounded ('nearest') or truncated plus one ('next'), as
+        ``attrs['smearing_width']`` says (default 'next').
+        A tone also covers part of the channels at both ends of its path through a sample, which is
+        why 'next' finds more faint tones.
     """
     drates = np.asarray(dedopp_array.drift_rate, dtype='float64')
     df = float(dedopp_array.frequency.step.to('Hz').value)
     dt = float(dedopp_array.attrs['integration_time'].to('s').value) / dedopp_array.attrs['n_integration']
-    return np.maximum(np.floor(np.abs(dt * drates / df) + 1e-9).astype('int32'), 1)
+    # 1e-9 keeps widths that fall short of a whole number only through rounding errors
+    extra = SMEARING_WIDTHS[dedopp_array.attrs.get('smearing_width', DEFAULT_SMEARING_WIDTH)]
+    return np.maximum(np.floor(np.abs(dt * drates / df) + extra + 1e-9).astype('int32'), 1)
 
 
 def apply_smear_corr(dedopp_array: DataArray, mm: SmearCorrMan | None = None) -> DataArray:

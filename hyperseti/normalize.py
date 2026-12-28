@@ -37,6 +37,21 @@ def _robust_stats(x: np.ndarray | cupy.ndarray, noise: str) -> tuple:
     raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
 
 
+def _mean_above_median(level: float, spread: float) -> float:
+    """Mean minus median of noise with the given level and standard deviation, in the same units.
+
+    Noise power averaged over N_acc spectra follows a gamma distribution, which is skewed: its mean lies
+    ``level / (3 N_acc)`` above its median, and N_acc is ``(level / spread)**2``. The difference is small
+    (0.033 standard deviations for N_acc = 102) but adds up along drift paths, to an S/N of 0.7 for
+    16 x 26 pixels. The median itself is still the better estimate to start from, as interference
+    hardly moves it.
+
+    Returns 0 if the spread is not below the level. Noise power always has a smaller one, so such data
+    are something else (already normalized, for example), and nothing is known about their skew.
+    """
+    return spread * spread / (3.0 * level) if 0 < spread < level else 0.0
+
+
 def _edge_linear_fit(y_seg: np.ndarray | cupy.ndarray, w_seg: np.ndarray | cupy.ndarray,
                      xp: ModuleType) -> np.ndarray | cupy.ndarray | None:
     """Weighted degree-1 local linear fit evaluated across ``y_seg`` (None if under-determined)."""
@@ -323,7 +338,9 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             in channels, overriding bandpass_n_points. Either way the window is clipped
             to [3, n_chan].
         noise (str): noise estimator: 'mad' (median and 1.4826 * median absolute
-            deviation, default) or 'std' (mean and standard deviation).
+            deviation, default) or 'std' (mean and standard deviation). With 'mad', the
+            level is the median plus the amount by which the mean of noise power exceeds
+            it (_mean_above_median), so that noise sums to zero along drift paths.
         bandpass_n_iter (int): for 'moving_average', number of sigma-clipping passes.
         bandpass_clip_sigma (float): for 'moving_average', clipping threshold in robust
             standard deviations.
@@ -460,6 +477,8 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             if spread_val == 0.0 or not np.isfinite(spread_val):
                 logger.warning("normalize: zero noise estimate, leaving data unscaled")
                 spread_val = 1.0
+            if noise == 'mad':
+                centre_val += _mean_above_median(1.0 + centre_val, spread_val)      # rel has a level of 1
 
             if all_good_bp:
                 bp_out = bp
@@ -511,6 +530,9 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
 
             if noise == 'mad':
                 dmean, dstd = _robust_stats(xp.compress(~mask_b, d, axis=1), noise)
+                # The fit has been subtracted from d, so it is part of the level
+                dmean = dmean + xp.float32(_mean_above_median(float(xp.mean(fit) if use_poly else 0.0) + float(dmean),
+                                                              float(dstd)))
                 d_centered = d - dmean
             else:
                 spec_resid = (spec - fit).astype(xp.float32) if use_poly else spec.astype(xp.float32, copy=False)

@@ -224,7 +224,7 @@ sections:
             type: str
             allowed: [mad, std]
             default: mad
-            description: "Estimator for (centre, spread): 'mad' (median, 1.4826 * MAD) or 'std' (mean, standard deviation)."
+            description: "Estimator for (centre, spread): 'mad' (median corrected for the skew of noise power, 1.4826 * MAD) or 'std' (mean, standard deviation)."
           bandpass:
             description: Bandpass model divided out (moving) or subtracted (poly) before the noise is estimated.
             fields:
@@ -354,6 +354,15 @@ sections:
         type: bool
         default: true
         description: Recover S/N lost to Doppler smearing within an integration.
+      smearing_width:
+        type: str
+        allowed: [next, nearest]
+        default: next
+        description: >-
+          Channels summed by the smearing correction: the channels drifted in one integration, rounded
+          down plus one ('next') or to the nearest whole number ('nearest'). 'next' finds more faint
+          tones; 'nearest' can report a higher S/N for bright tones that drift close to a whole number
+          of channels. Not used by the 'jetsum' kernel (see dedoppler.jetsum.smearing).
     methods:
       jetsum:
         description: Options of the 'jetsum' kernel.
@@ -364,8 +373,8 @@ sections:
             default: exact
             description: >-
               Smearing correction, if apply_smearing_corr is true. 'exact' sums the channels that the
-              tone crosses in each integration; 'boxcar' is the correction of the other kernels, a
-              boxcar as wide as the drift in one integration.
+              tone crosses in each integration; 'boxcar' sums the same number in every integration,
+              the channels drifted in one, rounded down.
           planner:
             type: str
             allowed: [estimate, measure, patient]

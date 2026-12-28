@@ -33,7 +33,7 @@ We assume that a signal drifts linearly, has constant power, and lies in white G
 
 A drift trial sums a set of channels in each integration $t$, which we call its 'mask'. The mask covers $S_t$ channels, and the two forms of the correction differ in how they choose them:
 
-- `boxcar` is the correction used by the other kernels. It centres the same number of channels on the drift path in every integration, $S = \max(\lfloor |\dot{f}|\,\Delta t / |\Delta f| \rfloor, 1)$.
+- `boxcar` is the correction that the other kernels used when these tests were made; they now sum one channel more by default (`dedoppler.smearing_width`). It centres the same number of channels on the drift path in every integration, $S = \max(\lfloor |\dot{f}|\,\Delta t / |\Delta f| \rfloor, 1)$.
 - `exact` finds the channels that the tone crosses between the start and the end of each integration. It then leaves out edge channels that hold too little power to be worth their noise. For tones that cross at least one channel per integration, it chooses the mask with the highest S/N averaged over all starting positions within a channel, so $S_t$ can differ by a channel from one integration to the next.
 
 Figure 1(a) shows both masks for a drift of 0.49 Hz/s, or 3.2 channels per integration. The `boxcar` mask covers 3 channels throughout, and the `exact` mask covers 3 or 4.
@@ -174,7 +174,7 @@ The `jetsum` kernel searches drift rate, smearing and boxcar width together. It 
 
 - Use `kernel: jetsum` for searches with three or more boxcar widths, or when GPU memory is short.
 - Set `kernel: ddsk`, the default when these tests were made, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
-- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, whose mean S/N was never more than 2% lower in the tests of Section 4.1.
+- Keep `dedoppler.jetsum.smearing: exact`, whose mean S/N was never more than 2% lower than that of `boxcar` in the tests of Section 4.1.
 
 For example, this configuration searches widths of 1 to 32 channels:
 

@@ -158,7 +158,7 @@ def test_smear_corr_uniform_scale_edges_and_large_smear():
         cp.asarray(raw),
         ("drift_rate", "beam_id", "frequency"),
         {
-            "drift_rate": dd_scale,  # N_smear = [0, 2, 4, 6] for df=1, dt=1
+            "drift_rate": dd_scale,  # drifts [0, 2, 4, 6] channels per sample for df=1, dt=1
             "beam_id": DimensionScale("beam_id", 0, 1, n_beam),
             "frequency": DimensionScale("frequency", 1000.0, 1.0, n_chan, units="Hz"),
         },
@@ -167,7 +167,7 @@ def test_smear_corr_uniform_scale_edges_and_large_smear():
     sc = SmearCorrMan()
     out = apply_smear_corr(da, mm=sc)
     out_np = cp.asnumpy(out.data)
-    for d_idx, width in enumerate([1, 2, 4, 6]):
+    for d_idx, width in enumerate([1, 3, 5, 7]):
         if width > 1:
             ref = cp.asnumpy(uniform_filter1d(cp.asarray(raw[d_idx, 0]), size=width) * np.sqrt(width))
             assert np.allclose(out_np[d_idx, 0, 10:-10], ref[10:-10], atol=1e-4)
@@ -189,7 +189,7 @@ def test_smear_corr_uniform_scale_edges_and_large_smear():
         {"integration_time": 10.0 * u.s, "n_integration": 10},
     )
     out_big = apply_smear_corr(da_big)
-    assert np.isclose(cp.asnumpy(out_big.data)[0, 0, 512], np.sqrt(300.0), rtol=1e-4)
+    assert np.isclose(cp.asnumpy(out_big.data)[0, 0, 512], np.sqrt(301.0), rtol=1e-4)
 
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")

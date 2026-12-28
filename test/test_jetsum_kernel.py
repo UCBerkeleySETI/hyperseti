@@ -53,6 +53,16 @@ def config(kernel='jetsum', n_boxcar=1, smearing='boxcar', **kwargs):
                           set_values={'dedoppler.jetsum.smearing': smearing}, **settings)
 
 
+@pytest.fixture
+def smearing_as_jetsum(monkeypatch):
+    """Make the smearing correction of the other kernels round down, as jetsum's 'boxcar' does.
+
+    hyperseti has no such setting. With equal widths, the S/N of the two implementations must agree exactly.
+    """
+    from hyperseti.kernels import smear_corr
+    monkeypatch.setitem(smear_corr.SMEARING_WIDTHS, 'next', 0.0)
+
+
 def search(x, **kwargs):
     from hyperseti.pipeline import GulpPipeline
     pipeline = GulpPipeline(to_data_array(x), config(**kwargs))
@@ -114,8 +124,8 @@ def test_missing_package(monkeypatch):
 @needs_jetsum
 @pytest.mark.parametrize('n_beam', [1, 3])
 @pytest.mark.parametrize('smearing_corr', [True, False])
-def test_same_hits_as_ddsk(n_beam, smearing_corr):
-    """With hyperseti's own smearing boxcar, the search gives the hit table of the ddsk kernel."""
+def test_same_hits_as_ddsk(n_beam, smearing_corr, smearing_as_jetsum):
+    """With equal smearing widths, the search gives the hit table of the ddsk kernel."""
     x = crowded_data(n_beam)
     ref, _ = search(x, kernel='ddsk', plan='hybrid', apply_smearing_corr=smearing_corr)     # not its default plan
     hits, _ = search(x, kernel='jetsum', apply_smearing_corr=smearing_corr)
@@ -126,7 +136,7 @@ def test_same_hits_as_ddsk(n_beam, smearing_corr):
 
 @needs_jetsum
 @pytest.mark.parametrize('blanked', [False, True])
-def test_combined_filter_matches_smear_corr(blanked):
+def test_combined_filter_matches_smear_corr(blanked, smearing_as_jetsum):
     """The S/N of the best combination is the maximum over hyperseti's filtered planes."""
     from hyperseti.dedoppler import apply_matched_filter, dedoppler
     from hyperseti.kernels.jetsum_search import JetsumMan
@@ -204,7 +214,7 @@ def test_wide_signal_is_not_pulled_to_high_drift():
 
 @needs_jetsum
 @pytest.mark.parametrize('n_blank', [1, 3])
-def test_combined_search_finds_all_signals(n_blank):
+def test_combined_search_finds_all_signals(n_blank, smearing_as_jetsum):
     """The boxcar search finds what the ddsk kernel finds, with the same S/N and extent."""
     x = crowded_data()
     ref, _ = search(x, kernel='ddsk', plan='hybrid', n_boxcar=8, n_blank=n_blank)
@@ -274,7 +284,7 @@ def test_single_spectrum_is_rejected():
 @needs_jetsum
 @pytest.mark.parametrize('plan', ['stepped', 'optimal', 'hybrid'])
 @pytest.mark.parametrize('boxcar', [None, 1, 2, 5, 16])
-def test_same_filtered_plane_as_hyperseti(plan, boxcar):
+def test_same_filtered_plane_as_hyperseti(plan, boxcar, smearing_as_jetsum):
     """Trial by trial, jetsum's sums are the dedoppler plane, filtered for smearing and a boxcar (None: unfiltered)."""
     from jetsum import NarrowbandSearch, plan_masks
 
