@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperseti.flagging import FLAGGING_METHODS
+from hyperseti.processing.preprocess import FLAGGING_METHODS
 from hyperseti.utils.masks import pad_flags
 from hyperseti.utils.gpu import HAS_CUPY
 
@@ -99,7 +99,7 @@ def test_pad_flags_matches_sk_flag_padding():
     import astropy.units as u
     from astropy.time import Time
     from hyperseti.core.data_array import from_metadata
-    from hyperseti.kurtosis import sk_flag
+    from hyperseti.processing.preprocess.flagging.kurtosis import sk_flag
     rng = np.random.default_rng(3)
     data = rng.chisquare(4, size=(16, 1, 512)).astype('float32')
     data[:, :, 100] = 0.01

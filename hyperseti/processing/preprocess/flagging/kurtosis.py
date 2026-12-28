@@ -1,14 +1,15 @@
+"""Spectral kurtosis, and flags from it (``preprocess.flagging.sk``)."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .core.data_array import DataArray
-from .utils.gpu import array_module
-from .utils.log import get_logger
-from .utils.masks import pad_flags
-from .utils.stats import n_accumulations
+from ....core.data_array import DataArray
+from ....utils.gpu import array_module
+from ....utils.log import get_logger
+from ....utils.masks import pad_flags
+from ....utils.stats import n_accumulations
 
 logger = get_logger('hyperseti.kurtosis')
 

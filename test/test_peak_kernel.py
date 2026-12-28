@@ -1,7 +1,7 @@
 import numpy as np
 import cupy as cp
 from hyperseti.kernels.peak_finder import PeakFinderMan, peak_find
-from hyperseti.normalize import normalize
+from hyperseti.processing.preprocess import normalize
 from hyperseti.io import from_h5
 
 from hyperseti.test_data import voyager_h5

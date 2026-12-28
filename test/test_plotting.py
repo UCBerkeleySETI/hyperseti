@@ -1,5 +1,5 @@
-from hyperseti.dedoppler import dedoppler
-from hyperseti.hits import hitsearch, merge_hits
+from hyperseti.processing.dedoppler import dedoppler
+from hyperseti.processing.hitsearch import hitsearch, merge_hits
 from hyperseti.io import from_fil, from_h5, from_setigen
 from hyperseti.utils.log import set_log_level
 from hyperseti.pipeline import GulpPipeline

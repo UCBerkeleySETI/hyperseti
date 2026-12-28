@@ -9,12 +9,12 @@ from astropy import units as u
 from scipy.ndimage import median_filter
 
 from hyperseti.core.data_array import DataArray
-from hyperseti.dedoppler import dedoppler_cpu
+from hyperseti.processing.dedoppler import dedoppler_cpu
 from hyperseti.core.dimension_scale import DimensionScale, TimeScale
 from hyperseti.utils.gpu import HAS_CUPY, cp, to_numpy
-from hyperseti.hits import merge_hits
-from hyperseti.normalize import moving_average_bandpass, moving_median_bandpass, normalize
-from hyperseti.rfi import hit_features
+from hyperseti.processing.hitsearch import merge_hits
+from hyperseti.processing.preprocess import moving_average_bandpass, moving_median_bandpass, normalize
+from hyperseti.processing.hitsearch import hit_features
 
 
 def _make_da(arr: np.ndarray, on_gpu: bool = False) -> DataArray:
@@ -102,7 +102,7 @@ def test_ddsk_cpu_includes_time_offset():
 
 @pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 def test_ddsk_gpu_includes_time_offset():
-    from hyperseti.dedoppler import dedoppler
+    from hyperseti.processing.dedoppler import dedoppler
 
     rng = np.random.default_rng(42)
     n_t, n_f = 16, 1024
@@ -147,8 +147,8 @@ def test_merge_hits_narrow_boxcar_fast_path():
 @pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 @pytest.mark.parametrize('boxcar_size,smear', [(1, True), (4, True), (8, False)])
 def test_fused_smear_max_and_extent_matches_unfused(boxcar_size, smear):
-    from hyperseti.dedoppler import dedoppler
-    from hyperseti.hits import hitsearch
+    from hyperseti.processing.dedoppler import dedoppler
+    from hyperseti.processing.hitsearch import hitsearch
     from hyperseti.kernels import PeakFinderMan, SignalExtentMan, SmearCorrMan
 
     rng = np.random.default_rng(77 + boxcar_size)
@@ -162,7 +162,7 @@ def test_fused_smear_max_and_extent_matches_unfused(boxcar_size, smear):
 
     sc_ref = SmearCorrMan()
     sc_ref.init(*dd_raw.shape)
-    from hyperseti.dedoppler import apply_matched_filter
+    from hyperseti.processing.dedoppler import apply_matched_filter
     dd_filt = apply_matched_filter(dd_raw, boxcar_size=boxcar_size, smear=smear, mm_sc=sc_ref)
     hits_ref = hitsearch(dd_filt, threshold=10.0, min_fdistance=64)
 
@@ -241,7 +241,7 @@ def test_merge_hits_deduplicates_exact_same_channel_idx():
 
 @pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 def test_dedoppler_no_negative_zero_drift_rate():
-    from hyperseti.dedoppler import dedoppler
+    from hyperseti.processing.dedoppler import dedoppler
 
     rng = np.random.default_rng(5)
     raw = (100.0 + rng.normal(0.0, 5.0, (16, 1, 2048))).astype(np.float32)

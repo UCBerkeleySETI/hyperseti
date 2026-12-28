@@ -1,8 +1,8 @@
 from hyperseti.core.data_array import DataArray
-from hyperseti.dedoppler import dedoppler
+from hyperseti.processing.dedoppler import dedoppler
 from hyperseti.utils.filter import apply_boxcar
-from hyperseti.normalize import normalize
-from hyperseti.hits import hitsearch, merge_hits
+from hyperseti.processing.preprocess import normalize
+from hyperseti.processing.hitsearch import hitsearch, merge_hits
 from hyperseti.pipeline import find_et, GulpPipeline
 from hyperseti.io import from_fil, from_h5, from_setigen
 from hyperseti.utils.log import set_log_level

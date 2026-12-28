@@ -10,7 +10,7 @@ from astropy.coordinates import SkyCoord
 from hyperseti.observation.barycentric import barycentric_factor
 from hyperseti.observation.telescopes import telescope_id
 from hyperseti.injection import inject_signals, make_background
-from hyperseti.preflag import load_flag_file
+from hyperseti.processing.preprocess import load_flag_file
 
 REPO = Path(__file__).resolve().parent.parent
 

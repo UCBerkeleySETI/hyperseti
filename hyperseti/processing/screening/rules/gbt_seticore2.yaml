@@ -1,7 +1,7 @@
 # Hit screening rules for the Green Bank Telescope (Breakthrough Listen backend),
 # transcribed from seticore2 screen_hit1() (dedoppler.cpp, K. Houston, sc8 branch).
 #
-# Logic (applied to each hit, see hyperseti.screening):
+# Logic (applied to each hit, see hyperseti.processing.screening):
 #   - params = defaults, overridden by every matching region, in file order
 #   - reject if a matching region has reject: true
 #   - reject if blk_sk >= blk_sk_limit                    (block SK, clipped)

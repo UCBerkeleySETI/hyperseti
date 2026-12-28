@@ -1,7 +1,7 @@
-""" CUDA kernel for one SumThreshold pass (hyperseti.flagging.sumthreshold)
+""" CUDA kernel for one SumThreshold pass (hyperseti.processing.preprocess.flagging.sumthreshold)
 
 GPU only: imports CuPy at module level. The NumPy reference is
-``hyperseti.flagging.sumthreshold.sumthreshold_pass_numpy``.
+``hyperseti.processing.preprocess.flagging.sumthreshold.sumthreshold_pass_numpy``.
 """
 from __future__ import annotations
 

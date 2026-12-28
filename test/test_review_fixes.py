@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
-from hyperseti.blanking import blank_hit
+from hyperseti.processing.hitsearch import blank_hit
 from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.utils.drift import drift_offsets, drift_to_shift
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
@@ -13,7 +13,7 @@ from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io import resolve_config
 from hyperseti.io.hit_db import HitDatabase, generate_metadata
-from hyperseti.normalize import normalize
+from hyperseti.processing.preprocess import normalize
 
 from .test_stage2_cpu import _make_hits_df, _make_synthetic_h5
 

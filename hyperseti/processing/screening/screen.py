@@ -27,7 +27,7 @@ A rule set (YAML file or dict) has the form:
 
 Matching regions override the defaults in file order, so list specific sub-ranges
 after the wider range they sit in. Rule sets shipped with hyperseti are in
-hyperseti/rules/ and can be given by name (e.g. 'gbt_seticore2'). A list of rule sets
+hyperseti/processing/screening/rules/ and can be given by name (e.g. 'gbt_seticore2'). A list of rule sets
 applies each one and combines their flags (e.g. ['gbt_seticore2', 'multibeam']).
 
 The multibeam checks look across hits rather than at one hit: a signal from a point on
@@ -45,8 +45,8 @@ import yaml
 import numpy as np
 import pandas as pd
 
-from .observation.telescopes import _applies_mask, _extract_tel_ids, check_telescope
-from .utils.log import get_logger
+from ...observation.telescopes import _applies_mask, _extract_tel_ids, check_telescope
+from ...utils.log import get_logger
 logger = get_logger('hyperseti.screening')
 
 RULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rules')

@@ -16,8 +16,7 @@ from hyperseti.utils.drift import drift_offsets
 from hyperseti.observation.barycentric import barycentric_velocity, barycentric_frequency
 from hyperseti.io.hit_writers import (write_dat, incoherent_power, signal_frequency_range,
                                       signal_channel_range, path_shift)
-from hyperseti.screening import (screen_hits, describe_flags, multibeam_coincidence, SCREEN_FLAGS,
-                                 load_rules)
+from hyperseti.processing.screening import screen_hits, describe_flags, multibeam_coincidence, SCREEN_FLAGS, load_rules
 
 N_T, DT, DF = 16, 1.0, 1000.0          # time steps, s, Hz
 F0 = 1400.0                            # MHz

@@ -9,19 +9,20 @@ from astropy import units as u
 from astropy.coordinates import Angle
 from astropy.time import Time
 
-from hyperseti.blanking import blank_edges, edge_channel_mask, remove_dc_spike
+from hyperseti.processing.preprocess import blank_edges, edge_channel_mask, remove_dc_spike
 from hyperseti.cadence import HDBSCANEventSearch, Scan, SeticoreEventSearch
 from hyperseti.observation.coarse_channel import check_gulp_size
 from hyperseti.core.data_array import from_metadata
-from hyperseti.dedoppler import apply_boxcar_drift, dedoppler, dedoppler_simple
+from hyperseti.processing.dedoppler import apply_boxcar_drift, dedoppler, dedoppler_simple
 from hyperseti.utils.filter import apply_boxcar
-from hyperseti.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
+from hyperseti.processing.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io import from_fil
 from hyperseti.kernels.peak_finder import filter_adjacent_hits
-from hyperseti.normalize import moving_average_bandpass, normalize
+from hyperseti.processing.preprocess import moving_average_bandpass, normalize
 from hyperseti.pipeline import GulpPipeline
-from hyperseti.rfi import block_sk, hit_features
+from hyperseti.processing.preprocess import block_sk
+from hyperseti.processing.hitsearch import hit_features
 from hyperseti.thirdparty import sigproc
 from hyperseti.tsdat import write_tophit_line
 

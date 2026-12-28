@@ -1,12 +1,13 @@
-from hyperseti.blanking import blank_edges, blank_extrema, blank_hits, blank_hits_gpu
+from hyperseti.processing.preprocess import blank_edges, blank_extrema
+from hyperseti.processing.hitsearch import blank_hits, blank_hits_gpu
 from hyperseti.kernels.blank_hits import BlankHitsMan
 from hyperseti.io import from_setigen
 from hyperseti.pipeline import GulpPipeline
 
-from hyperseti.normalize import normalize
-from hyperseti.kurtosis import sk_flag
-from hyperseti.hits import hitsearch
-from hyperseti.dedoppler import dedoppler
+from hyperseti.processing.preprocess import normalize
+from hyperseti.processing.preprocess.flagging.kurtosis import sk_flag
+from hyperseti.processing.hitsearch import hitsearch
+from hyperseti.processing.dedoppler import dedoppler
 from hyperseti.io import from_h5
 from hyperseti.hit_browser import HitBrowser
 

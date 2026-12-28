@@ -250,7 +250,7 @@ def test_migrate_without_warnings():
 
 def test_hit_database_migrates_stored_configs(tmp_path):
     import pandas as pd
-    from hyperseti.hits import create_empty_hits_table
+    from hyperseti.processing.hitsearch import create_empty_hits_table
     from hyperseti.io.hit_db import HitDatabase
 
     v1 = {'preprocess': {'noise': 'std', 'bandpass': {'window_size': None}},

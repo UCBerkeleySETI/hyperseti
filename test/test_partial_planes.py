@@ -5,10 +5,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperseti import comb
-from hyperseti import hits as hits_module
+from hyperseti.processing.hitsearch import comb
+from hyperseti.processing.hitsearch import merge as merge_module
 from hyperseti.utils.gpu import HAS_CUPY
-from hyperseti.hits import merge_hits
+from hyperseti.processing.hitsearch import merge_hits
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 
@@ -38,8 +38,8 @@ def merge_one_by_one(hits: pd.DataFrame, delta_dd: float, duration: float, f_ste
 @pytest.mark.parametrize('block, pairs', [(256, 1 << 18), (7, 50)])
 def test_merge_hits_follows_its_rules(monkeypatch, block, pairs):
     """Hits compared in blocks are merged as if they were compared one at a time."""
-    monkeypatch.setattr(hits_module, 'MERGE_BLOCK', block)
-    monkeypatch.setattr(hits_module, 'MERGE_PAIRS', pairs)
+    monkeypatch.setattr(merge_module, 'MERGE_BLOCK', block)
+    monkeypatch.setattr(merge_module, 'MERGE_PAIRS', pairs)
     rng = np.random.default_rng(2)
     for n, span in ((2, 10), (150, 400), (300, 20000)):
         hits = pd.DataFrame({
@@ -64,7 +64,7 @@ def test_comb_periods_do_not_depend_on_the_batch(monkeypatch):
 @needs_gpu
 @pytest.mark.parametrize('kernel', ['ddsk', 'dedoppler'])
 def test_dedoppler_of_some_trials(kernel):
-    from hyperseti.dedoppler import dedoppler
+    from hyperseti.processing.dedoppler import dedoppler
     from hyperseti.utils.gpu import cp
     from hyperseti.injection import make_background
     data = make_background(n_chan=2**12, n_beam=2, seed=1)

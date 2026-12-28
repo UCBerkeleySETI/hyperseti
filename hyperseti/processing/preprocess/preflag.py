@@ -1,12 +1,12 @@
 """ Preflag frequency ranges: known-bad bands from the config or from flag files
 
 ``preprocess.preflag`` lists channels that are bad before any data are looked at. Besides
-the coarse-channel edges (``blanking.edge_channel_mask``), it takes frequency ranges:
+the coarse-channel edges (``edge_channel_mask``), it takes frequency ranges:
 
 * ``ranges``: inline, ``[{f_lo: MHz, f_hi: MHz, name: str}, ...]``;
 * ``file``: a flag file, or a list of them. Each is a path to a YAML file
   (``{telescope: ..., ranges: [...]}``, or just the list) or a CSV file with the header
-  ``f_lo,f_hi,name``, or the name of a list bundled in ``hyperseti/flags/``
+  ``f_lo,f_hi,name``, or the name of a list bundled in ``hyperseti/processing/preprocess/flags/``
   (``gbt_known_rfi``).
 
 The keys are the band keys of the screening rules (``f_lo``, ``f_hi``, ``name``), so one
@@ -24,16 +24,19 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
-from .utils.gpu import array_module
+from ...observation.coarse_channel import get_nfpc, gulp_channel_offset
+from ...utils.gpu import array_module
 
 if TYPE_CHECKING:
-    from .core.data_array import DataArray
+    import cupy as cp
+
+    from ...core.data_array import DataArray
 
 FLAGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'flags')
 
 
 def bundled_flag_files() -> list[str]:
-    """Names of the flag lists bundled in ``hyperseti/flags/`` (without ``.yaml``)."""
+    """Names of the flag lists bundled in ``hyperseti/processing/preprocess/flags/`` (without ``.yaml``)."""
     return sorted(f[:-5] for f in os.listdir(FLAGS_DIR) if f.endswith('.yaml'))
 
 
@@ -177,5 +180,81 @@ def range_channel_mask(data_array: DataArray, ranges: list[dict]) -> np.ndarray:
     return mask if xp is np else xp.asarray(mask)
 
 
-__all__ = ['FLAGS_DIR', 'bundled_flag_files', 'check_ranges', 'load_flag_file', 'preflag_ranges',
-           'range_channel_mask']
+def edge_channel_mask(data_array: DataArray, n_chan: int,
+                      coarse_only: bool = False, nfpc: int | None = None) -> np.ndarray | cp.ndarray:
+    """Return a 1D boolean mask (True = edge channel) for ``data_array``.
+
+    When ``coarse_only=False``, marks the outer ``n_chan`` channels at both ends of the
+    gulp. When ``coarse_only=True``, marks only the outer ``n_chan`` channels at true
+    coarse-channel boundaries, located by absolute channel index, so interior gulp seams
+    stay unmasked. If the coarse-channel width ``nfpc`` is unknown, the whole file is
+    treated as one band and only its two outer edges are marked.
+
+    Args:
+        data_array (DataArray): Data, possibly a gulp sliced from a larger array; the
+            last axis is frequency.
+        n_chan (int): Channels to mark at each edge. If <= 0, nothing is marked.
+        coarse_only (bool): Mark coarse-channel edges (True) or gulp edges (False).
+        nfpc (int): Fine channels per coarse channel (only used when
+            ``coarse_only=True``). ``None`` means inferred with ``get_nfpc``.
+
+    Returns:
+        np.ndarray | cp.ndarray: Boolean mask with one entry per channel of
+        ``data_array``, on the same backend as its data.
+    """
+    n_local = data_array.data.shape[-1]
+    xp = array_module(data_array.data)
+    mask = xp.zeros(n_local, dtype=bool)
+    if n_chan <= 0 or n_local == 0:
+        return mask
+
+    if not coarse_only:
+        mask[:n_chan] = True
+        mask[max(0, n_local - n_chan):] = True
+        return mask
+
+    offset = gulp_channel_offset(data_array)
+    n_total = data_array.parent_shape[-1] if data_array.parent_shape is not None else n_local
+    if nfpc is None:
+        nfpc = get_nfpc(data_array)
+    if nfpc is None or nfpc <= 0:
+        nfpc = n_total
+    for cc in range(offset // nfpc, (offset + n_local - 1) // nfpc + 1):
+        lo_edge = cc * nfpc
+        hi_edge = min((cc + 1) * nfpc, n_total)
+        for a, b in ((lo_edge, lo_edge + n_chan), (hi_edge - n_chan, hi_edge)):
+            a_l, b_l = max(a - offset, 0), min(b - offset, n_local)
+            if a_l < b_l:
+                mask[a_l:b_l] = True
+    return mask
+
+
+def blank_edges(data_array: DataArray, n_chan: int, mode: str = 'coarse', nfpc: int | None = None,
+                coarse_only: bool | None = None) -> DataArray:
+    """Blank n_chan channels at band edges.
+
+    Args:
+        data_array (DataArray): data, possibly a gulp sliced from a larger array
+        n_chan (int): channels to blank at each edge
+        mode (str): 'coarse' (default) blanks the edges of every coarse channel, located by
+                    absolute channel index, so gulps inside a coarse channel are untouched.
+                    If the number of fine channels per coarse channel is unknown, the whole
+                    file is treated as one band and only its two outer edges are blanked.
+                    'gulp' blanks the edges of this array (the old behaviour).
+        nfpc (int): fine channels per coarse channel (default: inferred with get_nfpc)
+        coarse_only (bool): alias for mode ('coarse' if True, 'gulp' if False)
+    """
+    if n_chan <= 0:
+        return data_array
+    if coarse_only is not None:
+        mode = 'coarse' if coarse_only else 'gulp'
+    if mode not in ('coarse', 'gulp'):
+        raise ValueError(f"blank_edges: mode must be 'coarse' or 'gulp', got {mode!r}")
+    mask = edge_channel_mask(data_array, n_chan, coarse_only=(mode == 'coarse'), nfpc=nfpc)
+    if bool(mask.any()):
+        data_array.data[..., mask] = 0
+    return data_array
+
+
+__all__ = ['FLAGS_DIR', 'blank_edges', 'bundled_flag_files', 'check_ranges', 'edge_channel_mask', 'load_flag_file',
+           'preflag_ranges', 'range_channel_mask']

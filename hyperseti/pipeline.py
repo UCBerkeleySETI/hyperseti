@@ -13,25 +13,22 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
-from .classify import classify_hits
-from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, drift_plan, is_auto,
                      max_search_width, merge_config, none_if_auto, resolve_config)
 from .core.data_array import DataArray
-from .dedoppler import apply_matched_filter, dedoppler, drift_grid
-from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS
 from .hit_browser import HitBrowser
-from .hits import create_empty_hits_table, hitsearch, merge_hits
-from .io.hit_db import HitDatabase
-from .io.hit_writers import write_dat, write_hits_capnp
 from .io.load_data import load_data
-from .normalize import normalize
 from .observation.barycentric import add_rest_frame, check_rest_frame
 from .observation.coarse_channel import check_gulp_size, get_nfpc, gulp_channel_offset
-from .preflag import preflag_ranges, range_channel_mask
-from .rfi import block_sk, hit_features
-from .screening import screen_hits
+from .processing.classification import classify_hits
+from .processing.dedoppler import apply_matched_filter, dedoppler, drift_grid
+from .processing.hitsearch import (COMB_COLUMNS, blank_hits_gpu, create_empty_hits_table, harvest_comb_teeth,
+                                   hit_features, hitsearch, init_comb_columns, merge_hits)
+from .processing.output import HIT_DATABASE_TYPES, stamps_filename, write_hit_output
+from .processing.output.write import _beside_output, _check_new_observation, _observation_name, _output_type
+from .processing.preprocess import (FLAGGING_METHODS, NEEDS_TIME_STEPS, blank_extrema, block_sk, edge_channel_mask,
+                                    normalize, preflag_ranges, range_channel_mask, remove_dc_spike)
+from .processing.screening import screen_hits
 from .utils.drift import calc_delta_dd, calc_ndrift, drift_to_shift
 from .utils.gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .utils.log import (FILE_LOG_FORMAT, get_logger, get_stage_logger, restore_pipeline_log_levels,
@@ -61,7 +58,7 @@ log_out = get_stage_logger('find_et', 'output')
 if TYPE_CHECKING:
     import setigen as stg
 
-    from .kernels.jetsum_search import BestTrials
+    from .processing.dedoppler.jetsum import BestTrials
     from .kernels.kernel_manager import KernelManager
 
 
@@ -132,7 +129,7 @@ class GulpPipeline(object):
 
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
         if _uses_jetsum(self.config) and 'jetsum' not in self.kernel_managers:
-            from .kernels.jetsum_search import JetsumMan        # imports jetsum, which only this kernel needs
+            from .processing.dedoppler.jetsum import JetsumMan        # imports jetsum, which only this kernel needs
             self.kernel_managers['jetsum'] = JetsumMan()
 
         self.mask = None
@@ -926,114 +923,6 @@ def _gulp_worker(filename: str, config: dict, gulps: list, gpu_id: int, prefetch
     finally:
         ds.close()
     return pd.concat(out, ignore_index=True) if out else create_empty_hits_table(sk_col=_has_ddsk(config))
-
-
-def _beside_output(filename_out: str | os.PathLike, suffix: str) -> str:
-    """Path of a companion to an output file: its name with the extension replaced by ``suffix``."""
-    base = os.fspath(filename_out).rstrip(os.sep)       # a Parquet hit database is a directory
-    return os.path.splitext(base)[0] + suffix
-
-
-def stamps_filename(filename_out: str | os.PathLike) -> str:
-    """``<stem>.stamps.h5`` next to an output file (``hits.hitdb`` -> ``hits.stamps.h5``)."""
-    return _beside_output(filename_out, '.stamps.h5')
-
-
-HIT_DATABASE_TYPES = ('hitdb', 'h5', 'hdf5', 'db')
-
-
-def _output_type(filename_out: str | os.PathLike, filetype_out: str | None = None) -> str:
-    """Output type for ``write_hit_output``: 'csv', 'dat', 'hits', 'stamps' or 'hitdb'.
-
-    Raises:
-        ValueError: If ``filetype_out`` is unknown.
-    """
-    if filetype_out is None:
-        lower = os.fspath(filename_out).lower()
-        ext = os.path.splitext(lower)[1].lstrip('.')
-        if lower.endswith('.stamps.h5') or ext == 'stamps':
-            return 'stamps'
-        return ext if ext in ('csv', 'dat', 'hits') else 'hitdb'
-    ftype = filetype_out.lower()
-    if ftype not in ('csv', 'dat', 'hits', 'stamps', *HIT_DATABASE_TYPES):
-        raise ValueError(f"Unknown filetype_out '{filetype_out}'")
-    return ftype
-
-
-def _observation_name(ds: DataArray, obs_id: str | None, input_filename: str | None) -> str:
-    """Name of an observation in a hit database: ``obs_id``, else the input file's basename."""
-    name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
-    return obs_id or os.path.basename(str(name))
-
-
-def _check_new_observation(filename_out: str | os.PathLike, obs_id: str) -> None:
-    """Raise FileExistsError if the hit database exists and already holds ``obs_id``."""
-    if not os.path.exists(filename_out):
-        return
-    with HitDatabase(filename_out, mode='r') as db:
-        if obs_id in db.list_obs():
-            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-
-
-def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: DataArray, config: dict,
-                     filetype_out: str | None = None, obs_id: str | None = None,
-                     input_filename: str | None = None, overwrite_obs: bool = True) -> str:
-    """Write a hit table as csv, dat, hits (capnp) or a hit database.
-
-    Hit databases are opened in append mode: the hits are stored under obs_id (default:
-    the input file's basename) and other observations in the file are kept. An existing
-    entry for the same obs_id is replaced (with a warning) when overwrite_obs is True,
-    and raises FileExistsError otherwise.
-
-    Args:
-        dframe (pd.DataFrame): Hit table.
-        filename_out (str or PathLike): Output file.
-        ds (DataArray): The searched observation (for header metadata and stamps).
-        config (dict): Pipeline config; ``output.rest_frame``, ``output.stamps`` and
-            ``observation.telescope`` set dat and stamp options, and ``dedoppler.max_dd``
-            is written to dat headers.
-        filetype_out (str): 'csv', 'dat', 'hits', 'stamps', or 'h5' / 'db' / 'hitdb' /
-            'hdf5' for a hit database. ``None`` means inferred from the extension of
-            ``filename_out`` (anything unrecognised is a hit database).
-        obs_id (str): Observation name in a hit database. ``None`` means the basename
-            of ``input_filename`` (or of the data's file name).
-        input_filename (str): Input file name stored in a hit database.
-        overwrite_obs (bool): Replace an existing ``obs_id`` in a hit database.
-
-    Returns:
-        str: the output type written.
-
-    Raises:
-        FileExistsError: If ``obs_id`` is already in the hit database and
-            ``overwrite_obs`` is False.
-        ValueError: If ``filetype_out`` is unknown.
-    """
-    out_conf = config.get('output', {}) or {}
-    ftype = _output_type(filename_out, filetype_out)
-    nfpc = none_if_auto((config.get('observation') or {}).get('nfpc'))
-    if ftype == 'csv':
-        dframe.to_csv(filename_out, index=False)
-    elif ftype in HIT_DATABASE_TYPES:
-        name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
-        obs_id = _observation_name(ds, obs_id, input_filename)
-        with HitDatabase(filename_out, mode='a') as db:
-            if obs_id in db.list_obs():
-                if not overwrite_obs:
-                    raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-                log_out.warning(f"Replacing observation '{obs_id}' in {filename_out}")
-            db.add_obs(obs_id, dframe, input_filename=str(name), config=config, overwrite=overwrite_obs)
-    elif ftype == 'dat':
-        write_dat(dframe, filename_out, ds, max_drift_rate=config.get('dedoppler', {}).get('max_dd'),
-                  rest_frame=check_rest_frame(out_conf.get('rest_frame', 'barycentric')),
-                  telescope=none_if_auto((config.get('observation') or {}).get('telescope')), nfpc=nfpc)
-    elif ftype == 'stamps':
-        from .io.stamps import write_stamps
-        stamp_conf = out_conf.get('stamps', {}) or {}
-        write_stamps(dframe, ds, filename_out, padding=stamp_conf.get('padding', 40),
-                     normalized=stamp_conf.get('normalized', False))
-    elif ftype == 'hits':
-        write_hits_capnp(dframe, filename_out, ds, nfpc=nfpc)
-    return ftype
 
 
 def _plain_number(val):

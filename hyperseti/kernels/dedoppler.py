@@ -274,7 +274,7 @@ class DedopplerMan(KernelManager):
                 time samples for each trial, int32, shape (N_dopp,).
             boxcar_size (int): Width of frequency boxcar to apply before dedoppler (1 = none).
                 The pipeline no longer uses this: it filters the dedoppler
-                output instead (hyperseti.dedoppler.apply_matched_filter).
+                output instead (hyperseti.processing.dedoppler.apply_matched_filter).
             blank_mask (cp.ndarray): Optional boolean mask (N_time, N_beam, N_chan) of
                 blanked pixels; cast to uint8. ``None`` means no samples are blanked.
             min_valid (int): Minimum valid samples along a path for the dedoppler sum to

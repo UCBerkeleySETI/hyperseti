@@ -13,7 +13,7 @@ from hyperseti.check_config import cmd_tool as check_config_tool
 from hyperseti.config import (DEFAULT_CONFIG, check_config_files, config_warnings, default_config,
                               merge_config, on_off_configs, resolve_config)
 from hyperseti.findET import build_config, build_parser
-from hyperseti.screening import SCREEN_FLAGS, load_rules, screen_hits
+from hyperseti.processing.screening import SCREEN_FLAGS, load_rules, screen_hits
 
 
 def _cli_config(*args):

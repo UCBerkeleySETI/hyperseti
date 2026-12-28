@@ -5,8 +5,8 @@ import setigen as stg
 
 from astropy import units as u
 from hyperseti.io import from_setigen
-from hyperseti.dedoppler import dedoppler
-from hyperseti.normalize import normalize
+from hyperseti.processing.dedoppler import dedoppler
+from hyperseti.processing.preprocess import normalize
 from hyperseti.core.data_array import DataArray
 from hyperseti.kernels.smear_corr import apply_smear_corr, SmearCorrMan
 

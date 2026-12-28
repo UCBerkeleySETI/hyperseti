@@ -42,12 +42,12 @@ try:
 except Exception:  # pragma: no cover - private SciPy fallback
     _scipy_select_by_distance = None
 
-from .core.data_array import DataArray
-from .utils.drift import drift_offsets, drift_to_shift
-from .utils.extent import get_signal_extents
-from .utils.gpu import array_module, to_numpy
-from .utils.log import get_logger
-from .utils.stats import n_accumulations, sk_offset
+from ...core.data_array import DataArray
+from ...utils.drift import drift_offsets, drift_to_shift
+from ...utils.extent import get_signal_extents
+from ...utils.gpu import array_module, to_numpy
+from ...utils.log import get_logger
+from ...utils.stats import n_accumulations, sk_offset
 
 logger = get_logger('hyperseti.comb')
 
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import cupy as cp
-    from .kernels.signal_extent import SignalExtentMan
+    from ...kernels.signal_extent import SignalExtentMan
 
 COMB_COLUMNS: tuple[str, ...] = (
     'comb_n_teeth',

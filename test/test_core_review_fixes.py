@@ -7,9 +7,9 @@ from astropy.time import Time
 
 from hyperseti.core.data_array import from_metadata
 from hyperseti.utils.gpu import HAS_CUPY, cp
-from hyperseti.hits import merge_hits
-from hyperseti.normalize import normalize
-from hyperseti.rfi import block_sk
+from hyperseti.processing.hitsearch import merge_hits
+from hyperseti.processing.preprocess import normalize
+from hyperseti.processing.preprocess import block_sk
 from hyperseti.utils.stats import sk_offset
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
@@ -66,7 +66,7 @@ def test_sk_offset_cache_follows_replaced_arrays():
 
 @needs_gpu
 def test_smear_corr_manager_info_and_reuse_after_reduce_max():
-    from hyperseti.dedoppler import dedoppler
+    from hyperseti.processing.dedoppler import dedoppler
     from hyperseti.kernels import SmearCorrMan
 
     da = make_data()

@@ -37,7 +37,7 @@ from astropy import units as u
 
 from ..core.data_array import DataArray
 from ..core.dimension_scale import DimensionScale, TimeScale
-from ..normalize import normalize_cutout
+from ..processing.preprocess import normalize_cutout
 from ..utils.gpu import to_numpy
 from ..utils.log import get_logger
 from ._atomic import atomic_write

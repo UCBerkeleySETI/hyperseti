@@ -6,7 +6,7 @@ no other inputs, so it maps directly onto a block in another framework:
 * boxcar_filter(data, width, axis, norm): moving boxcar along one axis.
 * matched_filter_norm(boxcar_size, n_smear): the normalisation of the combined
   signal-width and smearing boxcar used on dedoppler planes
-  (see hyperseti.dedoppler.apply_matched_filter, which runs it as one CUDA kernel).
+  (see hyperseti.processing.dedoppler.apply_matched_filter, which runs it as one CUDA kernel).
 
 apply_boxcar() is the older interface, kept for compatibility.
 """

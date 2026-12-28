@@ -501,10 +501,10 @@ def _resolve_search_config(preset: str, config_path: str | None, overrides: dict
         ValueError: If the preset, an override or the resulting config is invalid.
         PermissionError: If the config, or a file it names, is outside HYPERSETI_MCP_ROOTS.
     """
-    from hyperseti.classify import CATALOGS_DIR
+    from hyperseti.processing.classification import CATALOGS_DIR
     from hyperseti.config import CONFIG_PRESETS, resolve_config
-    from hyperseti.preflag import FLAGS_DIR
-    from hyperseti.screening import RULES_DIR
+    from hyperseti.processing.preprocess import FLAGS_DIR
+    from hyperseti.processing.screening import RULES_DIR
     if config_path:
         source = str(_check_path(config_path))
     elif preset in CONFIG_PRESETS:
@@ -566,17 +566,17 @@ def _telescope_name(tel_id: Any) -> str | None:
 
 
 def _bundled_rules() -> list[str]:
-    from hyperseti.screening import RULES_DIR
+    from hyperseti.processing.screening import RULES_DIR
     return sorted(f[:-5] for f in os.listdir(RULES_DIR) if f.endswith('.yaml'))
 
 
 def _bundled_flags() -> list[str]:
-    from hyperseti.preflag import bundled_flag_files
+    from hyperseti.processing.preprocess import bundled_flag_files
     return sorted(bundled_flag_files())
 
 
 def _bundled_catalogs() -> list[str]:
-    from hyperseti.classify import CATALOGS_DIR
+    from hyperseti.processing.classification import CATALOGS_DIR
     return sorted(f[:-5] for f in os.listdir(CATALOGS_DIR) if f.endswith('.yaml'))
 
 
@@ -584,7 +584,7 @@ def _resolve_catalog_arg(catalogs: str | list[str] | None) -> str | list[str] | 
     """Validate any file-path entries in ``catalogs`` against HYPERSETI_MCP_ROOTS."""
     if catalogs is None:
         return None
-    from hyperseti.classify import CATALOGS_DIR
+    from hyperseti.processing.classification import CATALOGS_DIR
     bundled = _bundled_catalogs()
     if isinstance(catalogs, str):
         return _check_named_file(catalogs, bundled, bundled_dir=CATALOGS_DIR)
@@ -725,7 +725,7 @@ def _summarize_hits(df: pd.DataFrame) -> dict[str, Any]:
 
 def _annotate_screen_flags(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Attach human-readable ``screen_flag_names`` alongside integer ``screen_flags``."""
-    from hyperseti.screening import describe_flags
+    from hyperseti.processing.screening import describe_flags
     for rec in records:
         if 'screen_flags' in rec and rec['screen_flags'] is not None:
             rec['screen_flag_names'] = describe_flags(int(rec['screen_flags']))
@@ -820,9 +820,9 @@ def hyperseti_status() -> dict[str, Any]:
     free memory, config presets, bundled screening rules, preflag files, carrier catalogs,
     signal classes, flagging methods, rest frames, and the directories this server may access."""
     from hyperseti.observation.barycentric import REST_FRAMES
-    from hyperseti.classify import SIGNAL_CLASSES
+    from hyperseti.processing.classification import SIGNAL_CLASSES
     from hyperseti.config import CONFIG_PRESETS
-    from hyperseti.flagging import FLAGGING_METHODS
+    from hyperseti.processing.preprocess import FLAGGING_METHODS
     gpus = []
     if hyperseti.HAS_CUPY:
         import cupy as cp
@@ -1094,7 +1094,7 @@ async def run_search(path: str, preset: str = 'standard', config_path: str | Non
     config = _resolve_search_config(preset, config_path, overrides, set_values)
     out = _check_output(output_path, overwrite) if output_path else None
     if out is not None:
-        from hyperseti.pipeline import stamps_filename
+        from hyperseti.processing.output import stamps_filename
         if _is_hit_database(out) and not overwrite:
             _refuse_existing_obs(out, [obs_id or data.name])
         writes_stamps = config['output']['stamps'].get('enabled') and not out.name.lower().endswith(('.stamps', '.stamps.h5'))
@@ -1391,7 +1391,7 @@ def screen_hits_tool(hits_path: str, rules: str = 'gbt_seticore2', telescope: st
     Returns:
         n_hits, n_pass, n_failing_by_rule, passing_hits (and optionally failing_hits, output_path).
     """
-    from hyperseti.screening import RULES_DIR, SCREEN_FLAGS, screen_hits
+    from hyperseti.processing.screening import RULES_DIR, SCREEN_FLAGS, screen_hits
     hits = _load_hits(hits_path, obs_id)
     rule_arg = _check_named_file(rules, _bundled_rules(), bundled_dir=RULES_DIR)
     screened = screen_hits(hits, rule_arg, telescope=telescope)
@@ -1449,7 +1449,7 @@ def classify_hits_tool(hits_path: str, catalogs: str | list[str] | None = 'satel
         n_hits, n_components, signal_classes, rfi_sources, rfi_categories, paginated hits,
         and output_path when saved.
     """
-    from hyperseti.classify import classify_hits
+    from hyperseti.processing.classification import classify_hits
     hits = _load_hits(hits_path, obs_id)
     cat_arg = _resolve_catalog_arg(catalogs)
     classified = classify_hits(
@@ -1906,7 +1906,7 @@ def screening_rules_list() -> str:
 @mcp.resource('hyperseti://screening/rules/{name}', mime_type='application/yaml',
               description='Full YAML definition of a bundled screening rule set')
 def screening_rule_detail(name: str) -> str:
-    from hyperseti.screening import RULES_DIR
+    from hyperseti.processing.screening import RULES_DIR
     avail = _bundled_rules()
     if name not in avail:
         raise ResourceNotFoundError(f"Unknown rule set {name!r}; choose from {avail}")
@@ -1922,7 +1922,7 @@ def preflag_files_list() -> str:
 @mcp.resource('hyperseti://preflag/files/{name}', mime_type='application/yaml',
               description='Full YAML definition of a bundled preflag file')
 def preflag_file_detail(name: str) -> str:
-    from hyperseti.preflag import FLAGS_DIR
+    from hyperseti.processing.preprocess import FLAGS_DIR
     avail = _bundled_flags()
     if name not in avail:
         raise ResourceNotFoundError(f"Unknown preflag file {name!r}; choose from {avail}")
@@ -1932,7 +1932,7 @@ def preflag_file_detail(name: str) -> str:
 @mcp.resource('hyperseti://catalogs', mime_type='application/yaml',
               description='List of bundled known-carrier RFI/spacecraft catalogs and morphology signal classes')
 def catalogs_list() -> str:
-    from hyperseti.classify import SIGNAL_CLASSES
+    from hyperseti.processing.classification import SIGNAL_CLASSES
     return yaml.safe_dump({
         'bundled_catalogs': _bundled_catalogs(),
         'signal_classes': list(SIGNAL_CLASSES),
@@ -1942,7 +1942,7 @@ def catalogs_list() -> str:
 @mcp.resource('hyperseti://catalogs/{name}', mime_type='application/yaml',
               description='Full YAML definition of a bundled known-carrier catalog')
 def catalog_detail(name: str) -> str:
-    from hyperseti.classify import CATALOGS_DIR
+    from hyperseti.processing.classification import CATALOGS_DIR
     avail = _bundled_catalogs()
     if name not in avail:
         raise ResourceNotFoundError(f"Unknown catalog {name!r}; choose from {avail}")

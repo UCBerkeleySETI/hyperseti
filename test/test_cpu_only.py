@@ -13,23 +13,20 @@ from hyperseti.utils.filter import apply_boxcar
 from hyperseti.findET import cmd_tool as findet_cmd_tool
 from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
-from hyperseti.normalize import normalize
+from hyperseti.processing.preprocess import normalize
 from hyperseti.pipeline import find_et
 
 
 def test_non_kernel_modules_import_without_cupy():
     modules = [
         "hyperseti",
-        "hyperseti.blanking",
         "hyperseti.cadence",
         "hyperseti.cadence_cluster",
         "hyperseti.convert",
         "hyperseti.core.data_array",
         "hyperseti.core.dimension_scale",
-        "hyperseti.dedoppler",
         "hyperseti.findET",
         "hyperseti.hit_browser",
-        "hyperseti.hits",
         "hyperseti.io",
         "hyperseti.io.filterbank",
         "hyperseti.io.hdf5",
@@ -39,15 +36,21 @@ def test_non_kernel_modules_import_without_cupy():
         "hyperseti.io.load_config",
         "hyperseti.io.load_data",
         "hyperseti.io.setigen",
-        "hyperseti.kurtosis",
-        "hyperseti.normalize",
         "hyperseti.observation.barycentric",
         "hyperseti.observation.coarse_channel",
         "hyperseti.observation.telescopes",
         "hyperseti.pipeline",
         "hyperseti.plotting",
-        "hyperseti.rfi",
-        "hyperseti.screening",
+        "hyperseti.processing.classification",
+        "hyperseti.processing.dedoppler",
+        "hyperseti.processing.hitsearch",
+        "hyperseti.processing.output",
+        "hyperseti.processing.preprocess",
+        "hyperseti.processing.preprocess.flagging",
+        "hyperseti.processing.preprocess.flagging.iqrm",
+        "hyperseti.processing.preprocess.flagging.kurtosis",
+        "hyperseti.processing.preprocess.flagging.sumthreshold",
+        "hyperseti.processing.screening",
         "hyperseti.singletons",
         "hyperseti.tsdat",
         "hyperseti.utils.drift",

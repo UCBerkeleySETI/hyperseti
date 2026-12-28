@@ -14,12 +14,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
-from ..kurtosis import sk_flag as _sk_flag
 from .iqrm import iqrm
+from .kurtosis import sk_flag as _sk_flag
 from .sumthreshold import sumthreshold
 
 if TYPE_CHECKING:
-    from ..core.data_array import DataArray
+    from ....core.data_array import DataArray
 
 
 def sk(data_array: DataArray, **opts: Any):

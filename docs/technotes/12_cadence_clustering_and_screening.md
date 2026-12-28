@@ -6,7 +6,7 @@
 
 ## 1. Introduction
 
-A single pointing cannot separate a celestial narrowband technosignature from terrestrial radio frequency interference (RFI) entering telescope sidelobes. Alternating between a target (ON) and offset reference fields (OFF) in a cadence such as `ABACAD` breaks this degeneracy, provided the matching logic neither misses accelerating signals nor false-vetoes genuine tracks when unrelated OFF interference crosses the same frequency channel. This note records the design of `hyperseti`'s two cadence filters (`SeticoreEventSearch` and `HDBSCANEventSearch`) and its single-scan rule-based screening framework (`hyperseti/screening.py`). It is intended for `hyperseti` developers and survey analysts configuring cadence pipelines.
+A single pointing cannot separate a celestial narrowband technosignature from terrestrial radio frequency interference (RFI) entering telescope sidelobes. Alternating between a target (ON) and offset reference fields (OFF) in a cadence such as `ABACAD` breaks this degeneracy, provided the matching logic neither misses accelerating signals nor false-vetoes genuine tracks when unrelated OFF interference crosses the same frequency channel. This note records the design of `hyperseti`'s two cadence filters (`SeticoreEventSearch` and `HDBSCANEventSearch`) and its single-scan rule-based screening framework (`hyperseti/processing/screening/screen.py`). It is intended for `hyperseti` developers and survey analysts configuring cadence pipelines.
 
 ## 2. Trajectory matching versus midpoint HDBSCAN clustering
 
@@ -37,7 +37,7 @@ The `'hdbscan'` method (`HDBSCANEventSearch`, `hyperseti/cadence_cluster.py`) ad
 
 ## 3. Single-scan rule-based screening
 
-Complementing cadence filtering, `hyperseti/screening.py` evaluates declarative YAML rule sets (such as the bundled `gbt_seticore2` ruleset) on individual hit tables, tagging each hit with `screen_pass` and `screen_flags`. Rules combine frequency-band exclusions, drift-rate bounds, spectral-kurtosis limits (`hit_sk`, `blk_sk`), and optional `multibeam_coincidence` checks (`mb_n_beams`, `mb_snr_contrast`) without discarding rows from the underlying database.
+Complementing cadence filtering, `hyperseti/processing/screening/screen.py` evaluates declarative YAML rule sets (such as the bundled `gbt_seticore2` ruleset) on individual hit tables, tagging each hit with `screen_pass` and `screen_flags`. Rules combine frequency-band exclusions, drift-rate bounds, spectral-kurtosis limits (`hit_sk`, `blk_sk`), and optional `multibeam_coincidence` checks (`mb_n_beams`, `mb_snr_contrast`) without discarding rows from the underlying database.
 
 ## 4. Limitations
 

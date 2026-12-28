@@ -6,7 +6,8 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.blanking import blank_edges, blank_hit, blank_hits
+from hyperseti.processing.preprocess import blank_edges
+from hyperseti.processing.hitsearch import blank_hit, blank_hits
 from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.core.dimension_scale import DimensionScale
 from hyperseti.utils.gpu import HAS_CUPY, cp
@@ -225,7 +226,7 @@ def test_dedoppler_tiling_sk_zero_and_edge_nvalid():
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_blank_hits_gpu_empty_and_edge_padding():
-    from hyperseti.blanking import blank_hits_gpu
+    from hyperseti.processing.hitsearch import blank_hits_gpu
     from hyperseti.kernels.blank_hits import BlankHitsMan
 
     T, B, F = 8, 1, 64

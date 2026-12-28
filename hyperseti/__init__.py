@@ -4,8 +4,6 @@ Public names are imported on first use (PEP 562), so `import hyperseti` stays fa
 search path does not load plotting or clustering libraries it doesn't need.
 """
 import importlib
-import sys
-import types
 
 from .utils.log import update_levels, get_logger, get_stage_logger, set_log_level
 from .utils.gpu import HAS_CUPY
@@ -27,8 +25,8 @@ _LAZY = {
     'imshow_dedopp': ('.plotting', 'imshow_dedopp'),
     'overlay_hits': ('.plotting', 'overlay_hits'),
     'plot_event': ('.plotting', 'plot_event'),
-    'screen_hits': ('.screening', 'screen_hits'),
-    'describe_flags': ('.screening', 'describe_flags'),
+    'screen_hits': ('.processing.screening', 'screen_hits'),
+    'describe_flags': ('.processing.screening', 'describe_flags'),
     'find_events': ('.cadence', 'find_events'),
     'find_et_cadence': ('.cadence', 'find_et_cadence'),
     'from_setigen': ('.io.setigen', 'from_setigen'),
@@ -36,7 +34,7 @@ _LAZY = {
     'default_config': ('.config', 'default_config'),
     'resolve_config': ('.config', 'resolve_config'),
     'CONFIG_PRESETS': ('.config', 'CONFIG_PRESETS'),
-    'normalize': ('.normalize', 'normalize'),
+    'normalize': ('.processing.preprocess', 'normalize'),
     'apply_boxcar': ('.utils.filter', 'apply_boxcar'),
     'plot_spectrum': ('.plotting', 'plot_spectrum'),
     'plot_hits': ('.plotting', 'plot_hits'),
@@ -50,19 +48,19 @@ _LAZY = {
     'HDBSCANEventSearch': ('.cadence', 'HDBSCANEventSearch'),
     'DEFAULT_CONFIG': ('.config', 'DEFAULT_CONFIG'),
     'merge_config': ('.config', 'merge_config'),
-    'detect_comb_period': ('.comb', 'detect_comb_period'),
-    'harvest_comb_teeth': ('.comb', 'harvest_comb_teeth'),
-    'group_components': ('.classify', 'group_components'),
-    'classify_signals': ('.classify', 'classify_signals'),
-    'identify_rfi_sources': ('.classify', 'identify_rfi_sources'),
-    'classify_hits': ('.classify', 'classify_hits'),
-    'load_catalog': ('.classify', 'load_catalog'),
-    'SIGNAL_CLASSES': ('.classify', 'SIGNAL_CLASSES'),
+    'detect_comb_period': ('.processing.hitsearch', 'detect_comb_period'),
+    'harvest_comb_teeth': ('.processing.hitsearch', 'harvest_comb_teeth'),
+    'group_components': ('.processing.classification', 'group_components'),
+    'classify_signals': ('.processing.classification', 'classify_signals'),
+    'identify_rfi_sources': ('.processing.classification', 'identify_rfi_sources'),
+    'classify_hits': ('.processing.classification', 'classify_hits'),
+    'load_catalog': ('.processing.classification', 'load_catalog'),
+    'SIGNAL_CLASSES': ('.processing.classification', 'SIGNAL_CLASSES'),
 }
 _GPU_ONLY = {
     'find_et': ('.pipeline', 'find_et'),
     'find_et_batch': ('.survey', 'find_et_batch'),
-    'hitsearch': ('.hits', 'hitsearch'),
+    'hitsearch': ('.processing.hitsearch', 'hitsearch'),
     'findET': ('.findET', None),
 }
 
@@ -82,26 +80,6 @@ def __getattr__(name: str):
     value = module if target[1] is None else getattr(module, target[1])
     globals()[name] = value
     return value
-
-
-class _Package(types.ModuleType):
-    """Package module type that keeps public functions bound over same-named submodules.
-
-    The import system binds each loaded submodule as an attribute of its parent package, so
-    once ``hyperseti.normalize`` (the module) is imported, e.g. by ``find_et``, the attribute
-    ``hyperseti.normalize`` would become the module and shadow the ``normalize`` function.
-    """
-
-    def __setattr__(self, name: str, value) -> None:
-        target = _LAZY.get(name) or _GPU_ONLY.get(name)
-        if (isinstance(value, types.ModuleType) and target is not None and target[1] is not None
-                and value.__name__ == __name__ + target[0]):
-            # Bind the function the lazy table names, not the module carrying it
-            value = getattr(value, target[1])
-        super().__setattr__(name, value)
-
-
-sys.modules[__name__].__class__ = _Package
 
 
 def __dir__():

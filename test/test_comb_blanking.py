@@ -1,4 +1,4 @@
-"""Tests for Stage 1 frequency-comb iterative blanking (hyperseti.comb and GulpPipeline)."""
+"""Tests for Stage 1 frequency-comb iterative blanking (hyperseti.processing.hitsearch.comb and GulpPipeline)."""
 from __future__ import annotations
 
 import numpy as np
@@ -7,8 +7,8 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.comb import (COMB_COLUMNS, coherent_group_mask, detect_comb_period, harvest_comb_teeth,
-                            init_comb_columns, local_lattice_mask, temporal_pack_gate)
+from hyperseti.processing.hitsearch import COMB_COLUMNS, detect_comb_period, harvest_comb_teeth, init_comb_columns
+from hyperseti.processing.hitsearch.comb import coherent_group_mask, local_lattice_mask, temporal_pack_gate
 from hyperseti.config import merge_config, resolve_config
 from hyperseti.core.data_array import from_metadata
 from hyperseti.utils.gpu import HAS_CUPY

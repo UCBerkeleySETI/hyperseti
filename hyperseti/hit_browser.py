@@ -14,11 +14,11 @@ from .observation.coarse_channel import gulp_channel_offset
 from .config import none_if_auto
 from .core.data_array import DataArray
 from .utils.drift import calc_delta_dd
-from .dedoppler import dedoppler_cpu
+from .processing.dedoppler import dedoppler_cpu
 from .utils.gpu import HAS_CUPY, as_gpu, to_numpy
 from .utils.log import get_logger
 from .plotting import bool_column
-from .screening import describe_flags, screen_hits
+from .processing.screening import describe_flags, screen_hits
 
 logger = get_logger('hyperseti.hit_browser')
 
@@ -195,7 +195,7 @@ class HitBrowser(object):
 
         Args:
             rules (dict, str, PathLike or list): Rule set, YAML path, bundled rule-set
-                name, or a list of these (see ``hyperseti.screening.screen_hits``).
+                name, or a list of these (see ``hyperseti.processing.screening.screen_hits``).
             telescope (str or int): Telescope for telescope-specific rules. ``None``
                 means ``data_array.attrs['telescope_id']``, if present.
             drop (bool): Keep only hits that pass.
@@ -435,7 +435,7 @@ class HitBrowser(object):
         data_sel = self.data_array.sel({'frequency': slice(chan0, chanX)}, space=space)
 
         if apply_preprocessing:
-            from .normalize import normalize, normalize_cutout
+            from .processing.preprocess import normalize, normalize_cutout
 
             from .config import migrate_config
             # Stored configs may predate the current layout; migrate quietly
@@ -532,7 +532,7 @@ class HitBrowser(object):
 
         dedopp_sk = None
         if HAS_CUPY:
-            from .dedoppler import dedoppler
+            from .processing.dedoppler import dedoppler
             wide_gpu = DataArray(
                 as_gpu(wide.data), wide.dims, wide.scales, wide.attrs,
                 units=wide.units, slice_info=wide.slice_info, parent_shape=wide.parent_shape,

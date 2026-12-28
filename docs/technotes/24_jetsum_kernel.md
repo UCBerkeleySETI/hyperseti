@@ -191,7 +191,7 @@ Before `jetsum` could become the default for wideband searches, the hits that on
 
 ## Code and data availability
 
-The kernel is in `hyperseti/kernels/jetsum_search.py`, with tests in `test/test_jetsum_kernel.py`, and `benchmarks/search_kernels.py` measures search time and memory. The [dedoppler page](../pipeline/dedoppler.md#jetsum-kernel) describes its options and installation. All results use `jetsum` 0.5.0 (commit 146d242). The Voyager 1 file is part of the public Breakthrough Listen test data, which `hyperseti` downloads for its own tests. The L-band scan is not distributed with `hyperseti`, and the scripts that made the sensitivity measurements and the figures are not in the repository.
+The kernel is in `hyperseti/processing/dedoppler/jetsum.py`, with tests in `test/test_jetsum_kernel.py`, and `benchmarks/search_kernels.py` measures search time and memory. The [dedoppler page](../pipeline/dedoppler.md#jetsum-kernel) describes its options and installation. All results use `jetsum` 0.5.0 (commit 146d242). The Voyager 1 file is part of the public Breakthrough Listen test data, which `hyperseti` downloads for its own tests. The L-band scan is not distributed with `hyperseti`, and the scripts that made the sensitivity measurements and the figures are not in the repository.
 
 ## Disclosure
 

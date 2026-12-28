@@ -22,7 +22,7 @@ from hyperseti.hit_browser import HitBrowser
 from hyperseti.utils.log import get_logger, set_log_level
 from hyperseti.plotting import plot_cadence_diagnostics, plot_event, plot_screening_summary, plot_spectrum
 from hyperseti.observation.telescopes import _extract_tel_ids
-from hyperseti.screening import load_rules, multibeam_coincidence, screen_hits
+from hyperseti.processing.screening import load_rules, multibeam_coincidence, screen_hits
 
 
 def _make_waterfall(n_time=8, n_beam=1, n_chan=256, fch1=1420.0, foff=-0.001, seed=0):

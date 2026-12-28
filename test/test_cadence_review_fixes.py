@@ -11,8 +11,8 @@ from astropy.time import Time
 
 from hyperseti.cadence import CadenceResult, HDBSCANEventSearch, Scan, check_cadence, find_et_cadence, find_events
 from hyperseti.cadence_cluster import cluster_tracks_hdbscan, find_frequency_combs
-from hyperseti.classify import classify_hits, load_catalog
-from hyperseti.comb import harvest_comb_teeth
+from hyperseti.processing.classification import classify_hits, load_catalog
+from hyperseti.processing.hitsearch import harvest_comb_teeth
 from hyperseti.core.data_array import from_metadata
 
 SCAN_GAP_S = 320.0

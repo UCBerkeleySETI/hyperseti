@@ -9,13 +9,13 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.core.data_array import DataArray, from_metadata
-from hyperseti.dedoppler import dedoppler_simple
+from hyperseti.processing.dedoppler import dedoppler_simple
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale
 from hyperseti.utils.gpu import HAS_CUPY, cp
-from hyperseti.hits import create_empty_hits_table, merge_hits
+from hyperseti.processing.hitsearch import create_empty_hits_table, merge_hits
 from hyperseti.utils.extent import get_signal_extents
 from hyperseti.utils.stats import n_accumulations
-from hyperseti.screening import screen_hits
+from hyperseti.processing.screening import screen_hits
 
 
 def _make_array(data: np.ndarray, df: float = 2.79, dt: float = 18.0, on_gpu: bool = False) -> DataArray:
@@ -124,7 +124,7 @@ def test_get_signal_extents_cpu_series_index():
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_sk_flag_multibeam_2d_and_zero_guard():
-    from hyperseti.kurtosis import sk_flag, spectral_kurtosis
+    from hyperseti.processing.preprocess.flagging.kurtosis import sk_flag, spectral_kurtosis
 
     rng = np.random.default_rng(1)
     x = (100.0 * (1.0 + rng.normal(0, 1, (16, 2, 512)) / 10.0)).astype("float32")
@@ -144,7 +144,7 @@ def test_sk_flag_multibeam_2d_and_zero_guard():
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_normalize_high_order_poly_and_2d_mask():
-    from hyperseti.normalize import normalize
+    from hyperseti.processing.preprocess import normalize
 
     n_t, n_b, n_f = 16, 2, 65536
     rng = np.random.default_rng(2)
@@ -166,7 +166,7 @@ def test_normalize_high_order_poly_and_2d_mask():
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_dedoppler_narrow_bounds_plan_and_attrs():
-    from hyperseti.dedoppler import apply_boxcar_drift, dedoppler
+    from hyperseti.processing.dedoppler import apply_boxcar_drift, dedoppler
 
     da = _make_array(np.ones((16, 1, 256), dtype="float32"), df=1.0, dt=1.0, on_gpu=True)
     da.attrs["preprocess"] = {"level": cp.ones((1, 256), dtype=cp.float32)}
@@ -187,8 +187,8 @@ def test_dedoppler_narrow_bounds_plan_and_attrs():
 
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_hitsearch_low_threshold_and_gpu_extents():
-    from hyperseti.dedoppler import dedoppler
-    from hyperseti.hits import hitsearch
+    from hyperseti.processing.dedoppler import dedoppler
+    from hyperseti.processing.hitsearch import hitsearch
 
     data = np.zeros((16, 1, 512), dtype="float32")
     data[:, 0, 250:255] = 1.0
@@ -204,7 +204,7 @@ def test_hitsearch_low_threshold_and_gpu_extents():
 @pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 def test_block_sk_zero_level_and_find_et_custom_log(tmp_path):
     from hyperseti.pipeline import find_et
-    from hyperseti.rfi import block_sk
+    from hyperseti.processing.preprocess import block_sk
 
     data = np.ones((8, 1, 128), dtype="float32")
     da = _make_array(data, df=1.0, dt=1.0, on_gpu=True)

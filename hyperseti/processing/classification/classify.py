@@ -28,8 +28,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .observation.telescopes import _applies_mask, _extract_tel_ids
-from .utils.log import get_logger
+from ...observation.telescopes import _applies_mask, _extract_tel_ids
+from ...utils.log import get_logger
 
 logger = get_logger('hyperseti.classify')
 
@@ -84,7 +84,8 @@ def load_catalog(catalog: dict | str | os.PathLike | list | tuple) -> list[dict]
 
     Args:
         catalog (dict, str, PathLike, or list): A catalog dict, bundled catalog name in
-            ``hyperseti/catalogs/`` (e.g. ``'satellites'``, ``'spacecraft'``, ``'general'``), a path to
+            ``hyperseti/processing/classification/catalogs/`` (e.g. ``'satellites'``,
+            ``'spacecraft'``, ``'general'``), a path to
             a YAML or CSV file, or a list/tuple of any of these.
 
     Returns:

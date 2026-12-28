@@ -110,7 +110,7 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
 
     scr = config.get('screening', {})
     if isinstance(scr, dict) and scr.get('enabled') and scr.get('rules'):
-        from ..screening import load_rules
+        from ..processing.screening import load_rules
         try:
             loaded = load_rules(scr['rules'])
         except (OSError, ValueError, TypeError, yaml.YAMLError):    # reported by check_config_files
@@ -138,10 +138,10 @@ def check_config_files(config: dict) -> None:
         ValueError: If a file cannot be found or read, its content is invalid, or the
             telescope is unknown. The message lists every problem.
     """
-    from ..classify import load_catalog
-    from ..preflag import preflag_ranges
+    from ..processing.classification import load_catalog
+    from ..processing.preprocess import preflag_ranges
     from ..observation.telescopes import check_telescope
-    from ..screening import load_rules
+    from ..processing.screening import load_rules
 
     def _check_catalogs(catalogs: Any) -> None:
         for catalog in load_catalog(catalogs):

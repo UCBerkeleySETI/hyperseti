@@ -15,9 +15,9 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.core.data_array import from_metadata
-from hyperseti.dedoppler import dedoppler
-from hyperseti.hits import hitsearch, merge_hits
-from hyperseti.blanking import blank_hits_gpu
+from hyperseti.processing.dedoppler import dedoppler
+from hyperseti.processing.hitsearch import hitsearch, merge_hits
+from hyperseti.processing.hitsearch import blank_hits_gpu
 from hyperseti.kernels.dedoppler import DedopplerMan
 from hyperseti.kernels.peak_finder import PeakFinderMan
 from hyperseti.kernels.smear_corr import SmearCorrMan, apply_smear_corr

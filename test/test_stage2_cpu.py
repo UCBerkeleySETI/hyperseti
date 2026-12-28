@@ -22,7 +22,7 @@ from hyperseti.hit_browser import HitBrowser
 from hyperseti.io.hit_db import HitDatabase, generate_metadata
 from hyperseti.io.hit_db_schema import get_col_schema, get_schema
 from hyperseti.plotting import _get_extent, imshow_dedopp, imshow_waterfall, overlay_hits, plot_event
-from hyperseti.screening import SCREEN_FLAGS
+from hyperseti.processing.screening import SCREEN_FLAGS
 
 
 def _make_synthetic_h5(path: Path, n_time: int = 16, n_beam: int = 2, n_chan: int = 512,

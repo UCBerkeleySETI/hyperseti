@@ -25,8 +25,24 @@ All notable changes to `hyperseti` are documented in this file.
 | `hyperseti.rfi`: `sk_offset`, `n_accumulations` | `hyperseti.utils.stats` |
 | `hyperseti.normalize`: `MAD_TO_STD` | `hyperseti.utils.stats` |
 | `hyperseti.flagging`: `pad_flags` | `hyperseti.utils.masks` |
+| `hyperseti.normalize` | `hyperseti.processing.preprocess` |
+| `hyperseti.blanking`: `blank_edges`, `edge_channel_mask`, `remove_dc_spike`, `blank_extrema` | `hyperseti.processing.preprocess` |
+| `hyperseti.blanking`: `blank_hit`, `blank_hits`, `blank_hits_gpu` | `hyperseti.processing.hitsearch` |
+| `hyperseti.preflag` | `hyperseti.processing.preprocess` |
+| `hyperseti.flagging` | `hyperseti.processing.preprocess.flagging` |
+| `hyperseti.kurtosis` | `hyperseti.processing.preprocess.flagging.kurtosis` |
+| `hyperseti.rfi`: `block_sk` | `hyperseti.processing.preprocess` |
+| `hyperseti.rfi`: `hit_features` | `hyperseti.processing.hitsearch` |
+| `hyperseti.dedoppler` | `hyperseti.processing.dedoppler` |
+| `hyperseti.kernels.jetsum_search` | `hyperseti.processing.dedoppler.jetsum` |
+| `hyperseti.hits` | `hyperseti.processing.hitsearch` |
+| `hyperseti.comb` | `hyperseti.processing.hitsearch.comb` |
+| `hyperseti.classify` | `hyperseti.processing.classification` |
+| `hyperseti.screening` | `hyperseti.processing.screening` |
+| `hyperseti.pipeline`: `write_hit_output`, `stamps_filename` | `hyperseti.processing.output` |
 
 - `hyperseti.config`: split into a subpackage (`defaults`, `schema`, `validation`, `migration`, `overrides`, `resolve`, `values`, `checks`). Public names are still imported from `hyperseti.config`. The schema file moved from `hyperseti/config_schema.yml` to `hyperseti/config/config_schema.yml`.
+- `hyperseti.processing`: the processing steps, one subpackage per section of the config (`preprocess`, `dedoppler`, `hitsearch`, `classification`, `screening`, `output`). The bundled YAML files moved with their code: `flags/` to `processing/preprocess/`, `rules/` to `processing/screening/` and `catalogs/` to `processing/classification/`. They are still used by name.
 
 ### Comb blanking: members of a pack must belong to it
 

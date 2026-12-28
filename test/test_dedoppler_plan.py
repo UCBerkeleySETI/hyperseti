@@ -1,4 +1,4 @@
-from hyperseti.dedoppler import plan_hybrid, plan_optimal, plan_stepped, dedoppler
+from hyperseti.processing.dedoppler import plan_hybrid, plan_optimal, plan_stepped, dedoppler
 from hyperseti.io import from_metadata
 from astropy import units as u
 from astropy.time import Time

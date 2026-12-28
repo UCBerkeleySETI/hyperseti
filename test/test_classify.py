@@ -5,8 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperseti.classify import (CLASSIFICATION_COLUMNS, SIGNAL_CLASSES, classify_hits, classify_signals,
-                                group_components, identify_rfi_sources, load_catalog)
+from hyperseti.processing.classification import (CLASSIFICATION_COLUMNS, SIGNAL_CLASSES, classify_hits,
+                                                 classify_signals, group_components, identify_rfi_sources,
+                                                 load_catalog)
 from hyperseti.config import merge_config, resolve_config
 from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase

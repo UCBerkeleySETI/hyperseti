@@ -192,7 +192,7 @@ def test_drift_grid_uses_n_minus_one_intervals():
 # ---------------------------------------------------------------- edge blanking
 
 def test_blank_edges_follow_coarse_channels():
-    from hyperseti.blanking import blank_edges
+    from hyperseti.processing.preprocess import blank_edges
     nfpc, n_cc = 1024, 3
     da = _array(np.ones((4, 1, nfpc * n_cc), dtype='float32'))
     da.attrs['nfpc'] = nfpc
@@ -227,7 +227,7 @@ def test_boxcar_smear_sumsq():
 @gpu
 def test_matched_filter_keeps_unit_noise_and_commutes():
     import cupy as cp
-    from hyperseti.dedoppler import dedoppler
+    from hyperseti.processing.dedoppler import dedoppler
     rng = np.random.default_rng(3)
     T, F = 32, 8192
     noise = rng.normal(0, 1, (T, 1, F)).astype('float32')

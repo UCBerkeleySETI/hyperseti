@@ -1290,7 +1290,7 @@ def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (1
     Raises:
         ValueError: If the ``screen_pass`` or ``screen_flags`` column is missing.
     """
-    from .screening import SCREEN_FLAGS
+    from .processing.screening import SCREEN_FLAGS
 
     if 'screen_pass' not in hits.columns or 'screen_flags' not in hits.columns:
         raise ValueError("plot_screening_summary requires 'screen_pass' and 'screen_flags' columns (run screen_hits first)")

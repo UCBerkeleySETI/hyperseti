@@ -1,4 +1,4 @@
-from hyperseti.normalize import normalize
+from hyperseti.processing.preprocess import normalize
 from hyperseti.io import from_setigen
 from hyperseti.core.data_array import from_metadata
 

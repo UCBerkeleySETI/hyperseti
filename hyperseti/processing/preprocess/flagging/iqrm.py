@@ -35,10 +35,10 @@ from typing import TYPE_CHECKING, Iterator
 
 import numpy as np
 
-from ..utils.gpu import array_module
+from ....utils.gpu import array_module
 
 if TYPE_CHECKING:
-    from ..core.data_array import DataArray
+    from ....core.data_array import DataArray
 
 STATISTICS = ('sk', 'cv')
 
@@ -126,7 +126,7 @@ def channel_statistic(data_array: DataArray, statistic: str = 'sk'):
     Raises:
         ValueError: unknown statistic.
     """
-    from ..kurtosis import spectral_kurtosis
+    from .kurtosis import spectral_kurtosis
 
     xp = array_module(data_array.data)
     if statistic == 'sk':

@@ -11,7 +11,7 @@ Running a search
 ----------------
 
 .. automodule:: hyperseti.pipeline
-   :members: find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, write_hit_output, Gulp, create_kernel_managers
+   :members: find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, Gulp, create_kernel_managers
 
 .. automodule:: hyperseti.config
    :members: DEFAULT_CONFIG, CONFIG_PRESETS, PRESET_CHANGES, preset_config, default_config, load_config, resolve_config, merge_config, max_boxcar
@@ -53,37 +53,58 @@ Loading data
 Pipeline stages
 ---------------
 
-.. automodule:: hyperseti.normalize
-   :members: normalize, moving_average_bandpass, moving_median_bandpass
-
-.. automodule:: hyperseti.kurtosis
+.. automodule:: hyperseti.processing.preprocess.preflag
    :members:
 
-.. automodule:: hyperseti.flagging
+.. automodule:: hyperseti.processing.preprocess.dc_spike
+   :members:
+
+.. automodule:: hyperseti.processing.preprocess.flagging
    :members: FLAGGING_METHODS, NEEDS_TIME_STEPS, sk
 
-.. automodule:: hyperseti.flagging.iqrm
+.. automodule:: hyperseti.processing.preprocess.flagging.kurtosis
    :members:
 
-.. automodule:: hyperseti.flagging.sumthreshold
+.. automodule:: hyperseti.processing.preprocess.flagging.iqrm
    :members:
 
-.. automodule:: hyperseti.preflag
+.. automodule:: hyperseti.processing.preprocess.flagging.sumthreshold
    :members:
 
-.. automodule:: hyperseti.blanking
+.. automodule:: hyperseti.processing.preprocess.normalize
+   :members: normalize, normalize_cutout
+
+.. automodule:: hyperseti.processing.preprocess.bandpass
+   :members: moving_average_bandpass, moving_median_bandpass
+
+.. automodule:: hyperseti.processing.preprocess.blank_extrema
    :members:
 
-.. automodule:: hyperseti.rfi
-   :members: block_sk, hit_features
+.. automodule:: hyperseti.processing.preprocess.block_sk
+   :members: block_sk
 
-.. automodule:: hyperseti.dedoppler
+.. automodule:: hyperseti.processing.dedoppler.transform
+   :members:
+
+.. automodule:: hyperseti.processing.dedoppler.plans
+   :members:
+
+.. automodule:: hyperseti.processing.dedoppler.smearing
+   :members:
+
+.. automodule:: hyperseti.processing.hitsearch.search
+   :members:
+
+.. automodule:: hyperseti.processing.hitsearch.merge
+   :members:
+
+.. automodule:: hyperseti.processing.hitsearch.features
+   :members:
+
+.. automodule:: hyperseti.processing.hitsearch.blanking
    :members:
 
 .. automodule:: hyperseti.utils.filter
-   :members:
-
-.. automodule:: hyperseti.hits
    :members:
 
 .. automodule:: hyperseti.observation.coarse_channel
@@ -104,13 +125,16 @@ Working with results
 .. automodule:: hyperseti.io.hit_writers
    :members: write_dat, write_hits_capnp, read_hits_capnp, drift_steps, incoherent_power
 
+.. automodule:: hyperseti.processing.output.write
+   :members: write_hit_output, stamps_filename
+
 .. automodule:: hyperseti.io.stamps
    :members: write_stamps, read_stamps
 
 .. automodule:: hyperseti.observation.barycentric
    :members:
 
-.. automodule:: hyperseti.screening
+.. automodule:: hyperseti.processing.screening.screen
    :members: screen_hits, load_rules, describe_flags, multibeam_coincidence, SCREEN_FLAGS
 
 .. automodule:: hyperseti.plotting

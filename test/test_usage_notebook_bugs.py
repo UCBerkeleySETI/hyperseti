@@ -1,11 +1,12 @@
 """Regression tests for bugs found while writing the docs/usage notebooks.
 
-1. ``hyperseti.normalize`` became the submodule once ``hyperseti.normalize`` was imported.
+1. ``hyperseti.normalize`` became a submodule, not the function, once the pipeline was imported.
 2. ``inject_signals`` failed on signals that mix keys (channel/f_start, width/no width).
 3. ``plot_recovery`` crashed on 0 % or 100 % cells (Wilson bounds rounding past p).
 4. ``check_gulp_size`` warned on every run with the automatic gulp overlap.
 """
 import importlib
+import pkgutil
 import subprocess
 import sys
 
@@ -34,26 +35,26 @@ def _zeros(n_chan=1024):
 
 # ---------------------------------------------------------------- 1: hyperseti.normalize
 
-def test_normalize_attribute_stays_function_after_submodule_import():
-    mod = importlib.import_module('hyperseti.normalize')
-    assert callable(hyperseti.normalize)
-    assert hyperseti.normalize is mod.normalize
-    # The submodule itself is still importable by name
-    assert sys.modules['hyperseti.normalize'] is mod
-
-
 @pytest.mark.parametrize('order', [
-    # Submodule first (as find_et does), then the package attribute
-    'import hyperseti.normalize, hyperseti; f = hyperseti.normalize',
-    # Package attribute first, then a later submodule import
+    # Pipeline first (it loads the module that defines normalize), then the package attribute
+    'import hyperseti.pipeline, hyperseti; f = hyperseti.normalize',
+    # Package attribute first, then the pipeline
     'import hyperseti; f0 = hyperseti.normalize; import hyperseti.pipeline; f = hyperseti.normalize',
 ])
 def test_normalize_attribute_in_fresh_interpreter(order):
     code = (f"{order}\n"
             "import types\n"
+            "from hyperseti.processing.preprocess import normalize\n"
             "assert not isinstance(f, types.ModuleType), f\n"
-            "assert f is __import__('sys').modules['hyperseti.normalize'].normalize\n")
+            "assert f is normalize\n")
     subprocess.run([sys.executable, '-c', code], check=True)
+
+
+def test_public_names_are_not_submodules():
+    """A submodule named like a public function would replace it as an attribute once imported."""
+    submodules = {m.name for m in pkgutil.iter_modules(hyperseti.__path__)}
+    functions = {n for n, (_, attr) in {**hyperseti._LAZY, **hyperseti._GPU_ONLY}.items() if attr is not None}
+    assert not submodules & functions
 
 
 def test_other_package_attributes_unaffected():
