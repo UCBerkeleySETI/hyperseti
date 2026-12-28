@@ -73,6 +73,10 @@ def crowded_data(n_beam=1):
 
 
 # ------------------------------------------------------------------ configuration (CPU)
+def test_default_kernel():
+    assert merge_config({})['dedoppler']['kernel'] == 'jetsum'
+
+
 def test_config_options():
     cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}})
     assert cfg['dedoppler']['jetsum'] == {
@@ -87,7 +91,7 @@ def test_config_options():
 
 def test_config_warns_about_unused_options():
     options = {'jetsum': {'smearing': 'boxcar'}}
-    unused = config_warnings(merge_config({'dedoppler': options}))
+    unused = config_warnings(merge_config({'dedoppler': {**options, 'kernel': 'ddsk'}}))
     assert len(unused) == 1 and "'dedoppler.kernel' is 'ddsk'" in unused[0]
     no_smearing = config_warnings(merge_config(
         {'dedoppler': {**options, 'kernel': 'jetsum', 'apply_smearing_corr': False}}))
@@ -97,14 +101,14 @@ def test_config_warns_about_unused_options():
 
 def test_config_limits_boxcars():
     boxcars = {'boxcar_search': {'enabled': True, 'n_trials': 12}}
-    merge_config({'hitsearch': boxcars})                        # fine for the other kernels
+    merge_config({'dedoppler': {'kernel': 'ddsk'}, 'hitsearch': boxcars})      # fine for the other kernels
     with pytest.raises(ValueError, match='n_trials'):
         merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': boxcars})
 
 
 def test_missing_package(monkeypatch):
     monkeypatch.setitem(sys.modules, 'jetsum', None)            # None makes the import fail
-    with pytest.raises(ImportError, match='telegraphic/jetsum'):
+    with pytest.raises(ImportError, match='pip install jetsum'):
         require_jetsum()
 
 

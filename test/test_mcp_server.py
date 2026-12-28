@@ -367,7 +367,7 @@ def test_run_search_and_batch_voyager(tmp_path):
     out = tmp_path / 'voyager.hitdb'
     res = ok('run_search', path=voyager_h5, overrides={'max_dd': 4.0}, output_path=str(out), max_hits=1)
     assert res['n_hits'] >= 1 and len(res['hits']) == 1
-    assert res['hits'][0]['channel_idx'] == 659989          # Voyager carrier
+    assert abs(res['hits'][0]['channel_idx'] - 659989) <= 1     # Voyager carrier (jetsum can be one channel below ddsk)
     assert out.exists()
     listing = ok('list_observations', db_path=str(out))
     assert listing['format'] == 'parquet' and out.is_dir()

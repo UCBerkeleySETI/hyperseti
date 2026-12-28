@@ -132,7 +132,7 @@ class GulpPipeline(object):
 
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
         if _uses_jetsum(self.config) and 'jetsum' not in self.kernel_managers:
-            from .kernels.jetsum_search import JetsumMan        # jetsum is an optional dependency
+            from .kernels.jetsum_search import JetsumMan        # imports jetsum, which only this kernel needs
             self.kernel_managers['jetsum'] = JetsumMan()
         if _burst_search_active(self.config) and 'burst' not in self.kernel_managers:
             from .kernels.burst_search import BurstMan

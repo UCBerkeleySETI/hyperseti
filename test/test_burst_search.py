@@ -215,8 +215,8 @@ def test_wider_smearing_width_recovers_more():
     add_smeared_tone(x, 9000, 27, 160)                  # 1.8 channels per time sample
     snr = {}
     for width in ('floor', 'nearest', 'next'):
-        cfg = resolve_config('standard', normalize=False, max_dd=2.0, threshold=10, n_blank=1,
-                             set_values={'dedoppler.smearing_width': width})
+        cfg = resolve_config('standard', kernel='ddsk', normalize=False, max_dd=2.0, threshold=10, n_blank=1,
+                             set_values={'dedoppler.smearing_width': width})        # jetsum does not use it
         snr[width] = GulpPipeline(to_data_array(x), cfg).run()['snr'].max()
     assert min(snr['nearest'], snr['next']) > 1.1 * snr['floor']
     assert snr['next'] >= snr['nearest']

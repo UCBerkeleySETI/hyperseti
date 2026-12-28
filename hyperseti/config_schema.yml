@@ -329,11 +329,11 @@ sections:
       kernel:
         type: str
         allowed: [ddsk, dedoppler, jetsum]
-        default: ddsk
+        default: jetsum
         description: >-
           'ddsk' computes drift-path spectral kurtosis (hit_sk, used by screening) alongside the sum;
           'dedoppler' is sum only; 'jetsum' searches all boxcar widths together with the smearing
-          correction, using ESAM, and gives the spectral kurtosis of each hit (needs the jetsum package).
+          correction, using ESAM, and gives the spectral kurtosis of each hit.
       max_dd:
         type: number
         default: 10.0

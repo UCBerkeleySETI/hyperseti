@@ -87,7 +87,8 @@ def test_golden_voyager(name):
     v1, v2 = GOLDEN_PAIRS[name]
     h1, _ = _hits(voyager_h5, v1, max_dd=4.0)
     h2, _ = _hits(voyager_h5, v2, max_dd=4.0)
-    assert (h1['channel_idx'] - 659989).abs().le(1).any()          # Voyager carrier
+    # Voyager carrier: the exact smearing correction of jetsum can place it one channel lower than ddsk
+    assert (abs(h1['channel_idx'] - 659989) <= 1).any()
     pd.testing.assert_frame_equal(h1, h2, check_exact=True)
 
 
