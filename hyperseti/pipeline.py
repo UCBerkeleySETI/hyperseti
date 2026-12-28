@@ -20,8 +20,8 @@ from .classify import classify_hits
 from .coarse_channel import check_gulp_size, get_nfpc, gulp_channel_offset
 from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
 from .data_array import DataArray
-from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, is_auto, max_search_width,
-                     merge_config, none_if_auto, resolve_config)
+from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, drift_plan, is_auto,
+                     max_search_width, merge_config, none_if_auto, resolve_config)
 from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_grid, drift_to_shift
 from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .hit_browser import HitBrowser
@@ -296,6 +296,7 @@ class GulpPipeline(object):
         """
         dd_conf = dict(self.config.get('dedoppler', {}))
         dd_conf.pop('jetsum', None)         # options of the jetsum search, not of dedoppler()
+        dd_conf['plan'] = drift_plan(self.config)       # before the kernel changes: 'auto' depends on it
         if dd_conf.get('kernel') == 'jetsum':
             dd_conf['kernel'] = 'ddsk'
         kernel = dd_conf.get('kernel', 'dedoppler')
@@ -500,7 +501,8 @@ class GulpPipeline(object):
         """
         dd_conf = self.config['dedoppler']
         if self._drift_grid is None:
-            self._drift_grid = drift_grid(self.data_array, dd_conf['max_dd'], dd_conf['min_dd'], dd_conf['plan'])
+            self._drift_grid = drift_grid(self.data_array, dd_conf['max_dd'], dd_conf['min_dd'],
+                                          drift_plan(self.config))
         jetsum = self.kernel_managers['jetsum']
         jetsum.init(self.data_array, self.config)
         results = jetsum.execute(self.data_array, threshold=float(self.config['hitsearch'].get('threshold', 10)),
@@ -1047,7 +1049,7 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
 
     Resolves the ``'auto'`` values that depend on the observation: ``observation.nfpc``,
     ``dc_spike.enabled``, the active moving bandpass ``window_size``, ``dedoppler.min_dd``,
-    ``hitsearch.min_fdistance``, ``pipeline.gulp_size`` and ``pipeline.n_overlap``, and
+    ``dedoppler.plan``, ``hitsearch.min_fdistance``, ``pipeline.gulp_size`` and ``pipeline.n_overlap``, and
     switches SK flagging off for data with one time step. The returned dictionary is
     YAML-safe, passes ``validate_config()``, and can be passed back to ``find_et`` to
     reproduce the search.
@@ -1090,6 +1092,7 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
         dd['min_dd'] = -abs(float(max_dd))
     elif not is_auto(dd.get('min_dd')):
         dd['min_dd'] = _plain_number(dd['min_dd'])
+    dd['plan'] = drift_plan(cfg)
 
     hs = cfg.setdefault('hitsearch', {})
     if is_auto(hs.get('min_fdistance')):
@@ -1325,7 +1328,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             None), ``output.hit_database.overwrite_obs`` in the config decides (default True).
         max_dd (float): Override for the maximum drift rate (Hz/s).
         threshold (float): Override for the S/N threshold.
-        plan (str): Override for the dedoppler plan ('stepped' or 'optimal').
+        plan (str): Override for the dedoppler plan ('hybrid', 'stepped' or 'optimal').
         n_boxcar (int): Override for the number of boxcar trials (1 switches
             ``hitsearch.boxcar_search`` off).
         screening (str, dict or None): Screening rules to apply (a rule-set name, or a

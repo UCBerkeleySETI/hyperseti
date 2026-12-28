@@ -343,10 +343,13 @@ sections:
         default: auto
         description: "Minimum drift rate in Hz/s ('auto' means -|max_dd|; must be <= max_dd)."
       plan:
-        type: str
-        allowed: [stepped, optimal]
-        default: stepped
-        description: "'stepped' halves drift resolution per octave (less memory); 'optimal' searches every step."
+        type: [str, auto]
+        allowed: [hybrid, stepped, optimal]
+        default: auto
+        description: >-
+          Spacing of the drift trials. 'hybrid' doubles it with the drift rate, and is the fastest with the 'jetsum'
+          kernel; 'stepped' has about half as many trials (less time and memory with the other kernels); 'optimal'
+          searches every step. 'auto' is 'hybrid' for 'jetsum' and 'stepped' for the other kernels.
       apply_smearing_corr:
         type: bool
         default: true

@@ -99,7 +99,7 @@ for other names it keeps the configured value. To set any other option, pass
 | `kernel` | `ddsk` | `ddsk` also computes drift-path spectral kurtosis (`hit_sk` column); `dedoppler` is sum only; `jetsum` searches all boxcar widths together with the smearing correction (faster with many boxcars; needs `pip install git+https://github.com/telegraphic/jetsum`) |
 | `max_dd` | 10.0 | Largest drift rate searched, Hz/s |
 | `min_dd` | `auto` | Smallest drift rate; `auto` means -max_dd |
-| `plan` | `stepped` | `stepped` halves drift resolution per octave (less memory); `optimal` searches every step |
+| `plan` | `auto` | Spacing of the drift trials. `hybrid` doubles it with the drift rate, and is the fastest with `jetsum`; `stepped` has about half as many trials, which saves time and memory with `ddsk` and `dedoppler`; `optimal` searches every step. `auto` means `hybrid` for `jetsum` and `stepped` for the other kernels |
 | `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
 | `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` is the correction of the other kernels |
 | `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first (up to 25% faster sums, but up to 13 times more GPU memory) |
