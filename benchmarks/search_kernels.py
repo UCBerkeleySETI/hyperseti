@@ -22,7 +22,7 @@ import numpy as np
 
 from hyperseti.config import resolve_config
 from hyperseti.injection import inject_signals, make_background
-from hyperseti.log import set_pipeline_log_level
+from hyperseti.utils.log import set_pipeline_log_level
 from hyperseti.pipeline import GulpPipeline, create_kernel_managers
 
 MIB = 2**20

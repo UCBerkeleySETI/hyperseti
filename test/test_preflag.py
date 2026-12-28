@@ -8,8 +8,8 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import merge_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.preflag import (bundled_flag_files, check_ranges, load_flag_file, preflag_ranges,
                                range_channel_mask)
 

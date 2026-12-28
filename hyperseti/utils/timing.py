@@ -50,7 +50,7 @@ def timeme(func: Callable[..., Any]) -> Callable[..., Any]:
 
     Usage::
 
-        from hyperseti.log import get_logger
+        from hyperseti.utils.log import get_logger
         get_logger('hyperseti.timer', 'info')
 
         @timeme

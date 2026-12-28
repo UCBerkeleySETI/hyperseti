@@ -4,6 +4,28 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [2.0.0] (unreleased)
 
+### Package layout (breaking import paths)
+
+- Subpackages (`hyperseti/`): modules are being grouped into subpackages, and imports from the old paths no longer work. Names imported from `hyperseti` itself (`hyperseti.find_et`, `hyperseti.DataArray`, `hyperseti.get_logger`, ...) are unchanged, as are logger names and search results.
+
+| Old path | New path |
+|---|---|
+| `hyperseti.data_array` | `hyperseti.core.data_array` |
+| `hyperseti.dimension_scale` | `hyperseti.core.dimension_scale` |
+| `hyperseti.gpu` | `hyperseti.utils.gpu` |
+| `hyperseti.log` | `hyperseti.utils.log` |
+| `hyperseti.filter` | `hyperseti.utils.filter` |
+| `hyperseti.utils` | `hyperseti.utils.timing` |
+| `hyperseti.coarse_channel` | `hyperseti.observation.coarse_channel` |
+| `hyperseti.barycentric` | `hyperseti.observation.barycentric` |
+| `hyperseti.coarse_channel`: `telescope_id`, `TELESCOPE_IDS` | `hyperseti.observation.telescopes` |
+| `hyperseti.screening`: `check_telescope` | `hyperseti.observation.telescopes` |
+| `hyperseti.dedoppler`: `drift_offsets`, `drift_to_shift`, `drift_denominator`, `calc_delta_dd`, `calc_ndrift` | `hyperseti.utils.drift` |
+| `hyperseti.hits`: `get_signal_extent`, `get_signal_extents` | `hyperseti.utils.extent` |
+| `hyperseti.rfi`: `sk_offset`, `n_accumulations` | `hyperseti.utils.stats` |
+| `hyperseti.normalize`: `MAD_TO_STD` | `hyperseti.utils.stats` |
+| `hyperseti.flagging`: `pad_flags` | `hyperseti.utils.masks` |
+
 ### Comb blanking: members of a pack must belong to it
 
 - Non-periodic dense packs (`comb.temporal_pack_gate`): fixed unrelated signals being collapsed into one "comb" hit, or blanked before they were found. Any peak that varied in time could join a pack with the same drift rate from anywhere in the gulp. Candidates must now lie within `hitsearch.comb_blanking.max_pack_gap_hz` (5 kHz) of each other, and each such group must share a time profile (`min_pack_coherence`, 0.4; `comb.coherent_group_mask`). In an injection test on real L-band noise, 22 comb rows spanning 500–710 kHz became none, and recovery with the jetsum kernel at threshold 10 rose from 775 to 817 of 1080 tones, the same as with comb blanking off. Dense RFI bands now give more hits.

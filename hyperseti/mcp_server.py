@@ -58,7 +58,7 @@ from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError  # 
 from mcp.types import ToolAnnotations  # noqa: E402
 
 import hyperseti  # noqa: E402
-from hyperseti.log import get_logger  # noqa: E402
+from hyperseti.utils.log import get_logger  # noqa: E402
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -175,7 +175,7 @@ def _route_logs_to_stderr() -> None:
     keeps the logs readable on the other transports too.
     """
     import logbook
-    from hyperseti import log
+    from hyperseti.utils import log
     try:
         log.log_to_screen.pop_application()
     except AssertionError:   # another handler was pushed on top; leave the stack alone
@@ -540,7 +540,7 @@ def _resolve_search_config(preset: str, config_path: str | None, overrides: dict
 def _gpu_session(gpu_id: int | str):
     """Hold the GPU for one search, and return CuPy's cached memory to the device afterwards."""
     import cupy as cp
-    from hyperseti.gpu import as_gpu_list
+    from hyperseti.utils.gpu import as_gpu_list
     gpu = as_gpu_list(gpu_id)[0]       # with several GPUs, the searches run in worker processes
     with _gpu_lock:
         try:
@@ -552,7 +552,7 @@ def _gpu_session(gpu_id: int | str):
 
 def _telescope_name(tel_id: Any) -> str | None:
     """Reverse lookup of a sigproc telescope_id to a human-readable name."""
-    from hyperseti.coarse_channel import TELESCOPE_IDS
+    from hyperseti.observation.telescopes import TELESCOPE_IDS
     if tel_id is None:
         return None
     try:
@@ -819,7 +819,7 @@ def hyperseti_status() -> dict[str, Any]:
     """Report the hyperseti version, whether a GPU search is possible, the GPUs and their
     free memory, config presets, bundled screening rules, preflag files, carrier catalogs,
     signal classes, flagging methods, rest frames, and the directories this server may access."""
-    from hyperseti.barycentric import REST_FRAMES
+    from hyperseti.observation.barycentric import REST_FRAMES
     from hyperseti.classify import SIGNAL_CLASSES
     from hyperseti.config import CONFIG_PRESETS
     from hyperseti.flagging import FLAGGING_METHODS
@@ -933,7 +933,7 @@ def inspect_file(path: str, max_dd: float = 10.0) -> dict[str, Any]:
         path: Path to the data file.
         max_dd: Reference max drift rate (Hz/s) used for the GPU memory estimate (default 10.0).
     """
-    from hyperseti.coarse_channel import infer_nfpc
+    from hyperseti.observation.coarse_channel import infer_nfpc
     from hyperseti.io import load_data
     p = _check_path(path)
     ds = load_data(p)

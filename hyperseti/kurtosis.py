@@ -4,10 +4,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .data_array import DataArray
-from .gpu import array_module
-from .log import get_logger
-from .rfi import n_accumulations
+from .core.data_array import DataArray
+from .utils.gpu import array_module
+from .utils.log import get_logger
+from .utils.masks import pad_flags
+from .utils.stats import n_accumulations
 
 logger = get_logger('hyperseti.kurtosis')
 
@@ -19,7 +20,7 @@ def spectral_kurtosis(x: DataArray) -> np.ndarray | cp.ndarray:
     """Generalized Spectral Kurtosis estimator (CPU or GPU).
 
     Computes the generalized SK estimator of Nita & Gary (2010) along the time axis,
-    with the number of accumulations per sample taken from ``rfi.n_accumulations``.
+    with the number of accumulations per sample taken from ``utils.stats.n_accumulations``.
 
     Args:
         x (DataArray): Data to compute SK on, shape (time, beam_id, frequency).
@@ -115,6 +116,5 @@ def sk_flag(data_array: DataArray, n_sigma: float | None = None,
         mask |= (log_sk < mean_log - (std_log * n_sigma_lower)) | (~xp.isfinite(log_sk))
 
     if pad_mask:
-        from .flagging import pad_flags      # flagging imports this module
         mask = pad_flags(mask, 1)
     return mask

@@ -1,11 +1,11 @@
-from hyperseti.data_array import DataArray
+from hyperseti.core.data_array import DataArray
 from hyperseti.dedoppler import dedoppler
-from hyperseti.filter import apply_boxcar
+from hyperseti.utils.filter import apply_boxcar
 from hyperseti.normalize import normalize
 from hyperseti.hits import hitsearch, merge_hits
 from hyperseti.pipeline import find_et, GulpPipeline
 from hyperseti.io import from_fil, from_h5, from_setigen
-from hyperseti.log import set_log_level
+from hyperseti.utils.log import set_log_level
 import cupy as cp
 
 from astropy import units as u

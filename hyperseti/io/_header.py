@@ -5,8 +5,8 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from ..data_array import DataArray
-from ..dimension_scale import DimensionScale, TimeScale
+from ..core.data_array import DataArray
+from ..core.dimension_scale import DimensionScale, TimeScale
 
 # Optional header values used for coarse channel / telescope-specific processing
 _INT_ATTRS = ('telescope_id', 'machine_id', 'nfpc', 'nbeams', 'ibeam')

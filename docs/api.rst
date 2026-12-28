@@ -44,10 +44,10 @@ Loading data
 
 .. autofunction:: hyperseti.io.resolve_config
 
-.. automodule:: hyperseti.data_array
+.. automodule:: hyperseti.core.data_array
    :members: DataArray, split_metadata
 
-.. automodule:: hyperseti.dimension_scale
+.. automodule:: hyperseti.core.dimension_scale
    :members: DimensionScale, TimeScale, ArrayBasedDimensionScale
 
 Pipeline stages
@@ -60,7 +60,7 @@ Pipeline stages
    :members:
 
 .. automodule:: hyperseti.flagging
-   :members: FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags, sk
+   :members: FLAGGING_METHODS, NEEDS_TIME_STEPS, sk
 
 .. automodule:: hyperseti.flagging.iqrm
    :members:
@@ -75,18 +75,21 @@ Pipeline stages
    :members:
 
 .. automodule:: hyperseti.rfi
-   :members: block_sk, hit_features, n_accumulations
+   :members: block_sk, hit_features
 
 .. automodule:: hyperseti.dedoppler
    :members:
 
-.. automodule:: hyperseti.filter
+.. automodule:: hyperseti.utils.filter
    :members:
 
 .. automodule:: hyperseti.hits
    :members:
 
-.. automodule:: hyperseti.coarse_channel
+.. automodule:: hyperseti.observation.coarse_channel
+   :members:
+
+.. automodule:: hyperseti.observation.telescopes
    :members:
 
 Working with results
@@ -104,7 +107,7 @@ Working with results
 .. automodule:: hyperseti.io.stamps
    :members: write_stamps, read_stamps
 
-.. automodule:: hyperseti.barycentric
+.. automodule:: hyperseti.observation.barycentric
    :members:
 
 .. automodule:: hyperseti.screening
@@ -125,13 +128,25 @@ Simulation and sensitivity
 Utilities
 ---------
 
-.. automodule:: hyperseti.log
+.. automodule:: hyperseti.utils.log
    :members:
 
-.. automodule:: hyperseti.utils
+.. automodule:: hyperseti.utils.timing
    :members:
 
-.. automodule:: hyperseti.gpu
+.. automodule:: hyperseti.utils.drift
+   :members:
+
+.. automodule:: hyperseti.utils.extent
+   :members:
+
+.. automodule:: hyperseti.utils.stats
+   :members: sk_offset, n_accumulations
+
+.. automodule:: hyperseti.utils.masks
+   :members:
+
+.. automodule:: hyperseti.utils.gpu
    :members: HAS_CUPY, require_cupy, is_cupy_array, to_numpy, as_gpu, as_gpu_list, array_module
 
 .. automodule:: hyperseti.findET

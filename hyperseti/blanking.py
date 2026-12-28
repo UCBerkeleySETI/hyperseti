@@ -7,9 +7,9 @@ import pandas as pd
 
 from astropy import units as u
 
-from .data_array import DataArray
-from .gpu import array_module, require_cupy
-from .log import get_logger
+from .core.data_array import DataArray
+from .utils.gpu import array_module, require_cupy
+from .utils.log import get_logger
 
 logger = get_logger('hyperseti.blanking')
 
@@ -51,7 +51,7 @@ def edge_channel_mask(data_array: DataArray, n_chan: int,
         mask[max(0, n_local - n_chan):] = True
         return mask
 
-    from .coarse_channel import get_nfpc, gulp_channel_offset
+    from .observation.coarse_channel import get_nfpc, gulp_channel_offset
     offset = gulp_channel_offset(data_array)
     n_total = data_array.parent_shape[-1] if data_array.parent_shape is not None else n_local
     if nfpc is None:
@@ -132,9 +132,9 @@ def remove_dc_spike(data_array: DataArray, n_chan: int | str = 'auto', n_avg: in
     Returns:
         DataArray: ``data_array``, with DC bins replaced.
     """
-    from .coarse_channel import get_nfpc, gulp_channel_offset
-    from .gpu import to_numpy
-    from .hits import get_signal_extent
+    from .observation.coarse_channel import get_nfpc, gulp_channel_offset
+    from .utils.gpu import to_numpy
+    from .utils.extent import get_signal_extent
     if nfpc is None:
         nfpc = get_nfpc(data_array)
     if nfpc is None:
@@ -259,7 +259,7 @@ def blank_hit(data_array: DataArray, f0: u.Quantity, drate: u.Quantity, padding:
     i0 = data_array.frequency.index(f0)
     i_step = t_step * drate / f_step
 
-    from .dedoppler import drift_offsets, drift_to_shift
+    from .utils.drift import drift_offsets, drift_to_shift
     xp = array_module(data_array.data)
     # Same integer path as blank_hits_gpu and the dedoppler kernels
     shift = int(drift_to_shift(drate, n_time, t_step, f_step))
@@ -339,7 +339,7 @@ def blank_hits_gpu(data_array: DataArray, df_hits: pd.DataFrame, padding: int = 
 
     df = data_array.frequency.step.to('Hz').value
     dt = data_array.time.step.to('s').value
-    from .dedoppler import drift_to_shift
+    from .utils.drift import drift_to_shift
     dd_shift_gpu = cupy.asarray(drift_to_shift(df_hits['drift_rate'].to_numpy(), N_time, dt, df), dtype='int32')
 
     bm = mm if isinstance(mm, BlankHitsMan) else BlankHitsMan()

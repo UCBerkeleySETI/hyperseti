@@ -3,11 +3,11 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from ..core.data_array import DataArray
+from ..utils.filter import apply_boxcar
+from ..utils.log import get_logger
+from ..utils.stats import n_accumulations, sk_offset
 from .kernel_manager import KernelManager, MAX_GRID_YZ, ceil_div
-from ..log import get_logger
-from ..filter import apply_boxcar
-from ..data_array import DataArray
-from ..rfi import n_accumulations, sk_offset
 
 logger = get_logger('hyperseti.dedoppler')
 
@@ -26,7 +26,7 @@ D_TILE = 4
 #
 # The drift path for trial d starts at channel f and is offset by
 # round(shift[d] * t / (T - 1)) channels at timestep t, so shift[d] is the total shift between
-# the first and last samples (see hyperseti.dedoppler.drift_offsets) (rounded half away from zero, so
+# the first and last samples (see hyperseti.utils.drift.drift_offsets) (rounded half away from zero, so
 # paths are symmetric in the sign of the shift). Rounding, not truncation: with
 # truncation the offset trails the drift line by up to a channel, and shifts of
 # +-1 never move at all (trunc(t / T) = 0 for t < T), so they duplicate shift 0

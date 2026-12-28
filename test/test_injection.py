@@ -8,13 +8,12 @@ import pytest
 from astropy import units as u
 
 from hyperseti.config import resolve_config
-from hyperseti.dedoppler import calc_delta_dd, drift_offsets
-from hyperseti.gpu import HAS_CUPY
-from hyperseti.injection import (
-    estimate_noise, inject_signals, injection_recovery, make_background, match_hits,
-    min_eirp, min_flux_density, plot_recovery, recovery_summary, sensitivity,
-    _assign_gulps, _count_lost_to_combs, _draw_slots, _drift_groups, _slot_capacity, _slot_segments,
-)
+from hyperseti.utils.drift import calc_delta_dd, drift_offsets
+from hyperseti.utils.gpu import HAS_CUPY
+from hyperseti.injection import (estimate_noise, inject_signals, injection_recovery, make_background, match_hits,
+                                 min_eirp, min_flux_density, plot_recovery, recovery_summary, sensitivity,
+                                 _assign_gulps, _count_lost_to_combs, _draw_slots, _drift_groups, _slot_capacity,
+                                 _slot_segments)
 
 N_TIME = 16
 

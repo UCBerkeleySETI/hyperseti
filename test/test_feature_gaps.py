@@ -12,8 +12,8 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import DEFAULT_CONFIG, merge_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
 
 gpu = pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
 
@@ -167,7 +167,7 @@ def test_plan_gulps_partition_and_alignment():
 
 def test_auto_overlap_covers_drift():
     from hyperseti.pipeline import auto_overlap
-    from hyperseti.dedoppler import calc_ndrift
+    from hyperseti.utils.drift import calc_ndrift
     da = _array(np.zeros((16, 1, 4096), dtype='float32'))
     cfg = merge_config({'dedoppler': {'max_dd': 4.0}})
     ov = auto_overlap(da, cfg)
@@ -178,7 +178,7 @@ def test_auto_overlap_covers_drift():
 # ---------------------------------------------------------------- drift grid
 
 def test_drift_grid_uses_n_minus_one_intervals():
-    from hyperseti.dedoppler import calc_delta_dd, drift_offsets, drift_to_shift
+    from hyperseti.utils.drift import calc_delta_dd, drift_offsets, drift_to_shift
     da = _array(np.zeros((16, 1, 64), dtype='float32'), foff=3.0, tsamp=10.0)
     path_len, delta_dd = calc_delta_dd(da)
     assert path_len == pytest.approx(150.0)
@@ -217,7 +217,7 @@ def test_blank_edges_follow_coarse_channels():
 # ---------------------------------------------------------------- matched filter
 
 def test_boxcar_smear_sumsq():
-    from hyperseti.filter import boxcar_smear_sumsq
+    from hyperseti.utils.filter import boxcar_smear_sumsq
     for b in (1, 2, 4, 7):
         for s in (1, 3, 4, 9):
             w = np.convolve(np.ones(b), np.ones(s))
@@ -240,7 +240,7 @@ def test_matched_filter_keeps_unit_noise_and_commutes():
         assert out.attrs['boxcar_size'] == B
 
     # Filtering the dedoppler output equals filtering the input (old method), away from edges
-    from hyperseti.filter import apply_boxcar
+    from hyperseti.utils.filter import apply_boxcar
     B = 8
     after = dedoppler(da, max_dd=4.0, plan='optimal', boxcar_size=B)
     da_in = _array(apply_boxcar(cp.asarray(noise), B, axis=2, mode='gaussian'), foff=1.0, tsamp=1.0, xp=cp)

@@ -9,13 +9,14 @@ import numpy as np
 import pandas as pd
 from astropy import units as u
 
-from ._lazy import pyplot as plt   # imported on first use
-from .coarse_channel import gulp_channel_offset
+from .utils.lazy import pyplot as plt   # imported on first use
+from .observation.coarse_channel import gulp_channel_offset
 from .config import none_if_auto
-from .data_array import DataArray
-from .dedoppler import calc_delta_dd, dedoppler_cpu
-from .gpu import HAS_CUPY, as_gpu, to_numpy
-from .log import get_logger
+from .core.data_array import DataArray
+from .utils.drift import calc_delta_dd
+from .dedoppler import dedoppler_cpu
+from .utils.gpu import HAS_CUPY, as_gpu, to_numpy
+from .utils.log import get_logger
 from .plotting import bool_column
 from .screening import describe_flags, screen_hits
 

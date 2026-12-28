@@ -45,8 +45,8 @@ import yaml
 import numpy as np
 import pandas as pd
 
-from .coarse_channel import telescope_id
-from .log import get_logger
+from .observation.telescopes import _applies_mask, _extract_tel_ids, check_telescope
+from .utils.log import get_logger
 logger = get_logger('hyperseti.screening')
 
 RULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rules')
@@ -96,20 +96,6 @@ _BOOL_PARAMS = ('drop_zero_drift', 'reject')
 # Keys a rule set and a region may hold
 _RULE_SET_KEYS = {'name', 'telescope', 'defaults', 'regions', 'multibeam', 'description'}
 _REGION_KEYS = {*DEFAULT_PARAMS, 'name', 'telescope', 'f_lo', 'f_hi'}
-
-
-def check_telescope(tel) -> None:
-    """ Check a telescope name, sigproc ID, or list of these
-
-    Args:
-        tel (str, int, list, tuple or None): telescope(s) as given in a rule set, a carrier
-            catalog or the config. None is allowed.
-
-    Raises:
-        ValueError: If a name is not in coarse_channel.TELESCOPE_IDS.
-    """
-    for t in tel if isinstance(tel, (list, tuple)) else [tel]:
-        _parse_tel_id(t)
 
 
 def _multibeam_params(mb: dict | None) -> dict:
@@ -177,64 +163,6 @@ def load_rules(rules: dict | str | os.PathLike | list | tuple) -> dict | list[di
         raise FileNotFoundError(f"Rule set '{rules}' not found (bundled: {bundled})")
     with open(path) as fh:
         return _check_rule_set(yaml.safe_load(fh), f"Rule set '{rules}'")
-
-
-def _parse_tel_id(t) -> int | None:
-    """Parse a telescope name or sigproc ID into an int ID, or None if missing (None, NaN or blank)."""
-    if t is None or pd.isna(t) or (isinstance(t, str) and not t.strip()):
-        return None
-    return telescope_id(t)
-
-
-def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray, np.ndarray, int | None]:
-    """Extract per-hit integer telescope IDs, validity mask, and first valid ID."""
-    if telescope is not None:
-        tid = _parse_tel_id(telescope)
-        if tid is None:
-            return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
-        return np.full(n, tid, dtype='int64'), np.ones(n, dtype=bool), tid
-
-    if 'telescope_id' in hits.columns:
-        col = hits['telescope_id']
-        if pd.api.types.is_integer_dtype(col.dtype) and not col.isna().any():
-            tel_ids_arr = col.to_numpy(dtype='int64')
-            tel_valid = np.ones(n, dtype=bool)
-            first_tid = int(tel_ids_arr[0]) if n > 0 else None
-            return tel_ids_arr, tel_valid, first_tid
-
-        tel_ids_arr = np.full(n, -1, dtype='int64')
-        tel_valid = np.zeros(n, dtype=bool)
-        cache = {}
-        raw = col.to_numpy()
-        for idx in range(n):
-            val = raw[idx]
-            try:
-                if val in cache:
-                    parsed = cache[val]
-                else:
-                    parsed = _parse_tel_id(val)
-                    cache[val] = parsed
-            except TypeError:
-                parsed = _parse_tel_id(val)
-            if parsed is not None:
-                tel_ids_arr[idx] = parsed
-                tel_valid[idx] = True
-        valid_idx = np.flatnonzero(tel_valid)
-        first_tid = int(tel_ids_arr[valid_idx[0]]) if valid_idx.size else None
-        return tel_ids_arr, tel_valid, first_tid
-
-    return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
-
-
-def _applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -> np.ndarray:
-    """Boolean mask of hits whose telescope matches ``tel``."""
-    if tel is None:
-        return np.ones(n, dtype=bool)
-    tels = tel if isinstance(tel, (list, tuple)) else [tel]
-    allowed = [parsed for t in tels if (parsed := _parse_tel_id(t)) is not None]
-    if not allowed:
-        return np.zeros(n, dtype=bool)
-    return tel_valid & np.isin(tel_ids_arr, allowed)
 
 
 _PATH_SNR_RE = re.compile(r'^b(\d+)_path_snr$')

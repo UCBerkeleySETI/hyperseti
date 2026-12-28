@@ -16,18 +16,12 @@ from astropy.time import Time
 
 import hyperseti
 from hyperseti.cadence import Scan
-from hyperseti.data_array import DataArray, from_metadata
-from hyperseti.dimension_scale import ArrayBasedDimensionScale, DimensionScale
+from hyperseti.core.data_array import DataArray, from_metadata
+from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io.hit_db import HitDatabase, generate_metadata
 from hyperseti.io.hit_db_schema import get_col_schema, get_schema
-from hyperseti.plotting import (
-    _get_extent,
-    imshow_dedopp,
-    imshow_waterfall,
-    overlay_hits,
-    plot_event,
-)
+from hyperseti.plotting import _get_extent, imshow_dedopp, imshow_waterfall, overlay_hits, plot_event
 from hyperseti.screening import SCREEN_FLAGS
 
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from astropy.coordinates import Angle
 
-from hyperseti.gpu import HAS_CUPY, cp
+from hyperseti.utils.gpu import HAS_CUPY, cp
 from hyperseti.io import from_fil
 from hyperseti.thirdparty import sigproc
 

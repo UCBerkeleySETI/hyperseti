@@ -3,8 +3,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..dimension_scale import TimeScale, DimensionScale
-from ..data_array import DataArray
+from ..core.data_array import DataArray
+from ..core.dimension_scale import TimeScale, DimensionScale
 
 if TYPE_CHECKING:
     import setigen as stg

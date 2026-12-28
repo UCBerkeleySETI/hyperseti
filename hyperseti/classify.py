@@ -28,8 +28,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .log import get_logger
-from .screening import _applies_mask, _extract_tel_ids
+from .observation.telescopes import _applies_mask, _extract_tel_ids
+from .utils.log import get_logger
 
 logger = get_logger('hyperseti.classify')
 

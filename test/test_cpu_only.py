@@ -8,10 +8,10 @@ from astropy.time import Time
 
 import hyperseti
 from hyperseti.convert import load_hit_table
-from hyperseti.data_array import from_metadata
-from hyperseti.filter import apply_boxcar
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.filter import apply_boxcar
 from hyperseti.findET import cmd_tool as findet_cmd_tool
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
 from hyperseti.normalize import normalize
 from hyperseti.pipeline import find_et
@@ -23,14 +23,11 @@ def test_non_kernel_modules_import_without_cupy():
         "hyperseti.blanking",
         "hyperseti.cadence",
         "hyperseti.cadence_cluster",
-        "hyperseti.coarse_channel",
         "hyperseti.convert",
-        "hyperseti.data_array",
+        "hyperseti.core.data_array",
+        "hyperseti.core.dimension_scale",
         "hyperseti.dedoppler",
-        "hyperseti.dimension_scale",
-        "hyperseti.filter",
         "hyperseti.findET",
-        "hyperseti.gpu",
         "hyperseti.hit_browser",
         "hyperseti.hits",
         "hyperseti.io",
@@ -43,15 +40,25 @@ def test_non_kernel_modules_import_without_cupy():
         "hyperseti.io.load_data",
         "hyperseti.io.setigen",
         "hyperseti.kurtosis",
-        "hyperseti.log",
         "hyperseti.normalize",
+        "hyperseti.observation.barycentric",
+        "hyperseti.observation.coarse_channel",
+        "hyperseti.observation.telescopes",
         "hyperseti.pipeline",
         "hyperseti.plotting",
         "hyperseti.rfi",
         "hyperseti.screening",
         "hyperseti.singletons",
         "hyperseti.tsdat",
-        "hyperseti.utils",
+        "hyperseti.utils.drift",
+        "hyperseti.utils.extent",
+        "hyperseti.utils.filter",
+        "hyperseti.utils.gpu",
+        "hyperseti.utils.lazy",
+        "hyperseti.utils.log",
+        "hyperseti.utils.masks",
+        "hyperseti.utils.stats",
+        "hyperseti.utils.timing",
         "hyperseti.version",
     ]
     for mod in modules:

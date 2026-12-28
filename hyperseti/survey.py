@@ -19,8 +19,8 @@ import numpy as np
 import pandas as pd
 
 from .config import _split_config_overrides, check_config_files, on_off_configs, resolve_config
-from .gpu import as_gpu_list
-from .log import get_logger, set_pipeline_log_level
+from .utils.gpu import as_gpu_list
+from .utils.log import get_logger, set_pipeline_log_level
 
 logger = get_logger('hyperseti.survey')
 

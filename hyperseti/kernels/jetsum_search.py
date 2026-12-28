@@ -33,10 +33,10 @@ import cupy as cp
 import numpy as np
 
 from ..config import boxcar_widths, drift_plan, lorentzian_widths, none_if_auto
-from ..data_array import DataArray
+from ..core.data_array import DataArray
 from ..dedoppler import _drift_trials
-from ..gpu import require_jetsum
-from ..log import get_logger
+from ..utils.gpu import require_jetsum
+from ..utils.log import get_logger
 from .kernel_manager import KernelManager, ceil_div
 
 logger = get_logger('hyperseti.dedoppler')

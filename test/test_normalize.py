@@ -1,6 +1,6 @@
 from hyperseti.normalize import normalize
 from hyperseti.io import from_setigen
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 
 import cupy as cp
 from astropy import units as u

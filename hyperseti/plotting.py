@@ -19,13 +19,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from ._lazy import pyplot as plt   # imported on first use
+from .utils.lazy import pyplot as plt   # imported on first use
 
-from .coarse_channel import gulp_channel_offset
-from .data_array import DataArray
-from .gpu import to_numpy
-from .log import get_logger
-from .normalize import MAD_TO_STD
+from .core.data_array import DataArray
+from .observation.coarse_channel import gulp_channel_offset
+from .utils.gpu import to_numpy
+from .utils.log import get_logger
+from .utils.stats import MAD_TO_STD
 
 logger = get_logger('hyperseti.plotting')
 

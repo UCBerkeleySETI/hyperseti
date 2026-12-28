@@ -9,11 +9,13 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
-from hyperseti.coarse_channel import infer_nfpc, telescope_id, get_nfpc
+from hyperseti.core.data_array import from_metadata
+from hyperseti.observation.coarse_channel import infer_nfpc, get_nfpc
+from hyperseti.observation.telescopes import telescope_id
 from hyperseti.blanking import remove_dc_spike
 from hyperseti.normalize import normalize, moving_average_bandpass, moving_median_bandpass, normalize_cutout
-from hyperseti.rfi import block_sk, hit_features, n_accumulations
+from hyperseti.rfi import block_sk, hit_features
+from hyperseti.utils.stats import n_accumulations
 from hyperseti.screening import screen_hits, load_rules, SCREEN_FLAGS
 from hyperseti.cadence import (Scan, find_events, register_event_search, EventSearch,
                                get_event_search, parse_cadence, EVENT_SEARCH_METHODS)

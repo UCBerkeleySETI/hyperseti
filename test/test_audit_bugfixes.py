@@ -13,17 +13,13 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.cadence_cluster import (
-    _labels_from_tree,
-    fast_group_off_tracks,
-    find_frequency_combs,
-    prefilter_candidates,
-)
+from hyperseti.cadence_cluster import (_labels_from_tree, fast_group_off_tracks, find_frequency_combs,
+                                       prefilter_candidates)
 from hyperseti.classify import identify_rfi_sources, load_catalog
 from hyperseti.config import merge_config
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.findET import format_hit_summary
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io.hit_db import HitDatabase
 from hyperseti.io.stamps import _write_hit_table

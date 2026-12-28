@@ -4,7 +4,7 @@ import cupy as cp
 import numpy as np
 from .kernel_manager import KernelManager
 
-from ..log import get_logger
+from ..utils.log import get_logger
 logger = get_logger('hyperseti.blanking')
 
 BLANK_BLOCK = 256

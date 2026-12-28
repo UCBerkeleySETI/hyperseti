@@ -6,7 +6,7 @@ same way:
 
     Uncorrected_Frequency   f_start (MHz, first time step)
     Corrected_Frequency     frequency in --rest-frame: barycentric (the default;
-                            hyperseti.barycentric), if the file has the source position
+                            hyperseti.observation.barycentric), if the file has the source position
                             and a known telescope_id, otherwise equal to
                             Uncorrected_Frequency with a warning; or topocentric
                             (equal to Uncorrected_Frequency)
@@ -26,7 +26,7 @@ from typing import IO
 import pandas as pd
 
 from .io.hit_writers import add_rest_frame_args, format_dat_row, write_dat, write_dat_header
-from .log import get_logger
+from .utils.log import get_logger
 
 logger = get_logger('hyperseti.tsdat')
 

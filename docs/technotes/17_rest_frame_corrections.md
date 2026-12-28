@@ -6,7 +6,7 @@
 
 ## 1. Introduction
 
-Raw narrowband hit tables report topocentric start frequencies (`f_start`) measured at the telescope, which shift continuously with Earth's rotation and orbital motion. Comparing detections across epochs, telescopes, or astrophysical line catalogues requires a consistent rest-frame frequency column (`f_corrected`) across `find_et`, `.dat` exports (`tsdat`, `hsconvert`), and Parquet hit databases. This note documents the rest-frame conventions implemented in `hyperseti/barycentric.py` (commits `34f3cce`, `b5d832f`, and `7685705`) for `hyperseti` developers and survey analysts.
+Raw narrowband hit tables report topocentric start frequencies (`f_start`) measured at the telescope, which shift continuously with Earth's rotation and orbital motion. Comparing detections across epochs, telescopes, or astrophysical line catalogues requires a consistent rest-frame frequency column (`f_corrected`) across `find_et`, `.dat` exports (`tsdat`, `hsconvert`), and Parquet hit databases. This note documents the rest-frame conventions implemented in `hyperseti/observation/barycentric.py` (commits `34f3cce`, `b5d832f`, and `7685705`) for `hyperseti` developers and survey analysts.
 
 ## 2. Supported frames and multiplicative Doppler composition
 
@@ -30,4 +30,4 @@ The correction applies a single midpoint velocity factor to `f_start` and does n
 
 ## Disclosure
 
-This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on `hyperseti/barycentric.py`, `design/hyperseti_2.0.0_pr.md`, and commits `34f3cce`, `b5d832f`, and `7685705`.
+This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on `hyperseti/observation/barycentric.py`, `design/hyperseti_2.0.0_pr.md`, and commits `34f3cce`, `b5d832f`, and `7685705`.

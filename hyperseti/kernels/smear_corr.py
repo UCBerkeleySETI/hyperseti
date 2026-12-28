@@ -3,8 +3,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from ..core.data_array import DataArray
 from .kernel_manager import KernelManager, MAX_GRID_YZ, ceil_div
-from ..data_array import DataArray
 
 # Threads per block along frequency
 SMEAR_BLOCK = 256

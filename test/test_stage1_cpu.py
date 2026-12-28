@@ -12,12 +12,12 @@ from astropy import units as u
 from astropy.coordinates import Angle
 from astropy.time import Time
 
-from hyperseti.data_array import DataArray, from_metadata, split_metadata
-from hyperseti.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
-from hyperseti.gpu import HAS_CUPY, require_cupy, to_numpy
+from hyperseti.core.data_array import DataArray, from_metadata, split_metadata
+from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
+from hyperseti.utils.gpu import HAS_CUPY, require_cupy, to_numpy
 from hyperseti.io import from_fil, from_h5, load_config, load_data
 from hyperseti.io.hit_writers import write_dat
-from hyperseti.log import set_log_level, update_levels
+from hyperseti.utils.log import set_log_level, update_levels
 from hyperseti.thirdparty import sigproc
 from hyperseti.tsdat import write_header_lines
 
@@ -63,7 +63,7 @@ def test_cpu_imports_without_cupy():
     import hyperseti.hit_browser
     import hyperseti.io.hit_db
     import hyperseti.plotting
-    import hyperseti.utils
+    import hyperseti.utils.timing
 
     assert hasattr(hyperseti, "__version__")
     arr = np.arange(6, dtype="float32")

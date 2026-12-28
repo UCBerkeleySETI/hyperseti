@@ -21,7 +21,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from scipy.special import bdtrc
 
-from .log import get_logger
+from .utils.log import get_logger
 logger = get_logger('hyperseti.cadence_cluster')
 
 if TYPE_CHECKING:

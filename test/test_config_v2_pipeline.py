@@ -8,8 +8,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperseti.flagging import FLAGGING_METHODS, pad_flags
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.flagging import FLAGGING_METHODS
+from hyperseti.utils.masks import pad_flags
+from hyperseti.utils.gpu import HAS_CUPY
 
 pytestmark = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 
@@ -97,7 +98,7 @@ def test_golden_voyager(name):
 def test_pad_flags_matches_sk_flag_padding():
     import astropy.units as u
     from astropy.time import Time
-    from hyperseti.data_array import from_metadata
+    from hyperseti.core.data_array import from_metadata
     from hyperseti.kurtosis import sk_flag
     rng = np.random.default_rng(3)
     data = rng.chisquare(4, size=(16, 1, 512)).astype('float32')

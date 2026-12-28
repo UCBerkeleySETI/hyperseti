@@ -2,8 +2,8 @@
 import os
 import numpy as np
 
+from ..core.data_array import DataArray
 from ..thirdparty import sigproc
-from ..data_array import DataArray
 from ._header import data_array_from_header
 
 # Map sigproc 'nbits' header value to numpy dtype (same convention as blimpy).

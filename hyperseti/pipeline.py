@@ -13,29 +13,31 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS, pad_flags
-from .barycentric import add_rest_frame, check_rest_frame
 from .blanking import blank_extrema, blank_hits_gpu, edge_channel_mask, remove_dc_spike
 from .classify import classify_hits
-from .coarse_channel import check_gulp_size, get_nfpc, gulp_channel_offset
 from .comb import COMB_COLUMNS, harvest_comb_teeth, init_comb_columns
-from .data_array import DataArray
 from .config import (active_methods, boxcar_widths, check_config_files, config_warnings, drift_plan, is_auto,
                      max_search_width, merge_config, none_if_auto, resolve_config)
-from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_grid, drift_to_shift
-from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
+from .core.data_array import DataArray
+from .dedoppler import apply_matched_filter, dedoppler, drift_grid
+from .flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS
 from .hit_browser import HitBrowser
 from .hits import create_empty_hits_table, hitsearch, merge_hits
-from .io.load_data import load_data
 from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
-from .log import (FILE_LOG_FORMAT, get_logger, get_stage_logger,
-                  restore_pipeline_log_levels, set_pipeline_log_level)
+from .io.load_data import load_data
 from .normalize import normalize
+from .observation.barycentric import add_rest_frame, check_rest_frame
+from .observation.coarse_channel import check_gulp_size, get_nfpc, gulp_channel_offset
 from .preflag import preflag_ranges, range_channel_mask
 from .rfi import block_sk, hit_features
 from .screening import screen_hits
-from .utils import attach_gpu_device, timeme
+from .utils.drift import calc_delta_dd, calc_ndrift, drift_to_shift
+from .utils.gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
+from .utils.log import (FILE_LOG_FORMAT, get_logger, get_stage_logger, restore_pipeline_log_levels,
+                        set_pipeline_log_level)
+from .utils.masks import pad_flags
+from .utils.timing import attach_gpu_device, timeme
 from .version import HYPERSETI_VERSION
 
 logger = get_logger('hyperseti.pipeline')

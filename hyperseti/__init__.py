@@ -7,17 +7,17 @@ import importlib
 import sys
 import types
 
-from .log import update_levels, get_logger, get_stage_logger, set_log_level
-from .gpu import HAS_CUPY
+from .utils.log import update_levels, get_logger, get_stage_logger, set_log_level
+from .utils.gpu import HAS_CUPY
 from .version import HYPERSETI_VERSION
 
 __version__ = HYPERSETI_VERSION
 
 # name -> (module, attribute or None for the module itself)
 _LAZY = {
-    'DataArray': ('.data_array', 'DataArray'),
-    'from_metadata': ('.data_array', 'from_metadata'),
-    'split_metadata': ('.data_array', 'split_metadata'),
+    'DataArray': ('.core.data_array', 'DataArray'),
+    'from_metadata': ('.core.data_array', 'from_metadata'),
+    'split_metadata': ('.core.data_array', 'split_metadata'),
     'load_data': ('.io.load_data', 'load_data'),
     'from_h5': ('.io.hdf5', 'from_h5'),
     'from_fil': ('.io.filterbank', 'from_fil'),
@@ -37,7 +37,7 @@ _LAZY = {
     'resolve_config': ('.config', 'resolve_config'),
     'CONFIG_PRESETS': ('.config', 'CONFIG_PRESETS'),
     'normalize': ('.normalize', 'normalize'),
-    'apply_boxcar': ('.filter', 'apply_boxcar'),
+    'apply_boxcar': ('.utils.filter', 'apply_boxcar'),
     'plot_spectrum': ('.plotting', 'plot_spectrum'),
     'plot_hits': ('.plotting', 'plot_hits'),
     'plot_hit_summary': ('.plotting', 'plot_hit_summary'),
@@ -73,7 +73,7 @@ __all__ = ['update_levels', 'get_logger', 'get_stage_logger', 'set_log_level', '
 
 def __getattr__(name: str):
     if name in _GPU_ONLY and not HAS_CUPY:
-        from .gpu import require_cupy
+        from .utils.gpu import require_cupy
         require_cupy(f"'{name}'")
     target = _LAZY.get(name) or _GPU_ONLY.get(name)
     if target is None:

@@ -24,10 +24,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
-from .gpu import array_module
+from .utils.gpu import array_module
 
 if TYPE_CHECKING:
-    from .data_array import DataArray
+    from .core.data_array import DataArray
 
 FLAGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'flags')
 

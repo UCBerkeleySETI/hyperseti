@@ -1,4 +1,4 @@
-from hyperseti.dimension_scale import DimensionScale, TimeScale
+from hyperseti.core.dimension_scale import DimensionScale, TimeScale
 import numpy as np
 from astropy import units as u
 import pytest

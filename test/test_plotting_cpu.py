@@ -9,19 +9,11 @@ import pytest
 
 import hyperseti
 from hyperseti.cadence import Scan
-from hyperseti.data_array import DataArray
-from hyperseti.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
+from hyperseti.core.data_array import DataArray
+from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
 from hyperseti.hit_browser import HitBrowser
-from hyperseti.plotting import (
-    AUTO_FBIN_MAX_COLUMNS,
-    PlotAxes,
-    imshow_dedopp,
-    imshow_waterfall,
-    overlay_hits,
-    plot_event,
-    plot_hits,
-    plot_spectrum,
-)
+from hyperseti.plotting import (AUTO_FBIN_MAX_COLUMNS, PlotAxes, imshow_dedopp, imshow_waterfall, overlay_hits,
+                                plot_event, plot_hits, plot_spectrum)
 
 from .test_stage2_cpu import _make_hits_df, _make_synthetic_h5
 

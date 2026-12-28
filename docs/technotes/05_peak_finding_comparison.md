@@ -15,7 +15,7 @@ My current thought is to first find strong hits, then blank these from the data 
 
 These may or may not be needed and/or out of date
 ```python
-from hyperseti.data_array import from_h5, from_fil
+from hyperseti.core.data_array import from_h5, from_fil
 from hyperseti.plotting import imshow_waterfall
 from hyperseti import dedoppler, normalize
 from hyperseti.peak import find_peaks_argrelmax

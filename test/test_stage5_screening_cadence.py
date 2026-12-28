@@ -7,14 +7,8 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.cadence import (
-    Scan,
-    SeticoreEventSearch,
-    find_et_cadence,
-    find_events,
-    parse_cadence,
-)
-from hyperseti.data_array import from_metadata
+from hyperseti.cadence import Scan, SeticoreEventSearch, find_et_cadence, find_events, parse_cadence
+from hyperseti.core.data_array import from_metadata
 from hyperseti.screening import SCREEN_FLAGS, screen_hits
 
 DF = 2.79       # Hz

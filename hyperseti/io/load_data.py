@@ -5,7 +5,7 @@ from typing import Any
 
 import h5py
 
-from ..data_array import DataArray
+from ..core.data_array import DataArray
 from ..thirdparty import sigproc
 from .filterbank import from_fil
 from .hdf5 import from_h5

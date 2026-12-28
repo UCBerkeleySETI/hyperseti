@@ -19,7 +19,7 @@ import pytest
 from astropy import units as u
 
 import hyperseti
-from hyperseti.coarse_channel import check_gulp_size
+from hyperseti.observation.coarse_channel import check_gulp_size
 from hyperseti.injection import _wilson, inject_signals, make_background, plot_recovery, recovery_summary
 
 N_TIME = 16
@@ -134,7 +134,7 @@ def test_plot_recovery_zero_and_full_completeness():
 @pytest.fixture
 def cc_debug(monkeypatch):
     """Let the coarse_channel logger emit debug records for the duration of a test."""
-    from hyperseti import coarse_channel
+    from hyperseti.observation import coarse_channel
     monkeypatch.setattr(coarse_channel.logger, 'level', logbook.DEBUG)
 
 

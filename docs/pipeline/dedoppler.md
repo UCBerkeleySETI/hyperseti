@@ -150,7 +150,7 @@ min(k + 1, B, S, L - k) over L = B + S - 1 channels. The filtered sum is divided
 sum of squared weights, so white noise keeps unit variance and S/N stays calibrated for any combination of
 boxcar width and smearing. Near band edges, only the in-band weights count. A single CUDA kernel
 (`kernels.smear_corr`) does this; `dedoppler.apply_matched_filter()` is the entry point and
-`filter.boxcar_smear_sumsq()` gives the normalization.
+`utils.filter.boxcar_smear_sumsq()` gives the normalization.
 
 The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
 `dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
@@ -343,7 +343,7 @@ dd = df / ((N_time - 1) * t)
 ```
 
 as in bliss; the Taylor-tree codes use their padded time length instead. One helper,
-`dedoppler.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and plotting code.
+`utils.drift.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and plotting code.
 Time is not padded to a power of two: that is a Taylor-tree requirement, and a brute-force search doesn't
 need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier is reported at
 -0.3674 Hz/s, the same as bliss reports, whereas a fit to the data gives -0.372 Hz/s.

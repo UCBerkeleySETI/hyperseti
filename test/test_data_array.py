@@ -6,8 +6,8 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata, split_metadata
-from hyperseti.gpu import HAS_CUPY, cp
+from hyperseti.core.data_array import from_metadata, split_metadata
+from hyperseti.utils.gpu import HAS_CUPY, cp
 
 def test_load_voyager():
     d = from_fil(voyager_fil)

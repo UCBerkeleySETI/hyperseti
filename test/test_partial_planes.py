@@ -7,7 +7,7 @@ import pytest
 
 from hyperseti import comb
 from hyperseti import hits as hits_module
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.hits import merge_hits
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")
@@ -65,7 +65,7 @@ def test_comb_periods_do_not_depend_on_the_batch(monkeypatch):
 @pytest.mark.parametrize('kernel', ['ddsk', 'dedoppler'])
 def test_dedoppler_of_some_trials(kernel):
     from hyperseti.dedoppler import dedoppler
-    from hyperseti.gpu import cp
+    from hyperseti.utils.gpu import cp
     from hyperseti.injection import make_background
     data = make_background(n_chan=2**12, n_beam=2, seed=1)
     data = data.sel({'frequency': slice(0, 2**12)}, space='gpu')

@@ -6,9 +6,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .data_array import DataArray
-from .gpu import array_module, is_cupy_array, to_numpy
-from .log import get_logger
+from .core.data_array import DataArray
+from .utils.gpu import array_module, is_cupy_array, to_numpy
+from .utils.log import get_logger
+from .utils.stats import MAD_TO_STD, _robust_stats
 
 logger = get_logger('hyperseti.normalize')
 
@@ -16,25 +17,11 @@ if TYPE_CHECKING:
     import cupy
     import pandas as pd
 
-# Scale factor converting median absolute deviation to Gaussian standard deviation
-MAD_TO_STD = 1.4826
-
 # Widest window of the GPU moving median (kernels.median_filter.MAX_SHARED_MEDIAN_WINDOW)
 MAX_GPU_MEDIAN_WINDOW = 8192
 
 # Multiplicative local bandpass estimators sharing window/centre/spread metadata
 _LOCAL_BANDPASS_METHODS = ('moving_average', 'moving_median')
-
-
-def _robust_stats(x: np.ndarray | cupy.ndarray, noise: str) -> tuple:
-    """Return (centre, spread) of x using 'std' (mean/std) or 'mad' (median/1.4826*MAD)."""
-    xp = array_module(x)
-    if noise == 'mad':
-        med = xp.median(x)
-        return med, MAD_TO_STD * xp.median(xp.abs(x - med))
-    elif noise == 'std':
-        return xp.mean(x), xp.std(x)
-    raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
 
 
 def _mean_above_median(level: float, spread: float) -> float:
@@ -180,7 +167,7 @@ def _get_gpu_fused_kernels():
     """Lazily compile fused CuPy elementwise helpers (keeps module CPU-only safe)."""
     global _GPU_FUSED_KERNELS
     if _GPU_FUSED_KERNELS is None:
-        from .gpu import cp
+        from .utils.gpu import cp
 
         @cp.fuse()
         def _rel_all_good(d, safe_bp):

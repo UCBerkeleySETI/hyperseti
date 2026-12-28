@@ -71,7 +71,7 @@ normalized so that S/N stays calibrated.
 
 ## Signal extent
 
-The width of the butterfly waist reflects the signal's own bandwidth. For each hit, `hits.get_signal_extent`
+The width of the butterfly waist reflects the signal's own bandwidth. For each hit, `utils.extent.get_signal_extent`
 starts at the peak and steps along the channels at the hit's drift rate, in both directions, until the S/N
 falls below half the detection threshold (with a floor of S/N 5), searching at most 512 channels each way.
 The hit records the result in three columns:

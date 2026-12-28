@@ -7,7 +7,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.io import write_stamps, read_stamps, load_data
 
 N_T, N_B, N_F = 8, 3, 256

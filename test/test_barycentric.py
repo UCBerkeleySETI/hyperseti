@@ -1,4 +1,4 @@
-""" Tests for hyperseti.barycentric (CPU only, no network) """
+""" Tests for hyperseti.observation.barycentric (CPU only, no network) """
 import socket
 
 import numpy as np
@@ -8,11 +8,11 @@ from astropy.constants import c
 from astropy.coordinates import SkyCoord, get_body_barycentric_posvel, solar_system_ephemeris
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
-from hyperseti.barycentric import (TELESCOPE_LOCATIONS, BarycentricUnavailable, telescope_location,
-                                   radial_velocity_correction, barycentric_velocity,
-                                   barycentric_frequency, barycentric_factor, obs_midpoint)
-from hyperseti.coarse_channel import TELESCOPE_IDS
+from hyperseti.core.data_array import from_metadata
+from hyperseti.observation.barycentric import (TELESCOPE_LOCATIONS, BarycentricUnavailable, telescope_location,
+                                               radial_velocity_correction, barycentric_velocity, barycentric_frequency,
+                                               barycentric_factor, obs_midpoint)
+from hyperseti.observation.telescopes import TELESCOPE_IDS
 
 GBT = telescope_location('GBT')
 T_OBS = Time('2020-07-16T22:13:00', scale='utc')

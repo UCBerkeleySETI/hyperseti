@@ -7,18 +7,11 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.comb import (
-    COMB_COLUMNS,
-    coherent_group_mask,
-    detect_comb_period,
-    harvest_comb_teeth,
-    init_comb_columns,
-    local_lattice_mask,
-    temporal_pack_gate,
-)
+from hyperseti.comb import (COMB_COLUMNS, coherent_group_mask, detect_comb_period, harvest_comb_teeth,
+                            init_comb_columns, local_lattice_mask, temporal_pack_gate)
 from hyperseti.config import merge_config, resolve_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
 
 

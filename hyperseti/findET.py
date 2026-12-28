@@ -10,8 +10,8 @@ import logbook
 
 from .config import (CONFIG_PRESETS, add_override_args, check_config_files, overrides_from_args,
                      parse_set_values, resolve_config)
-from .gpu import require_cupy
-from .log import get_logger, update_levels
+from .utils.gpu import require_cupy
+from .utils.log import get_logger, update_levels
 from .version import HYPERSETI_VERSION
 
 logger = get_logger('find_et')

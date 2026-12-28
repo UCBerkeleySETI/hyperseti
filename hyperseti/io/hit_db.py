@@ -37,8 +37,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from ..data_array import DataArray
-from ..log import get_logger
+from ..core.data_array import DataArray
+from ..utils.log import get_logger
 from ..version import HYPERSETI_VERSION
 from ._atomic import atomic_write
 from .hit_db_schema import get_col_schema, get_schema

@@ -28,7 +28,7 @@ Drift convention
 ----------------
 A drift path's channel offset at timestep t is ``round(shift * t / (N_time - 1))``,
 rounded half away from zero, where ``shift = drift_rate * (N_time - 1) * tsamp / foff``
-(see :func:`hyperseti.dedoppler.drift_offsets`). Injected signals follow the same
+(see :func:`hyperseti.utils.drift.drift_offsets`). Injected signals follow the same
 straight line; with ``width=0`` and an integer ``shift`` they occupy exactly the
 channels the dedoppler kernel sums. Off-grid drift rates and sub-channel start
 frequencies lose some S/N, as real signals do.
@@ -45,12 +45,12 @@ from astropy import units as u
 from scipy.special import ndtr
 
 from .config import is_auto, max_search_width, resolve_config
-from .data_array import DataArray
-from .dedoppler import calc_delta_dd, calc_ndrift, drift_denominator
-from .dimension_scale import DimensionScale, TimeScale
-from .gpu import array_module, cp, is_cupy_array, require_cupy
-from .log import get_logger
-from .normalize import MAD_TO_STD
+from .core.data_array import DataArray
+from .core.dimension_scale import DimensionScale, TimeScale
+from .utils.drift import calc_delta_dd, calc_ndrift, drift_denominator
+from .utils.gpu import array_module, cp, is_cupy_array, require_cupy
+from .utils.log import get_logger
+from .utils.stats import MAD_TO_STD
 
 logger = get_logger('hyperseti.injection')
 
@@ -862,7 +862,7 @@ def injection_recovery(config: dict, snr: Sequence = (10, 20, 50, 100), drift_ra
     gulp = band_chans if gulp_size is None else min(int(gulp_size), band_chans)
     nfpc = None
     if backgrounds is not None:
-        from .coarse_channel import get_nfpc
+        from .observation.coarse_channel import get_nfpc
         nfpc = get_nfpc(bg_meta)
     segments = [_slot_segments(g0, gulp, spacing, edge, nfpc) for g0 in range(0, band_chans - gulp + 1, gulp)]
     segments = [seg for seg in segments if seg]

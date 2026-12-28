@@ -7,10 +7,10 @@ from astropy import units as u
 from hyperseti.io import from_setigen
 from hyperseti.dedoppler import dedoppler
 from hyperseti.normalize import normalize
-from hyperseti.data_array import DataArray
+from hyperseti.core.data_array import DataArray
 from hyperseti.kernels.smear_corr import apply_smear_corr, SmearCorrMan
 
-from hyperseti.log import get_logger
+from hyperseti.utils.log import get_logger
 logger = get_logger('hyperseti.dedoppler', 'info')
 from cupyx.scipy.ndimage import uniform_filter1d
 
@@ -105,7 +105,7 @@ def test_smear_corr():
 def test_smearing_nchan_exact_integer_ratio(rule):
     """Exact integer drift-per-integration ratios must not truncate downward due to float rounding."""
     from astropy.time import Time
-    from hyperseti.data_array import from_metadata
+    from hyperseti.core.data_array import from_metadata
     from hyperseti.kernels.smear_corr import smearing_nchan
 
     d = from_metadata(cp.zeros((16, 1, 64), dtype=cp.float32), {

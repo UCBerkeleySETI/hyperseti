@@ -7,10 +7,10 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.blanking import blank_edges, blank_hit, blank_hits
-from hyperseti.data_array import DataArray, from_metadata
-from hyperseti.dimension_scale import DimensionScale
-from hyperseti.gpu import HAS_CUPY, cp
-from hyperseti.utils import timeme
+from hyperseti.core.data_array import DataArray, from_metadata
+from hyperseti.core.dimension_scale import DimensionScale
+from hyperseti.utils.gpu import HAS_CUPY, cp
+from hyperseti.utils.timing import timeme
 
 
 def _make_cpu_array(data: np.ndarray, df: float = 1.0, dt: float = 1.0) -> DataArray:

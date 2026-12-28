@@ -11,10 +11,10 @@ from astropy.time import Time
 
 from hyperseti.blanking import blank_edges, edge_channel_mask, remove_dc_spike
 from hyperseti.cadence import HDBSCANEventSearch, Scan, SeticoreEventSearch
-from hyperseti.coarse_channel import check_gulp_size
-from hyperseti.data_array import from_metadata
+from hyperseti.observation.coarse_channel import check_gulp_size
+from hyperseti.core.data_array import from_metadata
 from hyperseti.dedoppler import apply_boxcar_drift, dedoppler, dedoppler_simple
-from hyperseti.filter import apply_boxcar
+from hyperseti.utils.filter import apply_boxcar
 from hyperseti.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io import from_fil
@@ -82,7 +82,7 @@ def test_bug01_apply_boxcar_and_drift_no_edge_noise_inflation():
             'dims': ('time', 'beam_id', 'frequency'),
         }
     ).scales['time']
-    from hyperseti.dimension_scale import ArrayBasedDimensionScale
+    from hyperseti.core.dimension_scale import ArrayBasedDimensionScale
     dd.scales['drift_rate'] = ArrayBasedDimensionScale('drift_rate', np.array([0.0, 16.0, 32.0]), 'Hz/s')
     dd.attrs['integration_time'] = 16.0 * u.s
     dd.attrs['n_integration'] = 16

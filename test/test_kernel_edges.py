@@ -8,7 +8,7 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.kernels.dedoppler import DedopplerMan
 from hyperseti.kernels.blank_hits import BlankHitsMan
 

@@ -14,7 +14,7 @@ pytest.importorskip('mcp')
 import anyio  # noqa: E402  (installed with mcp)
 from mcp import Client  # noqa: E402
 
-from hyperseti.gpu import HAS_CUPY  # noqa: E402
+from hyperseti.utils.gpu import HAS_CUPY  # noqa: E402
 from hyperseti.mcp_server import _check_output, mcp  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))

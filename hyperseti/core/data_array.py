@@ -7,14 +7,14 @@ import itertools
 from copy import deepcopy
 
 # Dask SVG HTML plotting
-from .thirdparty.svg import svg
+from ..thirdparty.svg import svg
 
 # hyperseti
+from ..utils.gpu import array_module, is_cupy_array, to_numpy, as_gpu
 from .dimension_scale import DimensionScale, TimeScale, ArrayBasedDimensionScale
-from .gpu import array_module, is_cupy_array, to_numpy, as_gpu
 
 # Logging
-from .log import get_logger
+from ..utils.log import get_logger
 logger = get_logger('hyperseti.data_array')
 
 

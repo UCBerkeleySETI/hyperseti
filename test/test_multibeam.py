@@ -14,7 +14,7 @@ import pandas as pd
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.dedoppler import dedoppler
 from hyperseti.hits import hitsearch, merge_hits
 from hyperseti.blanking import blank_hits_gpu

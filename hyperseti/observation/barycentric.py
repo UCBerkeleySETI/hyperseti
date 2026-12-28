@@ -58,20 +58,20 @@ from astropy.utils import data as astropy_data
 from astropy.utils.exceptions import AstropyWarning
 from erfa import ErfaWarning
 
-from .coarse_channel import telescope_id as _telescope_id
-from .log import get_logger
+from ..utils.log import get_logger
+from .telescopes import telescope_id as _telescope_id
 
 if TYPE_CHECKING:
     import pandas as pd
 
-    from .data_array import DataArray
+    from ..core.data_array import DataArray
 
 logger = get_logger('hyperseti.barycentric')
 
 C_M_S = SPEED_OF_LIGHT.to('m/s').value
 
 # Geodetic positions (east longitude deg, latitude deg, height m, name) for the real
-# sites in coarse_channel.TELESCOPE_IDS, keyed by sigproc telescope ID.
+# sites in telescopes.TELESCOPE_IDS, keyed by sigproc telescope ID.
 # Sources: observatory documentation (NRAO, CSIRO, SARAO, NCRA, MPIfR, INAF, ASTRON,
 # JBO, Nancay) and the astropy site registry. Horizontal positions are good to ~100 m
 # (LOFAR: ~1 km, the core is several km across); heights to ~50 m.
@@ -101,7 +101,7 @@ def telescope_location(telescope: str | int) -> EarthLocation:
 
     Args:
         telescope (str or int): sigproc telescope ID, or a name known to
-            coarse_channel.telescope_id (case, spaces, hyphens and underscores ignored).
+            telescopes.telescope_id (case, spaces, hyphens and underscores ignored).
 
     Returns:
         EarthLocation: geodetic site position from TELESCOPE_LOCATIONS.

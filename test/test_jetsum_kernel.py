@@ -8,9 +8,10 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import config_warnings, drift_plan, merge_config, resolve_config
-from hyperseti.data_array import from_metadata
-from hyperseti.dedoppler import drift_grid, drift_offsets
-from hyperseti.gpu import HAS_CUPY, cp, require_jetsum
+from hyperseti.core.data_array import from_metadata
+from hyperseti.dedoppler import drift_grid
+from hyperseti.utils.drift import drift_offsets
+from hyperseti.utils.gpu import HAS_CUPY, cp, require_jetsum
 
 try:
     require_jetsum()

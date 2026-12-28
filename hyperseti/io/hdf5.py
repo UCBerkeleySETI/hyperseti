@@ -1,7 +1,7 @@
 """Read filterbank-style HDF5 files into a DataArray."""
 import os
 
-from ..data_array import DataArray
+from ..core.data_array import DataArray
 from ._header import data_array_from_header
 
 # HDF5 reading

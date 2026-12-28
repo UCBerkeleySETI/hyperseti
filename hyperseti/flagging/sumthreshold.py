@@ -29,11 +29,12 @@ from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
-from ..gpu import array_module
-from ..log import get_logger
+from ..utils.gpu import array_module
+from ..utils.log import get_logger
+from ..utils.stats import MAD_TO_STD
 
 if TYPE_CHECKING:
-    from ..data_array import DataArray
+    from ..core.data_array import DataArray
 
 logger = get_logger('hyperseti.flagging.sumthreshold')
 
@@ -140,7 +141,7 @@ def sumthreshold(data_array: DataArray, axes: str = 'frequency', threshold: floa
         Boolean channel mask (True = flagged): (N_channel,) for one beam, else
         (N_beam, N_channel), on the data's backend.
     """
-    from ..normalize import MAD_TO_STD, moving_median_bandpass
+    from ..normalize import moving_median_bandpass
 
     data = data_array.data
     xp = array_module(data)

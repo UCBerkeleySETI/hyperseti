@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 
 from hyperseti.config import resolve_config
-from hyperseti.dedoppler import drift_offsets, drift_to_shift
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.utils.drift import drift_offsets, drift_to_shift
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.injection import inject_signals, make_background
 
 pytestmark = pytest.mark.skipif(not HAS_CUPY, reason="requires CuPy")

@@ -5,11 +5,12 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY, cp
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY, cp
 from hyperseti.hits import merge_hits
 from hyperseti.normalize import normalize
-from hyperseti.rfi import block_sk, sk_offset
+from hyperseti.rfi import block_sk
+from hyperseti.utils.stats import sk_offset
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 

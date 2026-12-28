@@ -35,10 +35,10 @@ from typing import TYPE_CHECKING, Iterator
 
 import numpy as np
 
-from ..gpu import array_module
+from ..utils.gpu import array_module
 
 if TYPE_CHECKING:
-    from ..data_array import DataArray
+    from ..core.data_array import DataArray
 
 STATISTICS = ('sk', 'cv')
 

@@ -8,10 +8,10 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from hyperseti.barycentric import (C_M_S, REST_FRAMES, add_rest_frame, barycentric_velocity, check_rest_frame,
-                                   lsrk_offset_velocity, rest_frame_velocity)
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.observation.barycentric import (C_M_S, REST_FRAMES, add_rest_frame, barycentric_velocity,
+                                               check_rest_frame, lsrk_offset_velocity, rest_frame_velocity)
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 

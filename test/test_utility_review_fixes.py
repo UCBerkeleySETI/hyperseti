@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from astropy.coordinates import SkyCoord
 
-from hyperseti.barycentric import barycentric_factor
-from hyperseti.coarse_channel import telescope_id
+from hyperseti.observation.barycentric import barycentric_factor
+from hyperseti.observation.telescopes import telescope_id
 from hyperseti.injection import inject_signals, make_background
 from hyperseti.preflag import load_flag_file
 
@@ -68,7 +68,8 @@ def test_all_lists_gpu_names_with_cupy():
 
 
 def test_logger_registry_views():
-    from hyperseti import log, singletons
+    from hyperseti import singletons
+    from hyperseti.utils import log
     logger = log.get_logger('hyperseti.test_registry_views')
     assert 'hyperseti.test_registry_views' in log.logger_name_list
     assert any(lgr is logger for lgr in singletons.logger_list)

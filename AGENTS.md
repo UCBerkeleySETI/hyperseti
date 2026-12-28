@@ -59,9 +59,11 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
 | `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
 | `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
-| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`), `pad_flags` |
+| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`) |
 | `hyperseti/preflag.py`, `flags/*.yaml` | Preflag frequency ranges and flag files (bundled `gbt_known_rfi`) |
-| `hyperseti/barycentric.py` | Rest frames (`REST_FRAMES`, `rest_frame_velocity`, `add_rest_frame` for the `f_corrected` column) |
+| `hyperseti/core/` | `DataArray` and its dimension scales |
+| `hyperseti/observation/` | Telescope IDs (`telescopes.py`), coarse channels (`coarse_channel.py`), rest frames (`barycentric.py`: `REST_FRAMES`, `add_rest_frame` for the `f_corrected` column) |
+| `hyperseti/utils/` | Shared helpers: `gpu.py`, `log.py`, `lazy.py`, `timing.py`, `filter.py`, `drift.py` (the drift-path definition), `extent.py`, `stats.py`, `masks.py` |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
 | `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
@@ -78,9 +80,11 @@ There are two supported ways to get a working environment. Both use the repo's o
   types imported under `TYPE_CHECKING`.
 - Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with types in parentheses.
   Sphinx uses napoleon with Google style only.
-- Logging uses logbook through `hyperseti.log.get_logger('hyperseti.<module>')`. Do not
+- Logging uses logbook through `hyperseti.utils.log.get_logger('hyperseti.<module>')`. Do not
   use `print` in library code. The default handler writes to `stdout`.
-- Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
+- `hyperseti/utils/`, `core/` and `observation/` must not import the search stages or the pipeline at module level.
+  Logger names are fixed strings (`'hyperseti.<module>'`), so they do not change when a file moves.
+- Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.utils.gpu`
   (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
 - Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
   in `config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`

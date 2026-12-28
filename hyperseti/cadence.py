@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 import pandas as pd
 
-from .log import get_logger
+from .utils.log import get_logger
 logger = get_logger('hyperseti.cadence')
 
 _CLUSTER_EXPORTS = {'midpoint_frequency_diff', 'find_frequency_combs', 'prefilter_candidates'}
@@ -50,7 +50,7 @@ def __getattr__(name: str):
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
-    from .data_array import DataArray
+    from .core.data_array import DataArray
     from .hit_browser import HitBrowser
 
 EVENT_SEARCH_METHODS = {}
@@ -995,17 +995,9 @@ class HDBSCANEventSearch(EventSearch):
 
     def _label_hits_single_beam(self, scans: list[Scan]) -> pd.DataFrame:
         """ Label hits for a single beam (or beamless cadence). """
-        from .cadence_cluster import (
-            find_frequency_combs,
-            cluster_tracks_hdbscan,
-            summarize_tracks,
-            cluster_track_properties_hdbscan,
-            prefilter_candidates,
-            fast_group_off_tracks,
-            _resolve_sk_column,
-            _transform_sk,
-            _extract_extra_features,
-        )
+        from .cadence_cluster import (find_frequency_combs, cluster_tracks_hdbscan, summarize_tracks,
+                                      cluster_track_properties_hdbscan, prefilter_candidates, fast_group_off_tracks,
+                                      _resolve_sk_column, _transform_sk, _extract_extra_features)
 
         if not scans:
             self.last_prefilter_stats_ = self._empty_stats()

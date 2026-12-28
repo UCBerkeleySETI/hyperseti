@@ -1,16 +1,9 @@
 import logbook
 import pytest
 
-from hyperseti.gpu import HAS_CUPY
-from hyperseti.log import (
-    FILE_LOG_FORMAT,
-    get_logger,
-    get_stage_logger,
-    restore_pipeline_log_levels,
-    set_log_level,
-    set_pipeline_log_level,
-    update_levels,
-)
+from hyperseti.utils.gpu import HAS_CUPY
+from hyperseti.utils.log import (FILE_LOG_FORMAT, get_logger, get_stage_logger, restore_pipeline_log_levels,
+                                 set_log_level, set_pipeline_log_level, update_levels)
 
 
 def test_log(capsys):
@@ -98,8 +91,8 @@ def test_find_et_log_output_no_duplicates_and_yaml_channels(tmp_path, capsys):
     """End-to-end find_et with log_output emits each line once using YAML stage channels."""
     import numpy as np
     from astropy import units as u
-    from hyperseti.data_array import DataArray
-    from hyperseti.dimension_scale import DimensionScale, TimeScale
+    from hyperseti.core.data_array import DataArray
+    from hyperseti.core.dimension_scale import DimensionScale, TimeScale
     from hyperseti.pipeline import find_et
 
     rng = np.random.default_rng(42)

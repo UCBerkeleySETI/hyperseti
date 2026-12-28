@@ -8,12 +8,13 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import DataArray, from_metadata
+from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.dedoppler import dedoppler_simple
-from hyperseti.dimension_scale import ArrayBasedDimensionScale, DimensionScale
-from hyperseti.gpu import HAS_CUPY, cp
-from hyperseti.hits import create_empty_hits_table, get_signal_extents, merge_hits
-from hyperseti.rfi import n_accumulations
+from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale
+from hyperseti.utils.gpu import HAS_CUPY, cp
+from hyperseti.hits import create_empty_hits_table, merge_hits
+from hyperseti.utils.extent import get_signal_extents
+from hyperseti.utils.stats import n_accumulations
 from hyperseti.screening import screen_hits
 
 

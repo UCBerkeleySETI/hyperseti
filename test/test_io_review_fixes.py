@@ -18,17 +18,16 @@ import pytest
 from astropy import units as u
 from astropy.coordinates import Angle, SkyCoord
 
-from hyperseti.data_array import DataArray
-from hyperseti.dimension_scale import DimensionScale, TimeScale
+from hyperseti.core.data_array import DataArray
+from hyperseti.core.dimension_scale import DimensionScale, TimeScale
 from hyperseti.hit_browser import HitBrowser
 from hyperseti.io import from_fil, load_data
 from hyperseti.io._atomic import atomic_write
 from hyperseti.io.hit_db import HitDatabase, convert_hit_database
 from hyperseti.io.hit_writers import read_hits_capnp, write_dat, write_hits_capnp
 from hyperseti.io.stamps import write_stamps
-from hyperseti.plotting import (
-    imshow_waterfall, overlay_hits, plot_cadence_diagnostics, plot_hit_summary, plot_screening_summary,
-)
+from hyperseti.plotting import (imshow_waterfall, overlay_hits, plot_cadence_diagnostics, plot_hit_summary,
+                                plot_screening_summary)
 from hyperseti.thirdparty import sigproc
 
 FCH1, FOFF, TSAMP = 1000.0, -2.0e-6, 10.0
@@ -148,7 +147,7 @@ def test_nfpc_argument_sets_coarse_channels(tmp_path):
 
 
 def test_dat_telescope_overrides_table_frequency(tmp_path):
-    from hyperseti.barycentric import add_rest_frame
+    from hyperseti.observation.barycentric import add_rest_frame
     ds = make_data(telescope_id=6, sky_coord=SkyCoord(100 * u.deg, 20 * u.deg))
     hits = add_rest_frame(make_hits(), ds, 'barycentric')
     f_corr = []

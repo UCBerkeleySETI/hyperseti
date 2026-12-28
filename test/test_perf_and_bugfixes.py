@@ -8,10 +8,10 @@ import pytest
 from astropy import units as u
 from scipy.ndimage import median_filter
 
-from hyperseti.data_array import DataArray
+from hyperseti.core.data_array import DataArray
 from hyperseti.dedoppler import dedoppler_cpu
-from hyperseti.dimension_scale import DimensionScale, TimeScale
-from hyperseti.gpu import HAS_CUPY, cp, to_numpy
+from hyperseti.core.dimension_scale import DimensionScale, TimeScale
+from hyperseti.utils.gpu import HAS_CUPY, cp, to_numpy
 from hyperseti.hits import merge_hits
 from hyperseti.normalize import moving_average_bandpass, moving_median_bandpass, normalize
 from hyperseti.rfi import hit_features

@@ -12,8 +12,8 @@ import shutil
 import logbook
 import numpy as np
 from hyperseti import find_et
-from hyperseti.log import update_levels, get_logger
-from hyperseti.utils import time_logger
+from hyperseti.utils.log import update_levels, get_logger
+from hyperseti.utils.timing import time_logger
 from hyperseti.io.hit_db import HitDatabase
 
 from hyperseti.test_data import voyager_h5, tmp_file, VOYAGER_CARRIER_IDX

@@ -1,4 +1,4 @@
-""" Coarse channel metadata: fine channels per coarse channel (nfpc), DC bins, telescope IDs
+""" Coarse channel metadata: fine channels per coarse channel (nfpc) and DC bins
 
 Used to label hits with a coarse channel number, and to locate the DC spike at the
 centre of each FFT-channelised coarse channel. hyperseti does not use coarse channels
@@ -9,13 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import numpy as np
-
-from .log import get_logger
+from ..utils.log import get_logger
 logger = get_logger('hyperseti.coarse_channel')
 
 if TYPE_CHECKING:
-    from .data_array import DataArray
+    from ..core.data_array import DataArray
 
 # Known Breakthrough Listen channelisations: (nfpc, |foff| Hz, tsamp s, name)
 # From Lebofsky et al. 2019 (arXiv:1906.07391), as tabulated in bliss (core/scan.cpp)
@@ -30,42 +28,6 @@ KNOWN_CHANNELIZATIONS = (
     (      8, 366210.0,     0.00034953, 'HTR-Rev2A'),
     (   1024,   2860.0,     1.07,       'MR-Rev2A'),
 )
-
-# Sigproc telescope_id values (sigproc aliases.c), plus common names
-TELESCOPE_IDS = {
-    'fake': 0, 'arecibo': 1, 'ooty': 2, 'nancay': 3, 'parkes': 4, 'jodrell': 5,
-    'gbt': 6, 'greenbank': 6, 'gmrt': 7, 'effelsberg': 8, 'ata': 9, 'srt': 10,
-    'lofar': 11, 'vla': 12, 'meerkat': 64,
-}
-
-
-def telescope_id(name_or_id: str | int | float | None) -> int | None:
-    """ Convert a telescope name (e.g. 'GBT') or sigproc ID to a sigproc telescope ID
-
-    Args:
-        name_or_id (str, int, float or None): telescope name (case, spaces, '_' and '-'
-            are ignored; see TELESCOPE_IDS), or a sigproc ID as an integer, a whole float
-            (6.0) or a string of digits ('6').
-
-    Returns:
-        int or None: sigproc telescope ID, or None if name_or_id is None.
-
-    Raises:
-        ValueError: if the name is not in TELESCOPE_IDS, or a float is not whole.
-    """
-    if name_or_id is None or isinstance(name_or_id, bool):
-        return None
-    if isinstance(name_or_id, (int, np.integer)):
-        return int(name_or_id)
-    if isinstance(name_or_id, (float, np.floating)) and float(name_or_id).is_integer():
-        return int(name_or_id)
-    if isinstance(name_or_id, str) and name_or_id.strip().isdecimal():
-        return int(name_or_id)
-    key = str(name_or_id).lower().replace(' ', '').replace('_', '').replace('-', '')
-    if key not in TELESCOPE_IDS:
-        raise ValueError(f"Unknown telescope '{name_or_id}'. Known: {sorted(TELESCOPE_IDS)}")
-    return TELESCOPE_IDS[key]
-
 
 def infer_nfpc(n_chan: int, foff_hz: float, tsamp_s: float,
                nfpc: int | None = None) -> tuple[int | None, str]:

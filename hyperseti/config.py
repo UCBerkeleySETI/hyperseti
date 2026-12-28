@@ -1594,7 +1594,8 @@ def check_config_files(config: dict) -> None:
     """
     from .classify import load_catalog
     from .preflag import preflag_ranges
-    from .screening import check_telescope, load_rules
+    from .observation.telescopes import check_telescope
+    from .screening import load_rules
 
     def _check_catalogs(catalogs: Any) -> None:
         for catalog in load_catalog(catalogs):
