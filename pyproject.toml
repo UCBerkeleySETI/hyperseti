@@ -31,6 +31,7 @@ dependencies = [
     "astropy>=6.0",
     "setigen>=2.0",
     "matplotlib>=3.8",
+    "jetsum>=0.5.0",                  # default search kernel (uses CuPy, but installs without it)
 ]
 
 [project.optional-dependencies]
@@ -132,10 +133,6 @@ platforms = ["linux-64-cuda12"]
 cuda-version = "12.*"
 cupy = ">=13"
 pycapnp = ">=2.0"
-
-# dedoppler.kernel 'jetsum'. Not on PyPI, so it cannot be an extra of the published package
-[tool.pixi.feature.gpu.pypi-dependencies]
-jetsum = { git = "https://github.com/telegraphic/jetsum" }
 
 [tool.pixi.feature.mcp.dependencies]
 mcp = ">=2.4"

@@ -66,7 +66,7 @@ hyperseti_check_config --preset cadence --template > my.yaml     # commented sta
 
 | Preset | Use for | Changes from `standard` |
 |---|---|---|
-| `standard` | single files, general use | none (moving-median bandpass, SK flagging, `ddsk` kernel, `max_dd` 10 Hz/s, threshold 20) |
+| `standard` | single files, general use | none (moving-median bandpass, SK flagging, `jetsum` kernel, `max_dd` 10 Hz/s, threshold 20) |
 | `cadence` | ON/OFF cadences | block SK on, `optimal` dedoppler plan |
 | `gbt` | Green Bank cadences | `cadence` plus `gbt_seticore2` screening rules (flags, does not drop) |
 | `wideband` | broadened signals | boxcar search on, 10 trials (boxcars up to 512 channels) |

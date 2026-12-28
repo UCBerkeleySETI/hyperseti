@@ -19,7 +19,7 @@ Listen-style filterbank data without tuning:
 * the DC spike at the centre of each coarse channel is replaced when the channelisation is
   known (``enabled: 'auto'``), and silently skipped when it is not. 32 channels at each
   coarse-channel edge are preflagged.
-* the DDSK kernel is used, so every hit carries a drift-path spectral kurtosis for RFI
+* the jetsum kernel is used, so every hit carries a drift-path spectral kurtosis for RFI
   screening, with a detection threshold of S/N 20 and up to four passes of iterative
   blanking with 8 channels of padding.
 * gulps overlap by enough channels for any signal within ``max_dd`` to lie wholly inside
@@ -127,10 +127,10 @@ DEFAULT_CONFIG: dict = {
         },
     },
     'dedoppler': {
-        'kernel': 'ddsk',                # 'ddsk', 'dedoppler' or 'jetsum'
+        'kernel': 'jetsum',              # 'jetsum', 'ddsk' or 'dedoppler'
         'max_dd': 10.0,                  # Hz/s
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
-        'plan': 'stepped',               # 'stepped' or 'optimal'
+        'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
         'jetsum': {                      # Used by kernel 'jetsum' only
             'smearing': 'exact',         # 'exact' or 'boxcar' (that of the other kernels)
@@ -164,6 +164,8 @@ DEFAULT_CONFIG: dict = {
             'max_blank_frac': 0.35,
             'sk_gate': 4.0,
             'z_mod_gate': 3.0,
+            'max_pack_gap_hz': 5000.0,
+            'min_pack_coherence': 0.4,
         },
     },
     'classification': {
@@ -205,6 +207,26 @@ def is_auto(val: object) -> bool:
 def none_if_auto(val: object) -> object:
     """``None`` for ``'auto'`` (or ``None``), else ``val``: for functions that take ``None`` as 'derive it'."""
     return None if is_auto(val) else val
+
+
+def drift_plan(config: dict) -> str:
+    """The drift plan of a config, with ``'auto'`` resolved from the kernel.
+
+    ``'auto'`` is ``'hybrid'`` for the ``jetsum`` kernel, which shares sums between the trials of that
+    plan. The other kernels sum every trial separately, so they get ``'stepped'``, which has about
+    half as many trials.
+
+    Args:
+        config (dict): Pipeline config; reads ``dedoppler.plan`` and ``dedoppler.kernel``.
+
+    Returns:
+        str: ``'hybrid'``, ``'stepped'`` or ``'optimal'``.
+    """
+    dd_conf = config.get('dedoppler', {})
+    plan = dd_conf.get('plan')
+    if not is_auto(plan):
+        return plan
+    return 'hybrid' if dd_conf.get('kernel') == 'jetsum' else 'stepped'
 
 
 def load_config_schema() -> dict:
@@ -1058,7 +1080,8 @@ def add_override_args(parser: Any) -> None:
                         help="S/N detection threshold.")
     parser.add_argument("--kernel", choices=["dedoppler", "ddsk", "jetsum"], default=None,
                         help="Dedoppler kernel.")
-    parser.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
+    parser.add_argument("--plan", choices=["hybrid", "stepped", "optimal"], default=None,
+                        help="Drift-trial plan.")
     parser.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
     parser.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
                         help="Apply (or with --no-smearing-corr, skip) the Doppler smearing correction.")

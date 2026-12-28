@@ -329,11 +329,11 @@ sections:
       kernel:
         type: str
         allowed: [ddsk, dedoppler, jetsum]
-        default: ddsk
+        default: jetsum
         description: >-
           'ddsk' computes drift-path spectral kurtosis (hit_sk, used by screening) alongside the sum;
           'dedoppler' is sum only; 'jetsum' searches all boxcar widths together with the smearing
-          correction, using ESAM, and gives the spectral kurtosis of each hit (needs the jetsum package).
+          correction, using ESAM, and gives the spectral kurtosis of each hit.
       max_dd:
         type: number
         default: 10.0
@@ -343,10 +343,13 @@ sections:
         default: auto
         description: "Minimum drift rate in Hz/s ('auto' means -|max_dd|; must be <= max_dd)."
       plan:
-        type: str
-        allowed: [stepped, optimal]
-        default: stepped
-        description: "'stepped' halves drift resolution per octave (less memory); 'optimal' searches every step."
+        type: [str, auto]
+        allowed: [hybrid, stepped, optimal]
+        default: auto
+        description: >-
+          Spacing of the drift trials. 'hybrid' doubles it with the drift rate, and is the fastest with the 'jetsum'
+          kernel; 'stepped' has about half as many trials (less time and memory with the other kernels); 'optimal'
+          searches every step. 'auto' is 'hybrid' for 'jetsum' and 'stepped' for the other kernels.
       apply_smearing_corr:
         type: bool
         default: true
@@ -491,6 +494,21 @@ sections:
             gt: 0
             default: 3.0
             description: Normalized temporal-template projection threshold for non-periodic dense packs.
+          max_pack_gap_hz:
+            type: number
+            gt: 0
+            default: 5000.0
+            description: >-
+              Largest frequency gap (Hz) between neighbouring members of a non-periodic dense pack,
+              and between a comb row and later teeth that are merged into it.
+          min_pack_coherence:
+            type: number
+            min: 0
+            max: 1.0
+            default: 0.4
+            description: >-
+              Smallest median correlation between the time profile of a pack member and that of
+              the other members of its group.
 
   classification:
     description: >-

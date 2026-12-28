@@ -9,7 +9,7 @@ can also compute the dedoppler spectral kurtosis (DDSK), which the next section 
 ```mermaid
 flowchart TD
     gulp(["<b>Preprocessed gulp</b><br/>(T, B, F) in S/N units"])
-    plan["<b>Drift-rate plan</b><br/>'optimal' (uniform Δḟ) or 'stepped' (doubling every T trials)"]
+    plan["<b>Drift-rate plan</b><br/>'hybrid' (doubling with the drift rate),<br/>'stepped' (doubling every T trials) or 'optimal' (uniform Δḟ)"]
     kernel{"dedoppler.kernel"}
 
     subgraph bf_path ["Brute-force path (stores dedoppler plane)"]
@@ -174,19 +174,14 @@ for the mathematical background and [TN-24](../technotes/24_jetsum_kernel.md) fo
 ## Jetsum kernel
 
 The `ddsk` and `dedoppler` kernels store the dedoppler plane, then filter it and search it for peaks once per
-boxcar width. With `dedoppler.kernel: jetsum`, one search covers every drift rate and boxcar width, with the
+boxcar width. With `dedoppler.kernel: jetsum`, the default, one search covers every drift rate and boxcar width, with the
 smearing correction included, and returns the best drift rate and width for each channel. It never stores the
 dedoppler plane. The search uses [jetsum](https://github.com/telegraphic/jetsum), a GPU implementation of the
 ESAM algorithm, which [technote 21](../technotes/21_esam.md) introduces.
 [Technote 24](../technotes/24_jetsum_kernel.md) explains the search in detail and gives the measurements.
-jetsum is not on PyPI, so install version 0.5.0 or later from GitHub:
+jetsum is installed with hyperseti.
 
-```bash
-pip install git+https://github.com/telegraphic/jetsum
-```
-
-The repository's pixi `gpu` environment already includes it. This config searches for signals of 1 to 32
-channels in width, corrected for smearing:
+This config searches for signals of 1 to 32 channels in width, corrected for smearing:
 
 ```yaml
 dedoppler:
@@ -241,8 +236,8 @@ FWHM in channels, and gulp overlap (`_auto_overlap`) automatically widens to cov
 
 Blanked samples are left out of both the sum and the noise of each template, so S/N stays calibrated in later blanking
 iterations and at the edges of the band. Filters with less than half of their noise variance on valid samples give 0.
-Samples that are not finite are treated as blanked. This needs a `jetsum` newer than the first 0.5.0 release; an older one
-raises an `ImportError` when the Lorentzian bank is enabled.
+Samples that are not finite are treated as blanked. A `jetsum` built from GitHub before the 0.5.0 release on PyPI may
+lack this, and then raises an `ImportError` when the Lorentzian bank is enabled.
 
 ### Choice of the best trial
 
@@ -265,7 +260,9 @@ within 1%.
 
 The table gives the median time to search one simulated gulp of 2^20 channels and 16 time samples once, including peak
 finding but not preprocessing. The threshold was 20, and the GPU, an NVIDIA RTX A4500, was otherwise idle.
-`python benchmarks/search_kernels.py` repeats the measurement on your own GPU.
+`python benchmarks/search_kernels.py` repeats the measurement on your own GPU. This table and the memory figures
+below were measured with the `stepped` plan and `jetsum` 0.5.0. The section on the [hybrid plan](#hybrid-plan) shows
+what changes with that plan, which is now the default for `jetsum`.
 
 | `max_dd` | Boxcar widths | `ddsk` | `jetsum` |
 |---|---|---|---|
@@ -341,8 +338,9 @@ need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier i
 ## Drift-rate plans
 
 The brute-force dedoppler kernel in hyperseti can search any set of drift rates; they do not have to be
-uniformly spaced. Two drift-rate plans are currently available, `'optimal'` and `'stepped'`. We recommend
-`'stepped'` for searches and `'optimal'` for follow-up.
+uniformly spaced. Three drift-rate plans are available: `'hybrid'`, `'stepped'` and `'optimal'`. The default,
+`dedoppler.plan: auto`, chooses `'hybrid'` for the `jetsum` kernel and `'stepped'` for the other kernels. We recommend it for
+searches, and `'optimal'` for follow-up.
 
 ### Optimal plan
 
@@ -385,6 +383,42 @@ the optimal and stepped plans.
 
 Like the optimal plan, the stepped plan is cut at `max_dd` (and `min_dd`), so no hit lies outside the
 requested drift-rate range.
+
+### Hybrid plan
+
+The step of the hybrid plan doubles whenever the drift rate does. It is one channel up to a drift of 4 channels per
+time sample, two channels up to 8, four up to 16, and so on, so it is never more than half of the smearing width.
+In GBT high-resolution data, a search up to 4 Hz/s has 279 trials, against 149 with the stepped plan. The plan is also cut
+at `max_dd` and `min_dd`.
+
+It is designed for the `jetsum` kernel. With `exact` smearing, `jetsum` builds the tracks above 2 channels per time
+sample (about 0.3 Hz/s in the same data) from short pieces that neighbouring trials share, so it needs fewer sums for
+more trials. The pieces follow a track less closely than its own `exact` mask does, which costs about 1% of the
+S/N on average. Slower trials keep their own masks, as do all trials with `smearing: boxcar` or without the smearing
+correction. Sharing needs a `jetsum` newer than 0.5.0. With an older one, the search works but is slower than it could be, and
+logs a warning.
+
+The other kernels sum every trial separately, so the extra trials cost them time and memory, and their default is the
+stepped plan. The table compares the two
+plans for one gulp of 2^20 channels at 10 Hz/s, measured as in the section on [speed](#speed), with a development version
+of `jetsum`.
+
+| Kernel | Boxcar widths | Time, `stepped` | Time, `hybrid` | Peak memory, `stepped` | Peak memory, `hybrid` |
+|---|---|---|---|---|---|
+| `jetsum` | 1 | 32 ms | 21 ms | 659 MiB | 723 MiB |
+| `jetsum` | 6 | 41 ms | 36 ms | 729 MiB | 541 MiB |
+| `ddsk` | 1 | 28 ms | 48 ms | 1675 MiB | 3035 MiB |
+| `ddsk` | 6 | 85 ms | 152 ms | 1675 MiB | 3035 MiB |
+
+To compare sensitivity, we injected 1800 tones of S/N 60 before smearing into simulated noise, at 60 drift rates up to 4 Hz/s, and searched for
+them with `jetsum`, one boxcar width and a threshold of 10. The last column counts hits in 120 gulps of 2^20 channels
+of noise alone. No such hit was brighter than S/N 7.1 with any plan.
+
+| Plan | Tones recovered | Mean S/N relative to `optimal` | Hits in noise above S/N 6 |
+|---|---|---|---|
+| `stepped` | 96.2% | 0.967 | 204 |
+| `hybrid` | 98.4% | 0.975 | 323 |
+| `optimal` | 99.6% | 1 | 472 |
 
 ## Comparison to turboSETI
 

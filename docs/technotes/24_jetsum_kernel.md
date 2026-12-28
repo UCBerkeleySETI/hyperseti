@@ -173,7 +173,7 @@ Three other limits apply. The kernel accepts at most 11 widths (up to 1024 chann
 The `jetsum` kernel searches drift rate, smearing and boxcar width together. It recovers as many injected signals as `ddsk` to within 1%, and it makes wide searches cheap enough that the number of widths hardly affects the run time. We recommend the following settings:
 
 - Use `kernel: jetsum` for searches with three or more boxcar widths, or when GPU memory is short.
-- Keep `kernel: ddsk`, the default, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
+- Set `kernel: ddsk`, the default when these tests were made, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
 - Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, whose mean S/N was never more than 2% lower in the tests of Section 4.1.
 
 For example, this configuration searches widths of 1 to 32 channels:

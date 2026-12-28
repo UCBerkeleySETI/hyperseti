@@ -9,7 +9,9 @@ from astropy.time import Time
 
 from hyperseti.comb import (
     COMB_COLUMNS,
+    coherent_group_mask,
     detect_comb_period,
+    harvest_comb_teeth,
     init_comb_columns,
     local_lattice_mask,
     temporal_pack_gate,
@@ -219,6 +221,65 @@ def test_init_comb_columns_and_hit_db_roundtrip(tmp_path):
     assert int(loaded.loc[1, 'comb_n_teeth']) == 1
 
 
+def test_coherent_group_mask_needs_neighbours_with_a_shared_profile():
+    rng = np.random.default_rng(5)
+    burst = np.zeros(16)
+    burst[3:8] = 10.0
+    pack = burst + rng.normal(0, 1, (30, 16))           # 30 teeth, 100 channels apart, bursting together
+    unrelated = rng.normal(0, 1, (30, 16))              # 30 peaks as dense as the pack, nothing in common
+    lone = burst + rng.normal(0, 1, (1, 16))            # same profile as the pack, but far from it
+    channels = np.r_[1000 + 100 * np.arange(30), 50000 + 100 * np.arange(30), 90000]
+    series = np.vstack([pack, unrelated, lone])
+    order = rng.permutation(len(channels))              # any order of the peaks
+
+    keep = coherent_group_mask(series[order], channels[order], max_gap_ch=1000)
+    np.testing.assert_array_equal(keep, order < 30)
+    # A group smaller than min_size is no pack, however alike its members are
+    assert not coherent_group_mask(series[:3], channels[:3], max_gap_ch=1000, min_size=4).any()
+    assert len(coherent_group_mask(series[:0], channels[:0], max_gap_ch=1000)) == 0
+
+
+def _metadata(df_hz: float = 2.7939677238464355) -> dict:
+    return {'frequency_start': 1550.0 * u.MHz, 'frequency_step': -df_hz * u.Hz,
+            'time_start': Time(60000.0, format='mjd'), 'time_step': 18.253611008 * u.s,
+            'dims': ('time', 'beam_id', 'frequency')}
+
+
+def test_later_comb_is_merged_only_into_the_comb_it_belongs_to():
+    """A later blanking pass: teeth elsewhere in the gulp at the same drift rate are another comb."""
+    rng = np.random.default_rng(2)
+    n_chan, df_hz = 131072, 2.7939677238464355
+    period_ch = 1000.0 / df_hz
+    teeth = np.round(80000 + np.arange(60) * period_ch).astype(int)
+    plane = rng.normal(0, 1, (3, 1, n_chan)).astype('float32')
+    for offset in (-1, 0, 1):
+        plane[1, 0, teeth + offset] += 60.0
+    dedopp = from_metadata(plane, _metadata())
+    dedopp.drift_rate = np.array([-0.01, 0.0, 0.01])
+    data = from_metadata(rng.normal(0, 1, (16, 1, n_chan)).astype('float32'), _metadata())
+    channel = teeth[5:50:9]
+    hits = pd.DataFrame({
+        'beam_idx': 0, 'driftrate_idx': 1, 'gulp_channel_idx': channel, 'snr': 60.0,
+        'f_start': 1550.0 - channel * df_hz / 1e6, 'drift_rate': 0.0, 'extent_lower': 2, 'extent_upper': 2,
+    }, index=np.arange(10, 10 + len(channel)))
+
+    def harvest(first_ch: int, spacing_hz: float):
+        f_hi = 1550.0 - first_ch * df_hz / 1e6
+        existing = pd.DataFrame({
+            'beam_idx': [0], 'driftrate_idx': [1], 'snr': [90.0], 'comb_n_teeth': [20],
+            'comb_spacing_hz': [spacing_hz], 'comb_acf_r': [0.5], 'comb_tcorr': [0.5], 'comb_peak_cv': [0.3],
+            'comb_f_min': [f_hi - 0.05], 'comb_f_max': [f_hi],
+        }, index=[0])
+        return harvest_comb_teeth(dedopp, data, hits, existing_peaks=existing)
+
+    # Next to the new teeth (which start at channel 80000) and with their spacing: more of the same comb
+    assert list(harvest(61000, 1000.0).existing_updates) == [0]
+    # 200 kHz away, or with a spacing that is no multiple of the new one: a comb of its own
+    for first_ch, spacing_hz in ((10000, 1000.0), (61000, 1300.0)):
+        result = harvest(first_ch, spacing_hz)
+        assert result.existing_updates == {} and len(result.rep_updates) == 1
+
+
 # ---------------------------------------------------------------- GPU integration tests
 
 
@@ -383,6 +444,28 @@ def test_non_periodic_bursty_pack_protects_steady_same_drift_eti():
     # And the steady CW ETI signal at the exact same drift rate must survive as a normal hit!
     eti = hits[(np.abs(hits['channel_idx'] - 33000) <= 15) & (hits['comb_n_teeth'] == 1)]
     assert len(eti) == 1
+
+
+@pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
+def test_unrelated_intermittent_tones_at_one_drift_rate_are_not_a_comb():
+    """Time-varying signals with a drift rate in common, but no spacing or time profile."""
+    from hyperseti import find_et
+
+    da, _ = _make_synth_da(n_chan=262144, seed=505)
+    rng = np.random.default_rng(505)
+    dr = 0.30
+    channels = 6000 + 6000 * np.arange(40) + rng.integers(-1500, 1500, 40)
+    for c in channels:
+        weights = np.zeros(16)
+        weights[rng.choice(16, 6, replace=False)] = 16 / 6
+        _add_drifting_tone(da, float(c), dr, snr=60.0, t_weights=weights)
+
+    with find_et(da, max_dd=4.0, threshold=20.0, gulp_size=262144, verbose=False, comb_blanking=True) as hb:
+        hits = hb.hit_table.copy()
+
+    assert (hits['comb_n_teeth'] == 1).all()
+    found = [(np.abs(hits['channel_idx'] - c) <= 30).any() for c in channels]
+    assert all(found)
 
 
 @pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')

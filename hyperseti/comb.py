@@ -19,7 +19,10 @@ This module implements Stage 1 comb-aware blanking inside ``GulpPipeline``:
    - Non-periodic dense narrowband packs (e.g. multi-transponder FDMA/BeiDou) use a
      **dual steady-ETI exemption gate** (``ddsk > sk_gate`` or radiometer-normalized
      temporal template projection ``z_mod > z_mod_gate``, active only when the pack itself
-     is time-varying with median path SK >= ``min_pack_sk``).
+     is time-varying with median path SK >= ``min_pack_sk``). A time-varying candidate
+     is only a member if it also **belongs** to the pack: candidates are split into
+     groups at frequency gaps wider than ``max_pack_gap_hz``, and a group is kept only if
+     its members share a time profile (``min_pack_coherence``).
 4. Enforce a blanked-pixel fraction budget (``max_blank_frac``) so comb blanking never
    blinds a gulp to crossing signals.
 5. Collapse each comb's member hits into one representative hit annotated with summary
@@ -405,6 +408,55 @@ def _temporal_template(series: np.ndarray) -> np.ndarray | None:
     return ref / norm if norm >= 1e-9 else None
 
 
+def coherent_group_mask(
+    series: np.ndarray,
+    channels: np.ndarray,
+    max_gap_ch: float,
+    min_size: int = 4,
+    min_coherence: float = 0.4,
+) -> np.ndarray:
+    """Boolean mask of the peaks that lie in a contiguous group with a shared time profile.
+
+    Sharing a drift rate and being time-varying is no evidence that peaks have a common
+    origin: a gulp of several MHz holds many unrelated signals, and the noise-like
+    peaks around bright signals of any drift rate. Pack members must also be
+
+    - contiguous in frequency: the peaks are split into groups wherever neighbours are
+      more than ``max_gap_ch`` apart, and groups smaller than ``min_size`` are dropped;
+    - coherent in time: each member's drift-path series is correlated with the summed
+      profile of the *other* members of its group, and the median of these correlations
+      must reach ``min_coherence``. Leaving the member out of its own reference keeps
+      the statistic near zero for unrelated series, whatever the group size.
+
+    Args:
+        series (np.ndarray): Drift-path time series, ``(peak, time)``.
+        channels (np.ndarray): Channel index of each peak, in any order.
+        max_gap_ch (float): Largest gap between neighbouring members of a group, in channels.
+        min_size (int): Smallest number of peaks that makes a group.
+        min_coherence (float): Smallest median member-to-group correlation.
+
+    Returns:
+        np.ndarray: Boolean mask of length ``len(channels)``.
+    """
+    n = len(channels)
+    keep = np.zeros(n, dtype=bool)
+    if n == 0:
+        return keep
+    order = np.argsort(channels, kind='stable')
+    unit = series[order] - series[order].mean(axis=1, keepdims=True)
+    unit /= np.linalg.norm(unit, axis=1, keepdims=True) + 1e-9
+    breaks = np.flatnonzero(np.diff(np.asarray(channels)[order]) > max_gap_ch) + 1
+    for start, stop in zip(np.r_[0, breaks], np.r_[breaks, n]):
+        if stop - start < max(2, int(min_size)):
+            continue
+        group = unit[start:stop]
+        others = group.sum(axis=0) - group                  # per member: the sum of all the others
+        r = (group * others).sum(axis=1) / (np.linalg.norm(others, axis=1) + 1e-9)
+        if np.median(r) >= min_coherence:
+            keep[order[start:stop]] = True
+    return keep
+
+
 def temporal_pack_gate(
     data_array: DataArray,
     dr_hz_s: float,
@@ -415,6 +467,9 @@ def temporal_pack_gate(
     z_thresh: float = 3.0,
     sk_thresh: float = 4.0,
     min_pack_sk: float = 6.0,
+    max_pack_gap_hz: float = 5000.0,
+    min_pack_coherence: float = 0.4,
+    min_group_size: int = 4,
 ) -> tuple[np.ndarray, float, float]:
     """Dual steady-ETI exemption gate for non-periodic dense narrowband RFI packs.
 
@@ -432,6 +487,9 @@ def temporal_pack_gate(
     is steady (median SK < ``min_pack_sk``) or there are fewer than 4 time integrations,
     returns an all-False mask so steady same-drift signals are never blindly blanked.
 
+    The peaks that pass must then belong to a pack: see ``coherent_group_mask``. Without
+    this, unrelated peaks anywhere in the gulp were members as soon as they varied in time.
+
     Args:
         data_array (DataArray): Normalized gulp data ``(time, beam, frequency)``.
         dr_hz_s (float): Drift rate of the pack in Hz/s.
@@ -443,6 +501,10 @@ def temporal_pack_gate(
         z_thresh (float): Template-projection threshold (``z_mod > z_thresh``).
         sk_thresh (float): Path-SK threshold (``sk > sk_thresh``).
         min_pack_sk (float): Minimum median SK of top peaks required to activate the gate.
+        max_pack_gap_hz (float): Largest frequency gap between neighbouring members of a pack.
+        min_pack_coherence (float): Smallest median correlation between the time profile of
+            a member and that of the rest of its group.
+        min_group_size (int): Smallest number of peaks that makes a pack.
 
     Returns:
         tuple[np.ndarray, float, float]: ``(member_mask, pack_tcorr, pack_med_sk)``.
@@ -513,6 +575,12 @@ def temporal_pack_gate(
         return np.zeros(n_pks, dtype=bool), pack_tcorr, pack_med_sk
 
     member = (z_mod > float(z_thresh)) | (np.isfinite(sk_vals) & (sk_vals > float(sk_thresh)))
+    idx = np.flatnonzero(member)
+    df_hz = abs(float(data_array.frequency.step.to('Hz').value))
+    member[idx] = coherent_group_mask(
+        ts[idx], np.asarray(pks)[idx], float(max_pack_gap_hz) / df_hz,
+        min_size=min_group_size, min_coherence=float(min_pack_coherence),
+    )
     return member, pack_tcorr, pack_med_sk
 
 
@@ -632,6 +700,25 @@ def _count_drifts(drift_history: dict[int, dict[int, int]] | None, beam: int, di
         counts[int(d)] = counts.get(int(d), 0) + 1
 
 
+def _is_same_comb(prev, f_min: float, f_max: float, spacing_hz: float,
+                  max_gap_hz: float, spacing_tol_hz: float = 15.0) -> bool:
+    """True if newly harvested teeth are more of the comb in the earlier hit row ``prev``.
+
+    Their frequency span must overlap or adjoin that of the row, and if both are periodic,
+    one spacing must be the other or up to four times it (a later pass may see every
+    n-th tooth only). A shared drift rate alone does not make two combs one.
+    """
+    gap_hz = 1e6 * max(float(prev['comb_f_min']) - f_max, f_min - float(prev['comb_f_max']), 0.0)
+    if gap_hz > max_gap_hz:
+        return False
+    prev_sp = float(prev['comb_spacing_hz'])
+    if not (np.isfinite(prev_sp) and np.isfinite(spacing_hz)):
+        return True
+    low, high = sorted((prev_sp, spacing_hz))
+    multiple = int(round(high / low))
+    return multiple <= 4 and abs(high - multiple * low) <= spacing_tol_hz
+
+
 def harvest_comb_teeth(
     dedopp_raw: DataArray,
     data_array: DataArray,
@@ -651,6 +738,8 @@ def harvest_comb_teeth(
     z_mod_gate: float = 3.0,
     min_pack_hits: int = 15,
     min_pack_sk: float = 6.0,
+    max_pack_gap_hz: float = 5000.0,
+    min_pack_coherence: float = 0.4,
     make_planes: Callable[[np.ndarray], tuple[DataArray, DataArray | None]] | None = None,
 ) -> CombHarvestResult:
     """Detect frequency combs / dense narrowband packs and harvest member teeth for blanking.
@@ -686,6 +775,10 @@ def harvest_comb_teeth(
         z_mod_gate (float): Template-projection threshold for the steady-ETI exemption gate.
         min_pack_hits (int): Minimum cluster hits required for non-periodic dense packs.
         min_pack_sk (float): Minimum median pack SK required to blank non-periodic dense packs.
+        max_pack_gap_hz (float): Largest frequency gap within one pack, and between a comb row
+            and teeth of a later iteration that are merged into it.
+        min_pack_coherence (float): Smallest shared time profile of a pack group
+            (see ``coherent_group_mask``).
         make_planes (Callable | None): Function that computes ``(dedopp_raw, dedopp_sk)`` for some
             drift trials only, given an array of their indices. It is called for each beam with
             clusters to inspect. Only the axes of ``dedopp_raw`` are then used, so that may be a
@@ -847,6 +940,8 @@ def harvest_comb_teeth(
                             data_array, float(drifts[d0]), all_narrow, all_snrs,
                             beam_idx=beam_int, ddsk_vals=ddsk_vals,
                             z_thresh=z_mod_gate, sk_thresh=sk_gate, min_pack_sk=min_pack_sk,
+                            max_pack_gap_hz=max_pack_gap_hz, min_pack_coherence=min_pack_coherence,
+                            min_group_size=min_cl,
                         )
                         comb_tcorr = pack_tcorr
                         if gate_mask.any():
@@ -866,6 +961,8 @@ def harvest_comb_teeth(
                         data_array, float(drifts[d0]), all_narrow, all_snrs,
                         beam_idx=beam_int, ddsk_vals=ddsk_vals,
                         z_thresh=z_mod_gate, sk_thresh=sk_gate, min_pack_sk=min_pack_sk,
+                        max_pack_gap_hz=max_pack_gap_hz, min_pack_coherence=min_pack_coherence,
+                        min_group_size=min_cl,
                     )
                     comb_tcorr = pack_tcorr
                     selected_pks = all_narrow[gate_mask]
@@ -956,9 +1053,13 @@ def harvest_comb_teeth(
             merged_existing_label = None
             if has_existing_combs:
                 ex_m = (ex_beam == beam_int) & (np.abs(ex_didx - d0) <= tol_d)
-                if ex_m.any():
-                    ex_hits_pos = np.flatnonzero(ex_m)
-                    merged_existing_label = ex_labels[ex_hits_pos[int(np.argmax(ex_snr[ex_hits_pos]))]]
+                ex_pos = np.flatnonzero(ex_m)
+                for pos in ex_pos[np.argsort(-ex_snr[ex_pos], kind='stable')]:      # strongest first
+                    label = ex_labels[pos]
+                    row = existing_updates[label] if label in existing_updates else existing_peaks.loc[label]
+                    if _is_same_comb(row, comb_f_min, comb_f_max, spacing_hz, max_pack_gap_hz):
+                        merged_existing_label = label
+                        break
 
             if merged_existing_label is not None:
                 # Merge residual iter >= 2 teeth into the existing comb representative

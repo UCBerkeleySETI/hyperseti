@@ -7,9 +7,9 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.config import config_warnings, merge_config, resolve_config
+from hyperseti.config import config_warnings, drift_plan, merge_config, resolve_config
 from hyperseti.data_array import from_metadata
-from hyperseti.dedoppler import drift_offsets
+from hyperseti.dedoppler import drift_grid, drift_offsets
 from hyperseti.gpu import HAS_CUPY, cp, require_jetsum
 
 try:
@@ -71,6 +71,10 @@ def crowded_data(n_beam=1):
 
 
 # ------------------------------------------------------------------ configuration (CPU)
+def test_default_kernel():
+    assert merge_config({})['dedoppler']['kernel'] == 'jetsum'
+
+
 def test_config_options():
     cfg = merge_config({'dedoppler': {'kernel': 'jetsum'}})
     assert cfg['dedoppler']['jetsum'] == {
@@ -85,7 +89,7 @@ def test_config_options():
 
 def test_config_warns_about_unused_options():
     options = {'jetsum': {'smearing': 'boxcar'}}
-    unused = config_warnings(merge_config({'dedoppler': options}))
+    unused = config_warnings(merge_config({'dedoppler': {**options, 'kernel': 'ddsk'}}))
     assert len(unused) == 1 and "'dedoppler.kernel' is 'ddsk'" in unused[0]
     no_smearing = config_warnings(merge_config(
         {'dedoppler': {**options, 'kernel': 'jetsum', 'apply_smearing_corr': False}}))
@@ -95,14 +99,14 @@ def test_config_warns_about_unused_options():
 
 def test_config_limits_boxcars():
     boxcars = {'boxcar_search': {'enabled': True, 'n_trials': 12}}
-    merge_config({'hitsearch': boxcars})                        # fine for the other kernels
+    merge_config({'dedoppler': {'kernel': 'ddsk'}, 'hitsearch': boxcars})      # fine for the other kernels
     with pytest.raises(ValueError, match='n_trials'):
         merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': boxcars})
 
 
 def test_missing_package(monkeypatch):
     monkeypatch.setitem(sys.modules, 'jetsum', None)            # None makes the import fail
-    with pytest.raises(ImportError, match='telegraphic/jetsum'):
+    with pytest.raises(ImportError, match='pip install jetsum'):
         require_jetsum()
 
 
@@ -113,7 +117,7 @@ def test_missing_package(monkeypatch):
 def test_same_hits_as_ddsk(n_beam, smearing_corr):
     """With hyperseti's own smearing boxcar, the search gives the hit table of the ddsk kernel."""
     x = crowded_data(n_beam)
-    ref, _ = search(x, kernel='ddsk', apply_smearing_corr=smearing_corr)
+    ref, _ = search(x, kernel='ddsk', plan='hybrid', apply_smearing_corr=smearing_corr)     # not its default plan
     hits, _ = search(x, kernel='jetsum', apply_smearing_corr=smearing_corr)
     assert len(ref) >= 5
     assert set(hits.columns) == set(ref.columns)
@@ -140,7 +144,7 @@ def test_combined_filter_matches_smear_corr(blanked):
     narrow, wide = man.execute(d, threshold, mask)
     assert int(narrow.width.max()) == 1
 
-    raw = dedoppler(d, max_dd=2.0, plan='stepped', blank_mask=mask)
+    raw = dedoppler(d, max_dd=2.0, plan=drift_plan(cfg), blank_mask=mask)
     planes = [cp.asnumpy(apply_matched_filter(raw, 2**i, smear=True).data)[:, 0] for i in range(n_boxcar)]
     snr, trial, width = (cp.asnumpy(a)[0] for a in wide[:3])
     # Away from the edges: a boxcar of width w at channel c is centred on c + w // 2
@@ -203,7 +207,7 @@ def test_wide_signal_is_not_pulled_to_high_drift():
 def test_combined_search_finds_all_signals(n_blank):
     """The boxcar search finds what the ddsk kernel finds, with the same S/N and extent."""
     x = crowded_data()
-    ref, _ = search(x, kernel='ddsk', n_boxcar=8, n_blank=n_blank)
+    ref, _ = search(x, kernel='ddsk', plan='hybrid', n_boxcar=8, n_blank=n_blank)
     hits, _ = search(x, n_boxcar=8, n_blank=n_blank)
     for _, a in ref[ref['snr'] > 30].iterrows():
         near = hits[(hits['gulp_channel_idx'] - a['gulp_channel_idx']).abs() <= max(a['boxcar_size'], 2)]
@@ -268,7 +272,7 @@ def test_single_spectrum_is_rejected():
 
 
 @needs_jetsum
-@pytest.mark.parametrize('plan', ['stepped', 'optimal'])
+@pytest.mark.parametrize('plan', ['stepped', 'optimal', 'hybrid'])
 @pytest.mark.parametrize('boxcar', [None, 1, 2, 5, 16])
 def test_same_filtered_plane_as_hyperseti(plan, boxcar):
     """Trial by trial, jetsum's sums are the dedoppler plane, filtered for smearing and a boxcar (None: unfiltered)."""
@@ -291,6 +295,106 @@ def test_same_filtered_plane_as_hyperseti(plan, boxcar):
     inner = slice(400, -400)
     assert ours.shape == theirs.shape
     np.testing.assert_allclose(ours[:, inner], theirs[:, inner], atol=5e-4, rtol=5e-6)
+
+
+# ------------------------------------------------------------------ hybrid plan
+def test_default_plan_depends_on_kernel():
+    """'auto' is the hybrid plan for jetsum only, because the other kernels cannot share sums between trials."""
+    assert merge_config({})['dedoppler']['plan'] == 'auto'
+    for kernel, plan in (('jetsum', 'hybrid'), ('ddsk', 'stepped'), ('dedoppler', 'stepped')):
+        assert drift_plan(resolve_config('standard', kernel=kernel)) == plan
+        assert drift_plan(resolve_config('standard', kernel=kernel, plan='optimal')) == 'optimal'
+        assert drift_plan(resolve_config('cadence', kernel=kernel)) == 'optimal'
+        assert drift_plan(merge_config({'dedoppler': {'kernel': kernel, 'plan': None}})) == plan
+
+
+@needs_jetsum
+@pytest.mark.parametrize('kernel, plan', [('jetsum', 'hybrid'), ('ddsk', 'stepped')])
+def test_default_plan_is_searched(kernel, plan):
+    """The default gives the hits of the plan that it stands for, and stored configs name that plan."""
+    from hyperseti.pipeline import resolve_runtime_config
+    x = crowded_data()
+    pd.testing.assert_frame_equal(search(x, kernel=kernel)[0], search(x, kernel=kernel, plan=plan)[0])
+    stored = resolve_runtime_config(config(kernel=kernel), to_data_array(x), N_CHAN, 0)
+    assert stored['dedoppler']['plan'] == plan
+    # The planes of the individual stages have the trials of the same plan
+    _, pipeline = search(x, kernel=kernel)
+    pipeline.dedoppler()
+    n_trial = len(drift_grid(to_data_array(x), 2.0, plan=plan).drift_rate)
+    assert pipeline.dedopp_raw.shape[0] == n_trial
+
+
+def needs_shared_tracks():
+    from dataclasses import fields
+
+    from jetsum import NarrowbandConfig
+    if 'tracks' not in {f.name for f in fields(NarrowbandConfig)}:
+        pytest.skip("needs a jetsum with shared tracks")
+
+
+@needs_jetsum
+def test_hybrid_plan_shares_tracks():
+    """The hybrid plan uses shared tracks with exact smearing only, and its trials are jetsum's own."""
+    from jetsum import NarrowbandConfig, NarrowbandSearch
+
+    from hyperseti.kernels.jetsum_search import search_config
+    needs_shared_tracks()
+    d = to_data_array(make_data())
+    for plan, smearing, correct, shared in (('hybrid', 'exact', True, True), ('hybrid', 'boxcar', True, False),
+                                            ('hybrid', 'exact', False, False), ('stepped', 'exact', True, False)):
+        settings = search_config(d, config(plan=plan, smearing=smearing, apply_smearing_corr=correct))
+        assert settings.shares_tracks == shared
+    ours = NarrowbandSearch(search_config(d, config(plan='hybrid', smearing='exact', max_dd=4.0)))
+    own = NarrowbandSearch(NarrowbandConfig(n_time=N_TIME, tsamp=TSAMP, foff=FOFF, max_drift=4.0, plan='hybrid'))
+    np.testing.assert_array_equal(ours.trials['shift'], own.trials['shift'])
+    assert ours.bank.digest() == own.bank.digest()
+
+
+@needs_jetsum
+@pytest.mark.parametrize('n_boxcar', [1, 4])
+def test_hybrid_plan_finds_fast_tones(n_boxcar):
+    """Swept tones at drift rates between trials are found with the right drift rate, and S/N as good as stepped."""
+    snr = {}
+    for plan in ('stepped', 'hybrid', 'optimal'):
+        x = make_data()
+        for i, shift in enumerate(SWEPT):
+            add_swept_tone(x, 1500.3 + 2000 * i, shift, 100)
+        hits, _ = search(x, plan=plan, smearing='exact', max_dd=4.0, n_boxcar=n_boxcar, threshold=10)
+        best = []
+        for i, shift in enumerate(SWEPT):
+            near = hits[(hits['gulp_channel_idx'] - (1500 + 2000 * i)).abs() <= abs(shift) / 15 + 8]
+            assert len(near), (plan, shift)
+            hit = near.loc[near['snr'].idxmax()]
+            assert hit['drift_rate'] == pytest.approx(shift * np.sign(FOFF) * DRIFT_STEP, abs=0.05 + 0.03 * abs(shift) * DRIFT_STEP)
+            best.append(hit['snr'])
+        snr[plan] = np.array(best)
+    assert np.all(snr['hybrid'] > 0.85 * snr['optimal'])
+    assert snr['hybrid'].mean() > 0.99 * snr['stepped'].mean()
+
+
+SWEPT = (37.4, -91.7, 141.3, -205.6, 333.1, -386.2)     # total shifts, channels
+
+
+def add_swept_tone(x, chan, shift, snr):
+    """Add a tone that drifts steadily through its channels, with total S/N ``snr`` before smearing."""
+    rate, edge = shift / (N_TIME - 1), np.arange(x.shape[2] + 1)
+    for t in range(N_TIME):
+        lo, hi = sorted((chan + rate * (t - 0.5), chan + rate * (t + 0.5)))
+        x[t, 0] += np.diff(np.clip((edge - lo) / (hi - lo), 0, 1)) * snr / np.sqrt(N_TIME)
+
+
+@needs_jetsum
+def test_hybrid_plan_with_older_jetsum(monkeypatch):
+    """Without shared tracks in jetsum, the search still works, and a warning says that it is slower."""
+    from hyperseti.kernels import jetsum_search
+    monkeypatch.setattr(jetsum_search, '_can_share_tracks', lambda jetsum: False)
+    x = make_data()
+    add_signal(x, 8000, 100, 14, width=6)
+    messages = []
+    monkeypatch.setattr(jetsum_search.logger, 'warning', messages.append)
+    hits, _ = search(x, plan='hybrid', smearing='exact')
+    assert (hits['gulp_channel_idx'] - 8000).abs().min() <= 6
+    assert len(messages) == 1 and '--upgrade jetsum' in messages[0]
 
 
 # ------------------------------------------------------------------ Lorentzian bank

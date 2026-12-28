@@ -26,12 +26,13 @@ is kept per channel; the result for one channel finds it.
 """
 from __future__ import annotations
 
+from dataclasses import fields
 from typing import TYPE_CHECKING, NamedTuple
 
 import cupy as cp
 import numpy as np
 
-from ..config import boxcar_widths, lorentzian_widths, none_if_auto
+from ..config import boxcar_widths, drift_plan, lorentzian_widths, none_if_auto
 from ..data_array import DataArray
 from ..dedoppler import _drift_trials
 from ..gpu import require_jetsum
@@ -41,6 +42,8 @@ from .kernel_manager import KernelManager, ceil_div
 logger = get_logger('hyperseti.dedoppler')
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from jetsum import EsamPlan, LorentzianPlan, NarrowbandConfig, SearchResult
 
 TRACK_BLOCK = 256
@@ -124,8 +127,10 @@ def search_config(data_array: DataArray, config: dict) -> NarrowbandConfig:
     if data_array.shape[0] < 2:
         raise ValueError("dedoppler.kernel 'jetsum' needs at least 2 time samples: use 'ddsk' or 'dedoppler'")
     smearing = dd_conf['jetsum']['smearing'] if dd_conf['apply_smearing_corr'] else False
+    # The trials of the hybrid plan are spaced so that their tracks can be built from shared pieces
+    shared = {'tracks': 'shared'} if _wants_shared_tracks(config) and _can_share_tracks(jetsum) else {}
     # Hits refer to drift trials by index, so jetsum is given hyperseti's own trials
-    shifts = _drift_trials(data_array, dd_conf['max_dd'], none_if_auto(dd_conf['min_dd']), dd_conf['plan'])
+    shifts = _drift_trials(data_array, dd_conf['max_dd'], none_if_auto(dd_conf['min_dd']), drift_plan(config))
     return jetsum.NarrowbandConfig(
         n_time=data_array.shape[0],
         tsamp=float(data_array.time.step.to('s').value),
@@ -134,7 +139,20 @@ def search_config(data_array: DataArray, config: dict) -> NarrowbandConfig:
         smearing=smearing,
         n_boxcar=len(boxcar_widths(config)),
         rank='mean' if smearing else 'snr',
+        **shared,
     )
+
+
+def _wants_shared_tracks(config: dict) -> bool:
+    """True if the drift trials of a config can share sums: the hybrid plan with exact smearing."""
+    dd_conf = config['dedoppler']
+    return (drift_plan(config) == 'hybrid' and bool(dd_conf['apply_smearing_corr'])
+            and dd_conf['jetsum']['smearing'] == 'exact')
+
+
+def _can_share_tracks(jetsum: ModuleType) -> bool:
+    """True if the installed jetsum has shared tracks, which version 0.5.0 lacks."""
+    return 'tracks' in {f.name for f in fields(jetsum.NarrowbandConfig)}
 
 
 class JetsumMan(KernelManager):
@@ -173,6 +191,10 @@ class JetsumMan(KernelManager):
 
         if l_widths is not None:
             require_jetsum(lorentzian=True)
+        if _wants_shared_tracks(config) and not _can_share_tracks(self._jetsum):
+            logger.warning(f"dedoppler.plan 'hybrid' is slower than it could be: jetsum {self._jetsum.__version__} "
+                           "cannot share sums between drift trials. Update it with 'pip install --upgrade jetsum', "
+                           "or set dedoppler.plan to 'stepped' (--plan stepped).")
         search = self._jetsum.NarrowbandSearch(settings)
         _, n_beam, n_chan = data_array.shape
         if l_widths is not None:
