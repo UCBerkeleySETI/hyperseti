@@ -22,6 +22,9 @@ Running a search
 .. automodule:: hyperseti.cadence
    :members: find_et_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
 
+.. automodule:: hyperseti.cadence_stack
+   :members: stack_cadence, StackConfig, StackResult
+
 .. automodule:: hyperseti.cadence_cluster
    :members: pairwise_track_distance, cluster_tracks_hdbscan, summarize_tracks, find_frequency_combs, prefilter_candidates, fast_group_off_tracks, cluster_track_properties_hdbscan, midpoint_frequency_diff
 
@@ -81,6 +84,9 @@ Pipeline stages
    :members:
 
 .. automodule:: hyperseti.filter
+   :members:
+
+.. automodule:: hyperseti.significance
    :members:
 
 .. automodule:: hyperseti.hits

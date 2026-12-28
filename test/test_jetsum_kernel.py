@@ -50,7 +50,9 @@ def config(kernel='jetsum', n_boxcar=1, smearing='boxcar', **kwargs):
     """Search settings for data that are already normalized."""
     settings = {'max_dd': 2.0, 'threshold': 12, 'n_blank': 1, **kwargs}
     return resolve_config('standard', kernel=kernel, n_boxcar=n_boxcar, normalize=False,
-                          set_values={'dedoppler.jetsum.smearing': smearing}, **settings)
+                          set_values={'dedoppler.jetsum.smearing': smearing,
+                                      # jetsum's 'boxcar' rounds the smearing width down
+                                      'dedoppler.smearing_width': 'floor'}, **settings)
 
 
 def search(x, **kwargs):
@@ -141,6 +143,7 @@ def test_combined_filter_matches_smear_corr(blanked):
     assert int(narrow.width.max()) == 1
 
     raw = dedoppler(d, max_dd=2.0, plan='stepped', blank_mask=mask)
+    raw.attrs['smearing_width'] = 'floor'                       # as jetsum's 'boxcar'
     planes = [cp.asnumpy(apply_matched_filter(raw, 2**i, smear=True).data)[:, 0] for i in range(n_boxcar)]
     snr, trial, width = (cp.asnumpy(a)[0] for a in wide[:3])
     # Away from the edges: a boxcar of width w at channel c is centred on c + w // 2
@@ -284,6 +287,7 @@ def test_same_filtered_plane_as_hyperseti(plan, boxcar):
     with plan_masks(bank, N_CHAN, 1, output='plane', normalize=True) as masks:
         ours = cp.asnumpy(masks(cp.ascontiguousarray(d.data)))[:, 0]
     theirs = dedoppler(d, max_dd=2.0, plan=plan)
+    theirs.attrs['smearing_width'] = 'floor'                    # as jetsum's 'boxcar'
     if boxcar is not None:
         theirs = apply_matched_filter(theirs, boxcar, smear=True)
     theirs = cp.asnumpy(theirs.data)[:, 0]

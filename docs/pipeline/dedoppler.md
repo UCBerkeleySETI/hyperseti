@@ -122,9 +122,25 @@ Smearing reduces the signal-to-noise ratio (S/N) of a single channel by a factor
 searches (i.e. on power spectra), summing N neighbouring channels recovers a factor of √N of that loss.
 
 The `apply_smearing_corr=True` argument of `dedoppler()` applies this correction: for every drift-rate trial,
-it sums the N channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
-variance. It is on by default. On the Voyager 1 test file it raises the carrier from S/N 788 to 1064,
+it sums the channels a signal at that drift rate sweeps in one time step, scaled to keep the noise at unit
+variance. It is on by default. On the Voyager 1 test file it raises the carrier from S/N 810 to 1078,
 close to the ideal matched-filter value of about 1053.
+
+N is rarely a whole number, and `dedoppler.smearing_width` sets how the pipeline rounds it for the `dedoppler`
+and `ddsk` kernels:
+
+* `next` (the default) sums `floor(N) + 1` channels, because a tone also covers part of the channels at both ends of its path.
+* `nearest` rounds N to the nearest whole number.
+* `floor` rounds N down. A tone that crosses nearly two channels per time step is then not corrected at all, and keeps only 77% of the ideal S/N.
+
+In simulated noise at equal false-alarm rates, `next` finds half of the tones at S/N 6.65 for drifts of 0.15–0.3 Hz/s
+in GBT high-resolution data, against 7.38 for `floor`. In bands with heavy interference, the number of
+hits changed by −6% to +17% in tests.
+
+The reported drift rate of a very wide signal is only a lower limit. Each width keeps the drift trial with the highest S/N per
+root smearing channel, which favours trials with little smearing. In a test with tones 128 channels wide, no reported
+drift exceeded about 1 channel per time step with `next`, or 2 with `floor`. Tones 1 and 8 channels wide got the right
+drift with `next`.
 
 ## Boxcar trials and the smearing correction
 
@@ -209,8 +225,9 @@ for the other kernels. The `ddsk` column is filled in too, but only at the hits.
 
 * `exact` (the default) sums the channels that the drifting tone crosses in each integration. It allows for tones that
   start anywhere in a channel.
-* `boxcar` is the correction of the other kernels, a boxcar as wide as the drift in one integration. In a
-  search without boxcar trials and with a single blanking pass, it gives the same hits as `ddsk`.
+* `boxcar` is the correction of the other kernels with `smearing_width: floor`, a boxcar as wide as the drift in one
+  integration, rounded down. In a search without boxcar trials and with a single blanking pass, it gives the same hits
+  as `ddsk` with that setting.
 
 The two are close in sensitivity. For tones of S/N 100 injected at 79 drift rates, the S/N with `exact` averaged 1.1%
 higher than with `boxcar`, and ranged from 2% lower to 19% higher depending on the drift rate. With four

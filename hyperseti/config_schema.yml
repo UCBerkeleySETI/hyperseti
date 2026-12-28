@@ -224,7 +224,7 @@ sections:
             type: str
             allowed: [mad, std]
             default: mad
-            description: "Estimator for (centre, spread): 'mad' (median, 1.4826 * MAD) or 'std' (mean, standard deviation)."
+            description: "Estimator for (centre, spread): 'mad' (median corrected for the skew of noise power, 1.4826 * MAD) or 'std' (mean, standard deviation)."
           bandpass:
             description: Bandpass model divided out (moving) or subtracted (poly) before the noise is estimated.
             fields:
@@ -351,6 +351,15 @@ sections:
         type: bool
         default: true
         description: Recover S/N lost to Doppler smearing within an integration.
+      smearing_width:
+        type: str
+        allowed: [floor, nearest, next]
+        default: next
+        description: >-
+          Channels summed by the smearing correction: the channels drifted in one integration, rounded
+          down ('floor'), to the nearest whole number ('nearest'), or down plus one ('next'). 'next'
+          keeps the most S/N; 'floor' keeps only 77% of it just below two channels per integration. Not
+          used by the 'jetsum' kernel (see dedoppler.jetsum.smearing).
     methods:
       jetsum:
         description: Options of the 'jetsum' kernel.
@@ -361,8 +370,8 @@ sections:
             default: exact
             description: >-
               Smearing correction, if apply_smearing_corr is true. 'exact' sums the channels that the
-              tone crosses in each integration; 'boxcar' is the correction of the other kernels, a
-              boxcar as wide as the drift in one integration.
+              tone crosses in each integration; 'boxcar' is the correction of the other kernels with
+              smearing_width 'floor', a boxcar as wide as the drift in one integration, rounded down.
           planner:
             type: str
             allowed: [estimate, measure, patient]
@@ -427,6 +436,39 @@ sections:
             min: 1
             default: 10
             description: Number of trials, widths 2**0 .. 2**(n_trials - 1) channels.
+      burst_search:
+        description: >-
+          Search the same drift trials a second time with a score that counts only the integrations
+          that stand out from the noise, for tones that are on for part of the scan. Adds the hit
+          columns sigma (Gaussian sigma of equal false-alarm probability in gamma-distributed noise),
+          is_burst, n_on and on_fraction to all hits. snr is still the path sum, so it can be below
+          hitsearch.threshold for these hits.
+        fields:
+          enabled:
+            type: bool
+            default: false
+            description: Run the burst search.
+          cut:
+            type: number
+            gt: 0
+            default: 2.2
+            description: >-
+              S/N that one integration of a drift path must exceed to count. Lower values suit longer
+              duty cycles, and higher ones very short bursts.
+          flatten:
+            type: int
+            min: 0
+            default: 128
+            description: >-
+              Broadband pulses are removed from the data of the burst search before it runs, by comparing
+              the level and spread of blocks of this many channels between integrations. 0 turns it off.
+          threshold:
+            type: [number, auto]
+            gt: 0
+            default: auto
+            description: >-
+              Detection threshold of the burst search in sigma, or 'auto': the false-alarm probability
+              of a path sum at hitsearch.threshold.
       iterative_blanking:
         description: Search, blank the drift paths of the hits found, and search again.
         fields:

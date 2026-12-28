@@ -6,6 +6,7 @@ import cupy as cp
 from astropy import units as u
 import pylab as plt
 import numpy as np
+import pytest
 import os
 import setigen as stg
 from astropy.time import Time 
@@ -123,6 +124,31 @@ def test_normalize_mask(plot=False):
     assert np.isclose(d_norm.data[..., ~mask_cpu].mean(), 0, atol=1e-6)
     assert np.isclose(d_norm.data[..., ~mask_cpu].std(), 1.0, atol=1e-6)
     print("Mask test passed!")
+
+
+@pytest.mark.parametrize('xp', [np, cp])
+@pytest.mark.parametrize('bandpass, poly_fit', [('moving_median', 0), ('moving_average', 0), ('poly', 2), (None, 0)])
+@pytest.mark.parametrize('n_acc', [10, 102])
+def test_normalize_mad_noise_has_zero_mean(xp, bandpass, poly_fit, n_acc):
+    """Noise power is skewed, so a level at its median would leave a mean of 1 / (3 sqrt(n_acc)) that adds up in path sums."""
+    x = np.random.default_rng(1).standard_gamma(n_acc, (16, 1, 1 << 17)).astype('float32') * 1e6
+    d = create_data_array(x)
+    d.data = xp.array(x)                    # a copy: normalize works in place
+    out = normalize(d, bandpass=bandpass, poly_fit=poly_fit)
+    y = cp.asnumpy(out.data)
+    assert abs(y.mean()) < 0.006            # standard error 0.001; 0.105 and 0.033 without the correction
+    assert y.std() == pytest.approx(1, abs=0.04)
+    # Raw power is still recovered from the stored level, scale and time offset
+    pp = out.attrs['preprocess']
+    raw = (y[:, 0] + pp['time_offset'][0][:, None]) * cp.asnumpy(pp['scale'][0]) + cp.asnumpy(pp['level'][0])
+    np.testing.assert_allclose(raw, x[:, 0], rtol=1e-4)
+
+
+def test_normalize_mad_leaves_other_data_alone():
+    """The skew of noise power is assumed only for data that can be noise power (spread below the level)."""
+    x = np.random.default_rng(2).normal(0, 1, (16, 1, 1 << 16)).astype('float32')
+    out = normalize(create_data_array(x), bandpass=None)
+    assert abs(float(cp.median(out.data))) < 1e-5
 
 
 if __name__== "__main__":

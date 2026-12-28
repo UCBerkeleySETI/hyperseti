@@ -87,7 +87,7 @@ def test_golden_voyager(name):
     v1, v2 = GOLDEN_PAIRS[name]
     h1, _ = _hits(voyager_h5, v1, max_dd=4.0)
     h2, _ = _hits(voyager_h5, v2, max_dd=4.0)
-    assert (h1['channel_idx'] == 659989).any()          # Voyager carrier
+    assert (h1['channel_idx'] - 659989).abs().le(1).any()          # Voyager carrier
     pd.testing.assert_frame_equal(h1, h2, check_exact=True)
 
 

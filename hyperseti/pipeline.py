@@ -25,7 +25,7 @@ from .config import (active_methods, boxcar_widths, check_config_files, config_w
 from .dedoppler import apply_matched_filter, calc_delta_dd, calc_ndrift, dedoppler, drift_grid, drift_to_shift
 from .gpu import as_gpu_list, cp, is_cupy_array, require_cupy, to_numpy
 from .hit_browser import HitBrowser
-from .hits import create_empty_hits_table, hitsearch, merge_hits
+from .hits import create_empty_hits_table, hitsearch, merge_hits, yielding_hits
 from .io.load_data import load_data
 from .io.hit_db import HitDatabase
 from .io.hit_writers import write_dat, write_hits_capnp
@@ -33,8 +33,10 @@ from .log import (FILE_LOG_FORMAT, get_logger, get_stage_logger,
                   restore_pipeline_log_levels, set_pipeline_log_level)
 from .normalize import normalize
 from .preflag import preflag_ranges, range_channel_mask
-from .rfi import block_sk, hit_features
+from .rfi import block_sk, hit_features, n_accumulations
 from .screening import screen_hits
+from .kernels.smear_corr import DEFAULT_SMEARING_WIDTH
+from .significance import sum_sigma
 from .utils import attach_gpu_device, timeme
 from .version import HYPERSETI_VERSION
 
@@ -132,6 +134,9 @@ class GulpPipeline(object):
         if _uses_jetsum(self.config) and 'jetsum' not in self.kernel_managers:
             from .kernels.jetsum_search import JetsumMan        # jetsum is an optional dependency
             self.kernel_managers['jetsum'] = JetsumMan()
+        if _burst_search_active(self.config) and 'burst' not in self.kernel_managers:
+            from .kernels.burst_search import BurstMan
+            self.kernel_managers['burst'] = BurstMan()
 
         self.mask = None
         self.blk = None
@@ -301,6 +306,7 @@ class GulpPipeline(object):
         kernel = dd_conf.get('kernel', 'dedoppler')
         dd_conf['boxcar_size'] = 1
         dd_conf['apply_smearing_corr'] = False
+        smearing_width = dd_conf.pop('smearing_width', DEFAULT_SMEARING_WIDTH)     # used by the filters, below
         dd_conf['min_dd'] = none_if_auto(dd_conf.get('min_dd'))
 
         if kernel == 'ddsk':
@@ -316,6 +322,7 @@ class GulpPipeline(object):
                 blank_mask=self._blank_mask, trials=trials,
             )
             self.dedopp_sk = None
+        self.dedopp_raw.attrs['smearing_width'] = smearing_width
         self.dedopp = self.dedopp_raw
 
     def filter_dedoppler(self, boxcar_size: int = 1) -> None:
@@ -389,7 +396,9 @@ class GulpPipeline(object):
 
         The features of all tables are computed together, because each computation has a fixed cost.
         """
-        tables = [t for t in tables if t is not None]
+        if _burst_search_active(self.config):
+            tables = self._join_burst_hits(tables)
+        tables = [t for t in tables if t is not None and len(t) > 0]
         self._peaks_last_iter = None
         if not tables:
             return
@@ -508,6 +517,106 @@ class GulpPipeline(object):
         self._add_hits([self._find_hits(best_trials=best) for best in results])
         return self._new_hits()
 
+    def _find_burst_hits(self) -> pd.DataFrame | None:
+        """Hits of the burst search over the drift trials of the current search (see ``BurstMan``).
+
+        ``sigma`` is the significance of the burst score, and ``snr`` the ordinary S/N of the same
+        track. Must run after the search with the path sum, whose planes (or drift grid) it uses.
+
+        Returns:
+            pd.DataFrame | None: Hit table, or None if there are no hits.
+        """
+        hs_conf = self.config['hitsearch']
+        conf = hs_conf['burst_search']
+        n_time, n_acc = self.data_array.shape[0], n_accumulations(self.data_array)
+        threshold = none_if_auto(conf['threshold'])
+        if threshold is None:
+            threshold = float(sum_sigma(float(hs_conf['threshold']), n_acc, n_time))
+        burst = self.kernel_managers['burst']
+        x = self._burst_data()
+        lazy = _uses_jetsum(self.config)        # no planes: extents come from the data
+        source = self._drift_grid if lazy else self.dedopp_raw
+        extra = {}
+        if lazy:
+            extra['extent_func'] = partial(self.kernel_managers['jetsum'].extents, self.data_array,
+                                           blank_mask=self._blank_mask, lorentzian=False)
+        shifts = self._hit_shifts(np.asarray(source.drift_rate))
+        burst.init(self.data_array.shape, shifts, n_acc, float(conf['cut']))
+        hits = hitsearch(
+            source, threshold=float(threshold), min_fdistance=hs_conf.get('min_fdistance', 100),
+            sk_data=self.dedopp_sk if _has_ddsk(self.config) and not lazy else None,
+            mm=self.kernel_managers['peak_find'], mm_extent=self.kernel_managers.get('signal_extent'),
+            precomputed_max=burst.execute(x), **extra,
+        )
+        if hits is None:
+            return None
+        hits['sigma'] = hits['snr']
+        hits['is_burst'] = True
+        hits['snr'] = self._path_profiles(hits, x).sum(axis=1) / np.float32(np.sqrt(n_time))
+        hits['boxcar_size'] = 1
+        return hits
+
+    def _burst_data(self) -> cp.ndarray:
+        """The gulp as the burst search needs it: contiguous, finite, with zero-mean noise and no broadband pulses."""
+        from .kernels.burst_search import flatten_rows, zero_mean_noise
+        x = cp.ascontiguousarray(self.data_array.data, dtype=cp.float32)
+        finite = cp.isfinite(x)
+        if not bool(finite.all()):
+            x = cp.where(finite, x, cp.float32(0))
+        x = zero_mean_noise(x, n_accumulations(self.data_array))
+        block = int(self.config['hitsearch']['burst_search']['flatten'])
+        return flatten_rows(x, block) if block else x
+
+    def _hit_shifts(self, drift_rate: np.ndarray) -> np.ndarray:
+        """Total channel shift of drift rates in Hz/s, for this gulp."""
+        return drift_to_shift(drift_rate, self.data_array.shape[0], float(self.data_array.time.step.to('s').value),
+                              float(self.data_array.frequency.step.to('Hz').value))
+
+    def _path_profiles(self, hits: pd.DataFrame, x: cp.ndarray) -> np.ndarray:
+        """S/N of hits in each time sample, shape (N_hit, N_time)."""
+        return self.kernel_managers['burst'].profiles(
+            x, hits['driftrate_idx'].to_numpy(), hits['beam_idx'].to_numpy(), hits['gulp_channel_idx'].to_numpy())
+
+    def _join_burst_hits(self, tables: list[pd.DataFrame | None]) -> list[pd.DataFrame | None]:
+        """Run the burst search and join its hits to those of the path sum.
+
+        Gives every hit the columns ``sigma``, ``is_burst``, ``n_on`` (time samples above the cut) and
+        ``on_fraction`` (effective fraction of the scan that holds the power of the hit), and leaves
+        out hits that touch a stronger one of the other statistic (see ``yielding_hits``).
+
+        Args:
+            tables (list): Hits found with the path sum.
+
+        Returns:
+            list: One table with all hits, or an empty list.
+        """
+        n_time, n_acc = self.data_array.shape[0], n_accumulations(self.data_array)
+        tables = [t for t in tables if t is not None]
+        found = self._find_burst_hits()
+        burst = self.kernel_managers['burst']
+        for t in tables:
+            # The filter is a box of the smearing width convolved with the boxcar. Its skew is close to
+            # that of a plain box as wide as the wider of the two.
+            width = np.maximum(burst.width[t['driftrate_idx'].to_numpy()], t.get('boxcar_size', 1))
+            t['sigma'] = sum_sigma(t['snr'].to_numpy(dtype='float64'), n_acc, n_time * width)
+            t['is_burst'] = False
+        if found is not None:
+            tables.append(found)
+        if not tables:
+            return []
+        hits = pd.concat(tables, ignore_index=True)
+        width = np.maximum(burst.width[hits['driftrate_idx'].to_numpy()], hits['boxcar_size'].to_numpy())
+        drop = yielding_hits(hits, self._hit_shifts(hits['drift_rate'].to_numpy()), width)
+        if drop.any():
+            log_hitsearch.debug(f"{int(drop.sum())} hits touch a stronger hit of the other statistic; "
+                                "left for the next blanking iteration")
+            hits = hits[~drop].reset_index(drop=True)
+        z = self._path_profiles(hits, self._burst_data())
+        pos = np.maximum(z, 0.0).astype('float64')
+        hits['n_on'] = (z > burst.cut).sum(axis=1).astype('int32')
+        hits['on_fraction'] = pos.sum(axis=1) ** 2 / np.maximum((pos ** 2).sum(axis=1), 1e-9) / n_time
+        return [hits]
+
     def _new_hits(self) -> pd.DataFrame:
         """Hits of the latest search, or an empty table."""
         return self.peaks.iloc[:0] if self._peaks_last_iter is None else self._peaks_last_iter
@@ -554,6 +663,7 @@ class GulpPipeline(object):
             delta_dd=delta_dd,
             track_duration=path_len,
             f_step_hz=float(self.data_array.frequency.step.to('Hz').value),
+            rank_col='sigma' if 'sigma' in self.peaks else 'snr',
         )
 
     def _harvest_combs(self, progress: str) -> pd.DataFrame | None:
@@ -566,6 +676,9 @@ class GulpPipeline(object):
             pd.DataFrame | None: The comb teeth to blank with the hits, if any.
         """
         is_new = self._is_new_peak()
+        old = self.peaks[~is_new]
+        if 'is_burst' in self.peaks:        # combs are recognised in the plane of path sums
+            is_new = is_new & ~self.peaks['is_burst'].to_numpy(dtype=bool)
         if not is_new.any():
             return None
         conf = self.config['hitsearch']['comb_blanking']
@@ -575,7 +688,7 @@ class GulpPipeline(object):
             self.data_array,
             self.peaks[is_new],
             threshold=float(self.config['hitsearch'].get('threshold', 10)),
-            existing_peaks=self.peaks[~is_new],
+            existing_peaks=old,
             dedopp_sk=None if lazy else self.dedopp_sk,
             make_planes=self._comb_planes if lazy else None,
             blank_mask=self._blank_mask,
@@ -635,6 +748,11 @@ def _has_ddsk(config: dict) -> bool:
 def _uses_jetsum(config: dict) -> bool:
     """True if the gulp is searched with jetsum instead of hyperseti's own kernels."""
     return config.get('dedoppler', {}).get('kernel') == 'jetsum'
+
+
+def _burst_search_active(config: dict) -> bool:
+    """True if the drift trials are searched a second time for tones that are on for part of the scan."""
+    return bool(config.get('hitsearch', {}).get('burst_search', {}).get('enabled', False))
 
 
 def _comb_blanking_active(config: dict) -> bool:

@@ -118,7 +118,7 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
 
     The pipeline uses the SmearCorrMan kernel via apply_matched_filter(); this slower
     version is kept for tests and for comparison. Each drift row is filtered with a
-    boxcar of its smearing width (channels drifted per time sample, truncated).
+    boxcar of its smearing width (see ``kernels.smear_corr.smearing_nchan``).
 
     Args:
         data_array (DataArray): Dedoppler array (drift_rate, beam_id, frequency) on the
@@ -130,15 +130,10 @@ def apply_boxcar_drift(data_array: DataArray) -> DataArray:
     cupy = require_cupy("apply_boxcar_drift")
 
     logger.debug("apply_boxcar_drift: Applying moving average based on drift rate.")
-    attrs = data_array.attrs
-    drates = cupy.asarray(np.asarray(data_array.drift_rate))
-    df = float(data_array.frequency.step.to('Hz').value)
-    dt = float(attrs['integration_time'].to('s').value) / attrs['n_integration']
-
-    smearing_nchan = cupy.floor(cupy.abs(dt * drates / df) + 1e-9).astype('int32')
-    boxcars = map(int, list(cupy.asnumpy(cupy.unique(smearing_nchan))))
-    for boxcar_size in boxcars:
-        idxs = cupy.where(smearing_nchan == boxcar_size)
+    from .kernels.smear_corr import smearing_nchan
+    n_smear = cupy.asarray(smearing_nchan(data_array))
+    for boxcar_size in map(int, cupy.asnumpy(cupy.unique(n_smear))):
+        idxs = cupy.where(n_smear == boxcar_size)
         logger.debug(f"boxcar_size: {boxcar_size}, dedopp idxs: {idxs}")
         if boxcar_size > 1:
             data_array.data[idxs] = apply_boxcar(

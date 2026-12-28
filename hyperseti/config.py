@@ -132,8 +132,9 @@ DEFAULT_CONFIG: dict = {
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
         'plan': 'stepped',               # 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
+        'smearing_width': 'next',        # Channels summed for it: 'floor', 'nearest' or 'next' (not by 'jetsum')
         'jetsum': {                      # Used by kernel 'jetsum' only
-            'smearing': 'exact',         # 'exact' or 'boxcar' (that of the other kernels)
+            'smearing': 'exact',         # 'exact' or 'boxcar' (as smearing_width 'floor')
             'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
             'lorentzian': {
                 'enabled': False,        # Broadened drifting signals (bliss-broadened-signals bank)
@@ -149,6 +150,12 @@ DEFAULT_CONFIG: dict = {
         'boxcar_search': {
             'enabled': False,            # Mostly superseded by apply_smearing_corr
             'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
+        },
+        'burst_search': {
+            'enabled': False,            # Second search, for tones on for part of the scan
+            'cut': 2.2,                  # Noise sigma a time sample must exceed to count
+            'flatten': 128,              # Channels per block for removing broadband pulses (0: off)
+            'threshold': 'auto',         # Gaussian sigma ('auto': as rare in noise as hitsearch.threshold)
         },
         'iterative_blanking': {
             'enabled': True,

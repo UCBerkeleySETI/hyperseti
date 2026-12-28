@@ -1,3 +1,4 @@
+import pytest
 import cupy as cp
 import numpy as np
 import setigen as stg
@@ -35,8 +36,8 @@ def apply_boxcar_drift(data_array: DataArray):
     df = data_array.frequency.step.to('Hz').value
     dt = metadata['integration_time'].to('s').value / metadata['n_integration']
 
-    # Compute smearing (array of n_channels smeared for given driftrate)
-    smearing_nchan = cp.abs(dt * drates / df).astype('int32')
+    # Compute smearing (array of n_channels smeared for given driftrate, plus one: the default width)
+    smearing_nchan = cp.abs(dt * drates / df).astype('int32') + 1
     smearing_nchan_max = cp.asnumpy(cp.max(smearing_nchan))
 
     # Apply boxcar filter to compensate for smearing
@@ -100,7 +101,8 @@ def test_smear_corr():
     print(mm.info())
 
 
-def test_smearing_nchan_exact_integer_ratio():
+@pytest.mark.parametrize('rule', [None, 'floor', 'nearest', 'next'])
+def test_smearing_nchan_exact_integer_ratio(rule):
     """Exact integer drift-per-integration ratios must not truncate downward due to float rounding."""
     from astropy.time import Time
     from hyperseti.data_array import from_metadata
@@ -115,9 +117,13 @@ def test_smearing_nchan_exact_integer_ratio():
         'frequency_step': 0.1 * u.Hz,
     })
     dd = dedoppler(d, max_dd=10.0, plan='optimal')
+    if rule is not None:                                # None: the default, 'next'
+        dd.attrs['smearing_width'] = rule
     got = smearing_nchan(dd)
     shifts = np.round(np.asarray(dd.drift_rate) / (0.1 / (15 * 0.3))).astype(int)
-    expected = np.maximum(np.abs(shifts) // 15, 1)
+    n = np.abs(shifts)                                  # channels over 15 time steps
+    expected = {'floor': n // 15, 'nearest': (2 * n + 15) // 30}.get(rule, n // 15 + 1)
+    expected = np.maximum(expected, 1)
     np.testing.assert_array_equal(got, expected)
 
 if __name__ == "__main__":

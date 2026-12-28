@@ -54,7 +54,8 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
                delta_dd: float | None = None,
                track_duration: float | None = None,
                f_step_hz: float | None = None,
-               track_overlap_min_boxcar: int = 16) -> pd.DataFrame:
+               track_overlap_min_boxcar: int = 16,
+               rank_col: str = 'snr') -> pd.DataFrame:
     """Group hits corresponding to different boxcar widths and return hit with max SNR.
 
     Greedy merge in descending SNR order: the strongest remaining hit is kept, and
@@ -87,15 +88,17 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
         f_step_hz (float): Channel frequency step in Hz (signed).
         track_overlap_min_boxcar (int): Minimum ``boxcar_size`` for a weaker hit to
             be eligible for track-overlap suppression (default 16).
+        rank_col (str): Column that says which hit is stronger, ``'snr'`` or, for hits of
+            different statistics, ``'sigma'``.
 
     Returns:
-        pd.DataFrame: The kept hits, in descending SNR order (a copy).
+        pd.DataFrame: The kept hits, in descending order of ``rank_col`` (a copy).
     """
     t0 = time.time()
     if len(hitlist) <= 1:
-        return hitlist.sort_values('snr', ascending=False)
+        return hitlist.sort_values(rank_col, ascending=False)
 
-    snr = hitlist['snr'].to_numpy()
+    snr = hitlist[rank_col].to_numpy()
     if use_physical_drift and delta_dd is not None and delta_dd != 0 and 'drift_rate' in hitlist.columns:
         didx = np.round(hitlist['drift_rate'].to_numpy(dtype='float64') / abs(float(delta_dd))).astype('int64')
     else:
@@ -173,6 +176,49 @@ def merge_hits(hitlist: pd.DataFrame, use_physical_drift: bool = False,
     t1 = time.time()
     logger.debug(f"merge_hits: Merged {len(hitlist)} -> {len(hits)}, elapsed time: {(t1 - t0) * 1e3:2.2f}ms")
     return hits
+
+
+def yielding_hits(hits: pd.DataFrame, shift: np.ndarray, width: np.ndarray, margin: float = 2.0,
+                  sum_preference: float = 1.1) -> np.ndarray:
+    """Hits that touch a stronger hit found with the other statistic (path sum or burst score).
+
+    One signal usually exceeds both thresholds, on slightly different tracks, and a bright steady tone
+    looks like a burst on every track that crosses it. The weaker hit of such a pair is not merged
+    into the stronger one: it is left out of this blanking iteration, and the next one finds it again
+    if it is still there once the stronger hit is blanked.
+
+    Args:
+        hits (pd.DataFrame): Hits of one search, with ``gulp_channel_idx``, ``beam_idx``, ``sigma``
+            and ``is_burst``.
+        shift (np.ndarray): Channels each hit drifts between the first and last time samples.
+        width (np.ndarray): Width of each hit's filter in channels.
+        margin (float): Tracks touch if their filters come this close, in channels.
+        sum_preference (float): Factor applied to the sigma of path-sum hits before comparing. Both
+            statistics give nearly the same sigma for bright steady tones.
+
+    Returns:
+        np.ndarray: Boolean mask of the hits to leave out.
+    """
+    start = hits['gulp_channel_idx'].to_numpy(dtype='float64')
+    beam, burst = hits['beam_idx'].to_numpy(), hits['is_burst'].to_numpy(dtype=bool)
+    strength = hits['sigma'].to_numpy() * np.where(burst, 1.0, sum_preference)
+    out = np.zeros(len(hits), dtype=bool)
+    if not burst.any() or len(hits) < 2:
+        return out
+    # Tracks are sorted by their middle, so only neighbours within the largest possible reach are compared
+    mid = start + shift / 2
+    order = np.argsort(mid, kind='stable')
+    reach = np.abs(shift).max() + width.max() + margin
+    lo = np.searchsorted(mid[order], mid - reach, side='left')
+    hi = np.searchsorted(mid[order], mid + reach, side='right')
+    for i in range(len(hits)):
+        j = order[lo[i]:hi[i]]
+        j = j[(beam[j] == beam[i]) & (burst[j] | burst[i]) & (strength[j] > strength[i])]
+        d0 = start[j] - start[i]
+        d1 = d0 + shift[j] - shift[i]
+        gap = np.where(d0 * d1 <= 0, 0.0, np.minimum(np.abs(d0), np.abs(d1)))      # 0 if the tracks cross
+        out[i] = bool((gap <= (width[j] + width[i]) / 2 + margin).any())
+    return out
 
 
 def get_signal_extent(data: np.ndarray | cp.ndarray, d0: int, p0: int, g0: int,

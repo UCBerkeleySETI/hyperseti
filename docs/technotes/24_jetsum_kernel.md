@@ -174,7 +174,7 @@ The `jetsum` kernel searches drift rate, smearing and boxcar width together. It 
 
 - Use `kernel: jetsum` for searches with three or more boxcar widths, or when GPU memory is short.
 - Keep `kernel: ddsk`, the default, for searches with one or two widths, where `jetsum` offers little gain in speed, and for surveys that must be compared with earlier hit counts.
-- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels. Otherwise keep `exact`, whose mean S/N was never more than 2% lower in the tests of Section 4.1.
+- Set `dedoppler.jetsum.smearing: boxcar` to reproduce the S/N of the other kernels with `dedoppler.smearing_width: floor`, which was their only setting when these tests were made. Otherwise keep `exact`, whose mean S/N was never more than 2% lower in the tests of Section 4.1.
 
 For example, this configuration searches widths of 1 to 32 channels:
 
