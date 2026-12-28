@@ -8,11 +8,13 @@ import pandas as pd
 import pytest
 import yaml
 
-from hyperseti import survey
-from hyperseti.check_config import cmd_tool as check_config_tool
+from hyperseti import pipeline
+from hyperseti.cadence import run_cadence
+from hyperseti.cli.check_config import cmd_tool as check_config_tool
 from hyperseti.config import (DEFAULT_CONFIG, check_config_files, config_warnings, default_config,
                               merge_config, on_off_configs, resolve_config)
-from hyperseti.findET import build_config, build_parser
+from hyperseti.cli.findET import build_config, build_parser
+from hyperseti.pipeline import survey
 from hyperseti.processing.screening import SCREEN_FLAGS, load_rules, screen_hits
 
 
@@ -233,9 +235,9 @@ def test_run_cadence_off_threshold_beats_threshold_override(monkeypatch):
         seen.update(configs=per_file_configs, kwargs=kwargs)
         raise RuntimeError('stop')
 
-    monkeypatch.setattr(survey, 'iter_find_et', fake_iter)
+    monkeypatch.setattr(pipeline, 'iter_find_et', fake_iter)
     with pytest.raises(RuntimeError, match='stop'):
-        survey.run_cadence(['a.h5', 'b.h5'], pattern='AB', threshold=30, off_threshold=8)
+        run_cadence(['a.h5', 'b.h5'], pattern='AB', threshold=30, off_threshold=8)
     assert [c['hitsearch']['threshold'] for c in seen['configs']] == [30, 8]
     assert 'threshold' not in seen['kwargs']
 
@@ -250,7 +252,7 @@ def test_duplicate_names_are_rejected_before_searching(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="observation 'obs.h5'"):
         survey.find_et_batch(files, filename_out=db)
     with pytest.raises(ValueError, match="observation 'obs.h5'"):
-        survey.run_cadence(files, pattern='AB', filename_out=db)
+        run_cadence(files, pattern='AB', filename_out=db)
     with pytest.raises(ValueError, match='output file'):
         list(survey.iter_find_et(['obs.h5', 'obs.fil'], out_dir=str(tmp_path / 'out'), per_file_type='csv'))
     assert not os.path.exists(db)
@@ -258,7 +260,7 @@ def test_duplicate_names_are_rejected_before_searching(tmp_path, monkeypatch):
 
 def test_run_cadence_rejects_on_error_skip():
     with pytest.raises(ValueError, match='on_error'):
-        survey.run_cadence(['a.h5', 'b.h5'], pattern='AB', on_error='skip')
+        run_cadence(['a.h5', 'b.h5'], pattern='AB', on_error='skip')
 
 
 def test_failed_search_cancels_queued_files(monkeypatch):

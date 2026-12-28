@@ -24,10 +24,11 @@ from typing import IO
 
 import yaml
 
-from .config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
-                     config_warnings, drift_plan, field_types, is_auto, is_schema_node, load_config_schema,
-                     lorentzian_widths, method_key, node_children, overrides_from_args, parse_set_values, resolve_config, schema_node)
-from .version import HYPERSETI_VERSION
+from ..config import (CONFIG_PRESETS, DEFAULT_CONFIG, active_methods, add_override_args, check_config_files,
+                      config_warnings, drift_plan, field_types, is_auto, is_schema_node, load_config_schema,
+                      lorentzian_widths, method_key, node_children, overrides_from_args, parse_set_values,
+                      resolve_config, schema_node)
+from ..version import HYPERSETI_VERSION
 
 HELP_EPILOGUE = """
 Examples

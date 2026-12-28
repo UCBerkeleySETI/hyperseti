@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from hyperseti.check_config import Style, build_parser, check, render_config
+from hyperseti.cli.check_config import Style, build_parser, check, render_config
 from hyperseti.config import (CONFIG_PRESETS, DEFAULT_CONFIG, LEGACY_MOVES, V1_MOVES, apply_set_values, config_warnings,
                               is_auto, load_config_schema, merge_config, migrate_config, none_if_auto,
                               parse_set_values, resolve_config, schema_defaults, schema_node, validate_config)

@@ -110,7 +110,7 @@ def test_write_dat_uses_matching_f_corrected(tmp_path):
 
 def test_cli_rest_frame_options():
     from argparse import ArgumentParser
-    from hyperseti.findET import build_config, build_parser
+    from hyperseti.cli.findET import build_config, build_parser
     from hyperseti.io.hit_writers import add_rest_frame_args
     p = ArgumentParser()
     add_rest_frame_args(p)
@@ -131,10 +131,10 @@ def test_f_corrected_through_outputs_and_clis(tmp_path):
     """On Voyager, f_corrected is in the hit table, survives the hit database, and the .dat files
     written by find_et, tsdat and hsconvert agree; --no-barycentric equals --rest-frame topocentric."""
     import hyperseti
-    from hyperseti.convert import cmd_tool as hsconvert
+    from hyperseti.cli.convert import cmd_tool as hsconvert
     from hyperseti.io.hit_db import HitDatabase
     from hyperseti.test_data import voyager_h5
-    from hyperseti.tsdat import cmd_tool as tsdat
+    from hyperseti.cli.tsdat import cmd_tool as tsdat
 
     def dat_freqs(fn):
         rows = [line.split('\t') for line in open(fn) if not line.startswith('#')]

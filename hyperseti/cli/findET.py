@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 
 import logbook
 
-from .config import (CONFIG_PRESETS, add_override_args, check_config_files, overrides_from_args,
-                     parse_set_values, resolve_config)
-from .utils.gpu import require_cupy
-from .utils.log import get_logger, update_levels
-from .version import HYPERSETI_VERSION
+from ..config import (CONFIG_PRESETS, add_override_args, check_config_files, overrides_from_args, parse_set_values,
+                      resolve_config)
+from ..utils.gpu import require_cupy
+from ..utils.log import get_logger, update_levels
+from ..version import HYPERSETI_VERSION
 
 logger = get_logger('find_et')
 
@@ -325,7 +325,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
     )
 
     if args.cadence is not None:
-        from .survey import run_cadence
+        from ..cadence import run_cadence
         _require_hitdb_output(
             parser, out, args.output_type,
             "--cadence stores scan hits in a hit database; use a .hitdb --output",
@@ -341,7 +341,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         return events
 
     if len(inputs) > 1:
-        from .survey import find_et_batch
+        from ..pipeline import find_et_batch
         _require_hitdb_output(
             parser, out, args.output_type,
             "several inputs are gathered in a hit database; use a .hitdb --output "
@@ -357,7 +357,7 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
             print(summary[['obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu']].to_string(index=False))
         return summary
 
-    from .pipeline import find_et
+    from ..pipeline import find_et
     hit_browser = find_et(
         inputs[0], config, filename_out=out, filetype_out=args.output_type,
         log_config=args.log_config, log_output=args.logfile if args.logfile else False,

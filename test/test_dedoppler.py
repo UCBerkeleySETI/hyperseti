@@ -17,7 +17,7 @@ import pylab as plt
 import numpy as np
 import os
 
-from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
+from hyperseti.viz import imshow_dedopp, imshow_waterfall, overlay_hits
 from hyperseti.test_data import voyager_h5, tmp_dir, tmp_file
 
 import logbook

@@ -7,10 +7,10 @@ from astropy import units as u
 from astropy.time import Time
 
 import hyperseti
-from hyperseti.convert import load_hit_table
+from hyperseti.cli.convert import load_hit_table
 from hyperseti.core.data_array import from_metadata
 from hyperseti.utils.filter import apply_boxcar
-from hyperseti.findET import cmd_tool as findet_cmd_tool
+from hyperseti.cli.findET import cmd_tool as findet_cmd_tool
 from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
 from hyperseti.processing.preprocess import normalize
@@ -21,26 +21,25 @@ def test_non_kernel_modules_import_without_cupy():
     modules = [
         "hyperseti",
         "hyperseti.cadence",
-        "hyperseti.cadence_cluster",
-        "hyperseti.convert",
+        "hyperseti.cadence.cluster",
+        "hyperseti.cli.check_config",
+        "hyperseti.cli.convert",
+        "hyperseti.cli.findET",
+        "hyperseti.cli.tsdat",
         "hyperseti.core.data_array",
         "hyperseti.core.dimension_scale",
-        "hyperseti.findET",
-        "hyperseti.hit_browser",
         "hyperseti.io",
         "hyperseti.io.filterbank",
         "hyperseti.io.hdf5",
         "hyperseti.io.hit_db",
         "hyperseti.io.hit_db_schema",
         "hyperseti.io.hit_writers",
-        "hyperseti.io.load_config",
         "hyperseti.io.load_data",
         "hyperseti.io.setigen",
         "hyperseti.observation.barycentric",
         "hyperseti.observation.coarse_channel",
         "hyperseti.observation.telescopes",
         "hyperseti.pipeline",
-        "hyperseti.plotting",
         "hyperseti.processing.classification",
         "hyperseti.processing.dedoppler",
         "hyperseti.processing.hitsearch",
@@ -51,8 +50,6 @@ def test_non_kernel_modules_import_without_cupy():
         "hyperseti.processing.preprocess.flagging.kurtosis",
         "hyperseti.processing.preprocess.flagging.sumthreshold",
         "hyperseti.processing.screening",
-        "hyperseti.singletons",
-        "hyperseti.tsdat",
         "hyperseti.utils.drift",
         "hyperseti.utils.extent",
         "hyperseti.utils.filter",
@@ -63,6 +60,7 @@ def test_non_kernel_modules_import_without_cupy():
         "hyperseti.utils.stats",
         "hyperseti.utils.timing",
         "hyperseti.version",
+        "hyperseti.viz",
     ]
     for mod in modules:
         imported = importlib.import_module(mod)

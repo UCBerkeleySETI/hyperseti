@@ -20,14 +20,14 @@ from astropy.coordinates import Angle, SkyCoord
 
 from hyperseti.core.data_array import DataArray
 from hyperseti.core.dimension_scale import DimensionScale, TimeScale
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io import from_fil, load_data
 from hyperseti.io._atomic import atomic_write
 from hyperseti.io.hit_db import HitDatabase, convert_hit_database
 from hyperseti.io.hit_writers import read_hits_capnp, write_dat, write_hits_capnp
 from hyperseti.io.stamps import write_stamps
-from hyperseti.plotting import (imshow_waterfall, overlay_hits, plot_cadence_diagnostics, plot_hit_summary,
-                                plot_screening_summary)
+from hyperseti.viz import (imshow_waterfall, overlay_hits, plot_cadence_diagnostics, plot_hit_summary,
+                           plot_screening_summary)
 from hyperseti.thirdparty import sigproc
 
 FCH1, FOFF, TSAMP = 1000.0, -2.0e-6, 10.0

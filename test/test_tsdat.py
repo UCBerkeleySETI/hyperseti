@@ -5,7 +5,7 @@ import time
 from blimpy.utils import change_the_ext
 from turbo_seti import run_pipelines
 from hyperseti import find_et
-from hyperseti.tsdat import cmd_tool as gendat
+from hyperseti.cli.tsdat import cmd_tool as gendat
 from hyperseti.test_data import voyager_h5, tmp_dir
 import pytest
 

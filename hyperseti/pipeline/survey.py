@@ -1,32 +1,27 @@
-""" Multi-file searches: surveys and cadences
+"""Searches of many files
 
 find_et_batch() searches many files and collects the hits in one hit database. With
 several GPUs, files are shared between one worker process per GPU, each searching whole
 files; with one GPU the files run in this process, so start-up costs are paid once.
-
-run_cadence() searches the scans of an ON-OFF cadence the same way, then runs a cadence
-event search (hyperseti.cadence) on the hit tables.
 """
 from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
-from .config import check_config_files, on_off_configs, resolve_config
-from .config.overrides import _split_config_overrides
-from .utils.gpu import as_gpu_list
-from .utils.log import get_logger, set_pipeline_log_level
+from ..config import check_config_files, resolve_config
+from ..config.overrides import _split_config_overrides
+from ..processing.output.observations import _check_existing_obs, _check_unique_names, _obs_id, _store_hits
+from ..utils.gpu import as_gpu_list
+from ..utils.log import get_logger, set_pipeline_log_level
 
 logger = get_logger('hyperseti.survey')
-
-if TYPE_CHECKING:
-    from .cadence import Scan
+proglog = get_logger('find_et')
 
 _WORKER_GPU = None
 
@@ -41,7 +36,7 @@ def _init_worker(gpu_queue, log_level) -> None:
 def _search_file(filename: str, config: dict, gpu_id: int | None, find_et_kwargs: dict,
                  per_file_out: str | None = None) -> dict:
     """Search one file; return its hit table and run metadata (runs in a worker or in-process)."""
-    from .pipeline import find_et
+    from .search import find_et
     t0 = time.perf_counter()
     gpu = _WORKER_GPU if _WORKER_GPU is not None else gpu_id
     hb = find_et(filename, config, gpu_id=gpu, filename_out=per_file_out, **find_et_kwargs)
@@ -132,7 +127,6 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
         return
 
     import multiprocessing
-    from .pipeline import proglog
     worker_gpus = gpus[:len(filenames)]
     ctx = multiprocessing.get_context('spawn')
     gpu_queue = ctx.Queue()
@@ -158,56 +152,7 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
             pool.shutdown(wait=False, cancel_futures=True)      # drop the files not started yet
             raise
 
-
 _SUMMARY_COLUMNS = ['filename', 'obs_id', 'n_hits', 'max_snr', 'elapsed', 'gpu', 'error']
-
-
-def _obs_id(filename: str | os.PathLike) -> str:
-    """Observation name of an input file in a hit database: its basename."""
-    return os.path.basename(os.fspath(filename))
-
-
-def _check_unique_names(filenames: list[str | os.PathLike], name_of: Callable[[str | os.PathLike], str | None],
-                        what: str) -> None:
-    """Raise ValueError if two input files would be stored under the same name."""
-    first: dict[str, str] = {}
-    for fn in filenames:
-        name = name_of(fn)
-        if name is None:
-            continue
-        if name in first:
-            raise ValueError(f"{first[name]} and {os.fspath(fn)} would both be written as {what} '{name}': "
-                             f"rename one, or search them separately")
-        first[name] = os.fspath(fn)
-
-
-def _store_hits(filename_out: str | os.PathLike, res: dict, overwrite_obs: bool) -> None:
-    """Add one iter_find_et result to a hit database, under the input file's basename.
-
-    Raises:
-        FileExistsError: If the observation is already there and overwrite_obs is False.
-    """
-    from .io.hit_db import HitDatabase
-    obs_id = _obs_id(res['filename'])
-    with HitDatabase(filename_out, mode='a') as db:
-        if obs_id in db.list_obs() and not overwrite_obs:
-            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
-        db.add_obs(obs_id, res['hits'], input_filename=res['filename'], config=res['config'],
-                   overwrite=overwrite_obs)
-
-
-def _check_existing_obs(filename_out: str | os.PathLike, filenames: list[str | os.PathLike],
-                        overwrite_obs: bool) -> None:
-    """Fail fast before searching if overwrite_obs=False and any obs_id already exists."""
-    if overwrite_obs or filename_out is None or not os.path.exists(filename_out):
-        return
-    from .io.hit_db import HitDatabase
-    with HitDatabase(filename_out, mode='r') as db:
-        existing = set(db.list_obs())
-    for fn in filenames:
-        obs_id = _obs_id(fn)
-        if obs_id in existing:
-            raise FileExistsError(f"{filename_out} already holds observation '{obs_id}'")
 
 
 def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
@@ -272,72 +217,3 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
     if len(summary):
         summary = summary.sort_values('filename', key=lambda s: s.map(order)).reset_index(drop=True)
     return summary
-
-
-def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str | None = None,
-                pattern: str | list = 'ABACAD', method: str = 'seticore',
-                method_kwargs: dict | None = None, off_threshold: float | None = None,
-                gpu_id: int | str | list[int] = 0, filename_out: str | None = None,
-                events_out: str | None = None, overwrite_obs: bool | None = None,
-                **find_et_kwargs) -> tuple[pd.DataFrame, list[Scan]]:
-    """Search every scan of a cadence (in parallel across GPUs), then find events.
-
-    Args:
-        filenames (list of str or PathLike): scans in time order.
-        pipeline_config (dict, str or None): search options for every scan: a dict, preset
-            name or YAML path (missing keys take the defaults; None is the cadence preset).
-        pattern (str or list): cadence pattern, e.g. 'ABACAD' (ON = first letter).
-        method (str): event search method ('seticore' or 'hdbscan').
-        method_kwargs (dict): options for the event search method.
-        off_threshold (float): hitsearch threshold for OFF scans (default: same as ON).
-        gpu_id (int, list or str): GPU(s), as find_et_batch.
-        filename_out (str): optional hit database for all scans' hits (one observation per
-            scan, named by file basename).
-        events_out (str): optional CSV file for the events table.
-        overwrite_obs (bool): replace an observation already in ``filename_out``. None
-            means ``output.hit_database.overwrite_obs`` of the config (default True).
-        **find_et_kwargs: passed to find_et. Config overrides (threshold, max_dd, set_values, ...)
-            apply to every scan, except that off_threshold sets the threshold of OFF scans.
-
-    Returns:
-        (pd.DataFrame, list of hyperseti.cadence.Scan): events table and the scans.
-
-    Raises:
-        FileExistsError: If overwrite_obs is False and filename_out already holds a scan.
-        ValueError: If the pattern does not match the number of files, two scans have the
-            same basename (with filename_out), the config is invalid, or on_error is given
-            as anything but 'raise'.
-    """
-    from .cadence import Scan, find_events, parse_cadence
-    from .io import load_data
-
-    if find_et_kwargs.get('on_error', 'raise') != 'raise':
-        raise ValueError("run_cadence needs the hits of every scan: on_error must be 'raise'")
-    filenames = [os.fspath(f) for f in filenames]
-    on_flags = parse_cadence(pattern, len(filenames))
-    config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
-    check_config_files(config)
-    if filename_out is not None:
-        _check_unique_names(filenames, _obs_id, 'observation')
-    if overwrite_obs is None:
-        overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
-    _check_existing_obs(filename_out, filenames, overwrite_obs)
-    file_configs = [config if is_on else off_config for is_on in on_flags]
-    hits = {}
-    for res in iter_find_et(filenames, gpu_id=gpu_id, per_file_configs=file_configs, **find_et_kwargs):
-        fn = res['filename']
-        hits[fn] = res['hits']
-        if filename_out is not None:
-            _store_hits(filename_out, res, overwrite_obs)
-
-    scans = []
-    for fn, is_on in zip(filenames, on_flags):
-        ds = load_data(fn)
-        try:
-            scans.append(Scan.from_data_array(hits[fn], ds, is_on))
-        finally:
-            ds.close()
-    events = find_events(scans, method=method, **(method_kwargs or {}))
-    if events_out is not None:
-        events.to_csv(events_out, index=False)
-    return events, scans

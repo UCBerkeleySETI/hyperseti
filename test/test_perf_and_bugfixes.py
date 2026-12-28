@@ -180,7 +180,8 @@ def test_fused_smear_max_and_extent_matches_unfused(boxcar_size, smear):
 
 
 def test_adjust_auto_gulp_size_across_channelizations():
-    from hyperseti.pipeline import _adjust_auto_gulp_size, plan_gulps
+    from hyperseti.pipeline.gulps import _adjust_auto_gulp_size
+    from hyperseti.pipeline import plan_gulps
 
     # BL HSR-Rev2A (2^20), HSR-Rev1A (1033216), HSR-Rev1B (999424) -> 4 gulps/CC instead of 5
     for nfpc in (1048576, 1033216, 999424):
@@ -200,7 +201,7 @@ def test_adjust_auto_gulp_size_across_channelizations():
 
 
 def test_format_hit_summary():
-    from hyperseti.findET import format_hit_summary
+    from hyperseti.cli.findET import format_hit_summary
 
     empty = pd.DataFrame(columns=['f_start', 'drift_rate', 'snr'])
     assert format_hit_summary(empty, out='hits.csv') == 'No hits found -> hits.csv'

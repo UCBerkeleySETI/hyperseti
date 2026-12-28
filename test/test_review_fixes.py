@@ -10,7 +10,7 @@ from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.utils.drift import drift_offsets, drift_to_shift
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
 from hyperseti.utils.gpu import HAS_CUPY
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io import resolve_config
 from hyperseti.io.hit_db import HitDatabase, generate_metadata
 from hyperseti.processing.preprocess import normalize

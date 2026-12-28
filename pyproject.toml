@@ -45,10 +45,10 @@ capnp = ["pycapnp>=2.0"]              # seticore .hits (Cap'n Proto) output
 mcp = ["mcp>=2.4"]                    # hyperseti-mcp server for AI agents (see AGENTS.md)
 
 [project.scripts]
-findET = "hyperseti.findET:cmd_tool"
-tsdat = "hyperseti.tsdat:cmd_tool"
-hsconvert = "hyperseti.convert:cmd_tool"
-hyperseti_check_config = "hyperseti.check_config:cmd_tool"
+findET = "hyperseti.cli.findET:cmd_tool"
+tsdat = "hyperseti.cli.tsdat:cmd_tool"
+hsconvert = "hyperseti.cli.convert:cmd_tool"
+hyperseti_check_config = "hyperseti.cli.check_config:cmd_tool"
 hyperseti_convert_hitdb = "hyperseti.io.hit_db:cmd_convert"
 hyperseti-mcp = "hyperseti.mcp_server:main"
 

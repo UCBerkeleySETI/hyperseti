@@ -269,7 +269,7 @@ DAT_COLUMNS = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corre
 def write_dat_header(fh: IO[str], file_id: str, source_name: str, tstart: float, ra_str: str, dec_str: str,
                      tsamp: float, foff_mhz: float, max_drift_rate: float, obs_length: float,
                      extra_columns: bool = False) -> None:
-    """ Write the turboSETI .dat header (shared with hyperseti.tsdat)
+    """ Write the turboSETI .dat header (shared with hyperseti.cli.tsdat)
 
     Args:
         fh (IO[str]): open text file to write to.

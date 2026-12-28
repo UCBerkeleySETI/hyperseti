@@ -10,7 +10,7 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.cadence import CadenceResult, HDBSCANEventSearch, Scan, check_cadence, find_et_cadence, find_events
-from hyperseti.cadence_cluster import cluster_tracks_hdbscan, find_frequency_combs
+from hyperseti.cadence.cluster import cluster_tracks_hdbscan, find_frequency_combs
 from hyperseti.processing.classification import classify_hits, load_catalog
 from hyperseti.processing.hitsearch import harvest_comb_teeth
 from hyperseti.core.data_array import from_metadata
@@ -116,7 +116,7 @@ def test_hdbscan_epsilon_merge_does_not_crash():
 
 def test_labels_from_tree_merges_below_epsilon():
     """Two tight pairs 1 apart, far from a third: epsilon joins the pairs but not the third."""
-    from hyperseti.cadence_cluster import _hdbscan_labels, _labels_from_tree, _make_hdbscan
+    from hyperseti.cadence.cluster import _hdbscan_labels, _labels_from_tree, _make_hdbscan
     X = np.array([[0.0], [0.1], [1.1], [1.2], [50.0], [50.1]])
     kw = dict(metric='euclidean', min_cluster_size=2, min_samples=2, allow_single_cluster=True)
     tree = _make_hdbscan(cluster_selection_epsilon=0.0, **kw).fit(X)._single_linkage_tree_

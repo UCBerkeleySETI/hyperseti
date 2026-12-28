@@ -204,9 +204,9 @@ Both stages are enabled by default in `DEFAULT_CONFIG` (`hyperseti/config.py` an
 
 Code, catalogues, and automated tests live in the `hyperseti` repository:
 
-- Stage 1 comb blanking: `hyperseti/processing/hitsearch/comb.py`, integrated in `hyperseti/pipeline.py`, tested in `test/test_comb_blanking.py` (6 CPU unit tests and 4 GPU integration tests).
+- Stage 1 comb blanking: `hyperseti/processing/hitsearch/comb.py`, integrated in `hyperseti/pipeline/gulp_pipeline.py`, tested in `test/test_comb_blanking.py` (6 CPU unit tests and 4 GPU integration tests).
 - Stage 2 grouping, morphology, and carrier matching: `hyperseti/processing/classification/classify.py`, bundled catalogues `hyperseti/processing/classification/catalogs/satellites.yaml` and `hyperseti/processing/classification/catalogs/spacecraft.yaml`, tested in `test/test_classify.py` (6 CPU tests and 1 Voyager 1 GPU test).
-- Schema and configuration support: `hyperseti/config.py`, `hyperseti/config_schema.yml`, `hyperseti/check_config.py`, `hyperseti/io/hit_db_schema.yml`, and `docs/usage/config.ipynb`.
+- Schema and configuration support: `hyperseti/config/`, `hyperseti/cli/check_config.py`, `hyperseti/io/hit_db_schema.yml`, and `docs/usage/config.ipynb`.
 
 ## 7. Conclusions
 
@@ -214,7 +214,7 @@ Combining drift-cluster-triggered 1D GPU autocorrelation, local-neighbour lattic
 
 Further work would require:
 
-1. Component-span-aware ON/OFF cadence matching in `hyperseti/cadence.py` so collapsed combs whose brightest tooth shifts between scans still veto across a cadence.
+1. Component-span-aware ON/OFF cadence matching in `hyperseti/cadence/` so collapsed combs whose brightest tooth shifts between scans still veto across a cadence.
 2. Optional `screening.py` rule predicates on `signal_class` and `rfi_source` so telescope rule files can filter confirmed RFI classes directly.
 3. Expanded site-specific carrier catalogues (for example, `gbt_carriers.yaml` and Parkes/MeerKAT local combs) validated against multi-band survey observations.
 

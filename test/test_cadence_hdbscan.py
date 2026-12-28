@@ -5,7 +5,7 @@ import pytest
 
 from hyperseti.cadence import (Scan, HDBSCANEventSearch, find_events, get_event_search, parse_cadence,
                                midpoint_frequency_diff, find_frequency_combs)
-from hyperseti.cadence_cluster import pairwise_track_distance
+from hyperseti.cadence.cluster import pairwise_track_distance
 
 DF = 2.79       # Hz
 DT = 18.0       # s

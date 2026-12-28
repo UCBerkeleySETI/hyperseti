@@ -19,13 +19,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-from .utils.lazy import pyplot as plt   # imported on first use
+from ..utils.lazy import pyplot as plt   # imported on first use
 
-from .core.data_array import DataArray
-from .observation.coarse_channel import gulp_channel_offset
-from .utils.gpu import to_numpy
-from .utils.log import get_logger
-from .utils.stats import MAD_TO_STD
+from ..core.data_array import DataArray
+from ..observation.coarse_channel import gulp_channel_offset
+from ..utils.gpu import to_numpy
+from ..utils.log import get_logger
+from ..utils.stats import MAD_TO_STD
 
 logger = get_logger('hyperseti.plotting')
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-    from .cadence import Scan
+    from ..cadence import Scan
 
 VALID_XAXES = ('channel', 'channel_offset', 'frequency', 'frequency_mhz')
 VALID_YAXES = ('driftrate', 'driftidx', 'timestep', 'time_elapsed')
@@ -928,7 +928,7 @@ def _read_event_cutout(scan: Scan, f_lo: float, f_hi: float, data_dir: str | os.
     if chan_hi <= chan_lo:
         return None
 
-    from .io.load_data import load_data
+    from ..io.load_data import load_data
     ds = data_array if data_array is not None else load_data(scan.resolve_path(data_dir))
     try:
         cutout = ds.sel({'frequency': slice(chan_lo, chan_hi)}, space='cpu')
@@ -1290,7 +1290,7 @@ def plot_screening_summary(hits: pd.DataFrame, figsize: tuple[float, float] = (1
     Raises:
         ValueError: If the ``screen_pass`` or ``screen_flags`` column is missing.
     """
-    from .processing.screening import SCREEN_FLAGS
+    from ..processing.screening import SCREEN_FLAGS
 
     if 'screen_pass' not in hits.columns or 'screen_flags' not in hits.columns:
         raise ValueError("plot_screening_summary requires 'screen_pass' and 'screen_flags' columns (run screen_hits first)")

@@ -11,13 +11,13 @@ import pytest
 
 import hyperseti
 from hyperseti.cadence import CadenceResult, Scan
-from hyperseti.findET import cmd_tool as findet_cmd
+from hyperseti.cli.findET import cmd_tool as findet_cmd
 from hyperseti.utils.gpu import HAS_CUPY
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io.hit_db import HitDatabase
-from hyperseti.io.load_config import CONFIG_PRESETS, default_config, resolve_config
-from hyperseti.plotting import (plot_cadence_diagnostics, plot_hit_summary, plot_hits, plot_screening_summary,
-                                plot_waterfall_and_dedopp)
+from hyperseti.config import CONFIG_PRESETS, default_config, resolve_config
+from hyperseti.viz import (plot_cadence_diagnostics, plot_hit_summary, plot_hits, plot_screening_summary,
+                           plot_waterfall_and_dedopp)
 
 from .test_stage2_cpu import _make_hits_df, _make_synthetic_h5
 

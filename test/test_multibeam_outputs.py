@@ -108,7 +108,7 @@ def test_write_dat_uncorrected_with_one_warning(tmp_path, sky_coord, tel):
 
 
 def test_tsdat_reuses_write_dat(tmp_path):
-    from hyperseti.tsdat import cmd_tool
+    from hyperseti.cli.tsdat import cmd_tool
     h5_path = tmp_path / 'obs.h5'
     with h5py.File(h5_path, 'w') as h5:
         ds = h5.create_dataset('data', data=np.zeros((N_T, 1, 512), dtype='float32'))

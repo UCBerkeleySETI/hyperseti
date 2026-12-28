@@ -14,13 +14,13 @@ import pytest
 from astropy import units as u
 
 from hyperseti.cadence import CadenceResult, Scan, check_cadence
-from hyperseti.cadence_cluster import cluster_tracks_hdbscan, find_frequency_combs
+from hyperseti.cadence.cluster import cluster_tracks_hdbscan, find_frequency_combs
 from hyperseti.config import CONFIG_PRESETS, default_config, load_config, merge_config
 from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.utils.log import get_logger, set_log_level
-from hyperseti.plotting import plot_cadence_diagnostics, plot_event, plot_screening_summary, plot_spectrum
+from hyperseti.viz import plot_cadence_diagnostics, plot_event, plot_screening_summary, plot_spectrum
 from hyperseti.observation.telescopes import _extract_tel_ids
 from hyperseti.processing.screening import load_rules, multibeam_coincidence, screen_hits
 
@@ -72,20 +72,16 @@ def test_config_overrides_and_yaml_validation(tmp_path):
     with pytest.raises(ValueError):
         load_config(list_yml)
 
-    # Compatibility shim re-exports the same objects
-    from hyperseti.io import load_config as io_load_config_fn
-    load_config_mod = importlib.import_module('hyperseti.io.load_config')
-    assert load_config_mod.load_config is load_config
-    assert load_config_mod.CONFIG_PRESETS is CONFIG_PRESETS
-    assert callable(io_load_config_fn)
+    # hyperseti.io re-exports the same objects
+    import hyperseti.io as hio
+    assert hio.load_config is load_config
+    assert hio.CONFIG_PRESETS is CONFIG_PRESETS
 
 
 def test_io_submodule_shadowing_prevented():
     import hyperseti.io as hio
     importlib.import_module('hyperseti.io.load_data')
-    importlib.import_module('hyperseti.io.load_config')
     assert callable(hio.load_data)
-    assert callable(hio.load_config)
 
 
 def test_log_level_case_insensitive_and_lazy_propagation():

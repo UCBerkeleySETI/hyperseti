@@ -9,7 +9,7 @@ from hyperseti.processing.preprocess.flagging.kurtosis import sk_flag
 from hyperseti.processing.hitsearch import hitsearch
 from hyperseti.processing.dedoppler import dedoppler
 from hyperseti.io import from_h5
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 
 import setigen as stg
 from astropy import units as u

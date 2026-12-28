@@ -9,16 +9,16 @@ import numpy as np
 import pandas as pd
 from astropy import units as u
 
-from .utils.lazy import pyplot as plt   # imported on first use
-from .observation.coarse_channel import gulp_channel_offset
-from .config import none_if_auto
-from .core.data_array import DataArray
-from .utils.drift import calc_delta_dd
-from .processing.dedoppler import dedoppler_cpu
-from .utils.gpu import HAS_CUPY, as_gpu, to_numpy
-from .utils.log import get_logger
+from ..utils.lazy import pyplot as plt   # imported on first use
+from ..observation.coarse_channel import gulp_channel_offset
+from ..config import none_if_auto
+from ..core.data_array import DataArray
+from ..utils.drift import calc_delta_dd
+from ..processing.dedoppler import dedoppler_cpu
+from ..utils.gpu import HAS_CUPY, as_gpu, to_numpy
+from ..utils.log import get_logger
 from .plotting import bool_column
-from .processing.screening import describe_flags, screen_hits
+from ..processing.screening import describe_flags, screen_hits
 
 logger = get_logger('hyperseti.hit_browser')
 
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
 
-    from .io.hit_db import HitDatabase
+    from ..io.hit_db import HitDatabase
 
 
 def _check_plot(plot: str) -> None:
@@ -298,7 +298,7 @@ class HitBrowser(object):
             overwrite (bool): Replace obs_id if it already exists in the database.
         """
         if isinstance(db, (str, os.PathLike)):
-            from .io.hit_db import HitDatabase  # Avoid circular import
+            from ..io.hit_db import HitDatabase  # Avoid circular import
             with HitDatabase(db, mode=mode) as open_db:
                 self.to_db(open_db, obs_id, overwrite=overwrite)
             return
@@ -333,7 +333,7 @@ class HitBrowser(object):
                 Corrected_Frequency. ``None`` means ``config['output']['rest_frame']``
                 if a config is attached, else 'barycentric'.
         """
-        from .io.hit_writers import write_dat
+        from ..io.hit_writers import write_dat
         if max_drift_rate is None and self.config is not None:
             max_drift_rate = self.config.get('dedoppler', {}).get('max_dd', None)
         if rest_frame is None:
@@ -353,7 +353,7 @@ class HitBrowser(object):
             normalized (bool): Store normalised cutouts (see ``write_stamps``).
             all_beams (bool): Store every beam, not only the hit's beam.
         """
-        from .io.stamps import write_stamps
+        from ..io.stamps import write_stamps
         write_stamps(self.hit_table, self.data_array, os.fspath(filename), padding=padding,
                      normalized=normalized, all_beams=all_beams)
 
@@ -366,7 +366,7 @@ class HitBrowser(object):
             stamp_margin (int): Channels of margin around each hit in its stamp.
             include_data (bool): Include the filterbank stamp data.
         """
-        from .io.hit_writers import write_hits_capnp
+        from ..io.hit_writers import write_hits_capnp
         write_hits_capnp(
             self.hit_table, os.fspath(filename), self.data_array,
             stamp_margin=stamp_margin, include_data=include_data,
@@ -435,9 +435,9 @@ class HitBrowser(object):
         data_sel = self.data_array.sel({'frequency': slice(chan0, chanX)}, space=space)
 
         if apply_preprocessing:
-            from .processing.preprocess import normalize, normalize_cutout
+            from ..processing.preprocess import normalize, normalize_cutout
 
-            from .config import migrate_config
+            from ..config import migrate_config
             # Stored configs may predate the current layout; migrate quietly
             norm_conf = migrate_config(self.config or {}, warn=False).get('preprocess', {}).get('normalize', {})
             bp_conf = norm_conf.get('bandpass', {})
@@ -532,7 +532,7 @@ class HitBrowser(object):
 
         dedopp_sk = None
         if HAS_CUPY:
-            from .processing.dedoppler import dedoppler
+            from ..processing.dedoppler import dedoppler
             wide_gpu = DataArray(
                 as_gpu(wide.data), wide.dims, wide.scales, wide.attrs,
                 units=wide.units, slice_info=wide.slice_info, parent_shape=wide.parent_shape,
@@ -784,10 +784,10 @@ class HitBrowser(object):
     def plot_hits(self, **kwargs) -> tuple[Figure, Axes]:
         """Scatter plot of all hits (frequency vs drift rate, coloured by S/N).
 
-        See hyperseti.plotting.plot_hits for arguments. Returns (fig, ax).
+        See hyperseti.viz.plot_hits for arguments. Returns (fig, ax).
 
         Args:
-            ``**kwargs``: Passed to ``hyperseti.plotting.plot_hits``.
+            ``**kwargs``: Passed to ``hyperseti.viz.plot_hits``.
 
         Returns:
             (fig, ax): Matplotlib figure and axes, titled with the source name.
@@ -801,7 +801,7 @@ class HitBrowser(object):
         """Plot a 2x2 diagnostic summary dashboard for ``hit_table``.
 
         Args:
-            ``**kwargs``: Passed to ``hyperseti.plotting.plot_hit_summary``; ``title``
+            ``**kwargs``: Passed to ``hyperseti.viz.plot_hit_summary``; ``title``
                 defaults to the source name.
 
         Returns:

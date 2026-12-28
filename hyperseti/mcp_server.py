@@ -429,7 +429,7 @@ def _with_hit_index(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _load_hits(hits_path: str, obs_id: str | None) -> pd.DataFrame:
-    from hyperseti.convert import load_hit_table
+    from hyperseti.cli.convert import load_hit_table
     p = _check_path(hits_path)
     try:
         df = load_hit_table(p, obs_id=obs_id)
@@ -1006,7 +1006,7 @@ def get_config(preset: str = 'standard', config_path: str | None = None,
         valid (bool), errors (str, when invalid), flow (active pipeline stages),
         config_yaml (the resolved config) and warnings (settings that would have no effect).
     """
-    from hyperseti.check_config import flow_summary, render_template
+    from hyperseti.cli.check_config import flow_summary, render_template
     from hyperseti.config import DEFAULT_CONFIG, config_warnings
     try:
         cfg = _resolve_search_config(preset, config_path, overrides, set_values)
@@ -1031,7 +1031,7 @@ def explain_config(key: str, preset: str = 'standard') -> dict[str, Any]:
         key: Dotted config key or section name.
         preset: Preset whose current value to show (default 'standard').
     """
-    from hyperseti.check_config import Style, explain
+    from hyperseti.cli.check_config import Style, explain
     from hyperseti.config import CONFIG_PRESETS, field_types, is_schema_node, node_children, resolve_config, schema_node
 
     if preset not in CONFIG_PRESETS:
@@ -1165,7 +1165,7 @@ async def run_batch_search(paths: list[str], preset: str = 'standard',
 
     def _batch() -> dict[str, Any]:
         from hyperseti.io.hit_db import HitDatabase
-        from hyperseti.survey import iter_find_et
+        from hyperseti.pipeline import iter_find_et
 
         t0 = time.perf_counter()
         rows: list[dict[str, Any]] = []
@@ -1507,7 +1507,7 @@ async def plot_hit(hits_path: str, data_path: str | None = None, hit_index: int 
         save_path: Optional PNG path on disk (avoids returning base64 image tokens).
         overwrite: Replace an existing save_path.
     """
-    from hyperseti.hit_browser import HitBrowser
+    from hyperseti.viz import HitBrowser
     from hyperseti.io import load_data
 
     hits = _load_hits(hits_path, obs_id)
@@ -1576,7 +1576,7 @@ async def plot_spectrum(data_path: str, f_min_mhz: float | None = None,
     """
     from hyperseti.io import load_data
     from matplotlib import rcParams
-    from hyperseti.plotting import overlay_hits, plot_spectrum as _plot_spectrum
+    from hyperseti.viz import overlay_hits, plot_spectrum as _plot_spectrum
 
     data = _check_path(data_path)
     hits = _load_hits(hits_path, obs_id) if hits_path is not None else None
@@ -1638,7 +1638,7 @@ async def plot_event(events_path: str, data_paths: list[str], pattern: str = 'AB
     import pandas as pd
     from hyperseti.cadence import Scan, parse_cadence
     from hyperseti.io import load_data
-    from hyperseti.plotting import plot_event as _plot_event
+    from hyperseti.viz import plot_event as _plot_event
 
     ev_path = _check_path(events_path)
     files = [_check_path(p) for p in data_paths]
@@ -1680,7 +1680,7 @@ async def plot_summary(hits_path: str, kind: Literal['hits', 'screening'] = 'hit
         save_path: Optional PNG path on disk.
         overwrite: Replace an existing save_path.
     """
-    from hyperseti.plotting import plot_hit_summary, plot_screening_summary
+    from hyperseti.viz import plot_hit_summary, plot_screening_summary
 
     hits = _load_hits(hits_path, obs_id)
     if len(hits) == 0:
@@ -1719,7 +1719,7 @@ def convert_hits(hits_path: str, to: Literal['dat', 'hits', 'stamps'],
         obs_id: Observation in a hit database.
         overwrite: Replace an existing output file.
     """
-    from hyperseti.convert import convert
+    from hyperseti.cli.convert import convert
     data = _resolve_data_path(hits_path, data_path, obs_id)
     hits_file = _check_path(hits_path)
     if output_path is None:

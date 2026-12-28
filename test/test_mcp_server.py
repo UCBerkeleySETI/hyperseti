@@ -687,7 +687,7 @@ def test_run_search_checks_outputs_before_searching(tmp_path, monkeypatch):
 
     def _no_search(*args, **kwargs):
         raise AssertionError('searched before checking the outputs')
-    monkeypatch.setattr('hyperseti.pipeline.search_gulps', _no_search)
+    monkeypatch.setattr('hyperseti.pipeline.workers.search_gulps', _no_search)
     res = call('run_search', path=data, overrides=SEARCH, output_path=db)
     assert res.is_error and 'already holds' in res.content[0].text
     res = call('run_search', path=data, overrides=SEARCH, output_path=str(tmp_path / 'r.csv'),

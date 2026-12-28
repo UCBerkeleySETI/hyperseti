@@ -90,7 +90,7 @@ For every option, its default, and what it does, read `references/config.md`.
 
 ```python
 import hyperseti
-from hyperseti.convert import load_hit_table
+from hyperseti.cli.convert import load_hit_table
 
 hits = load_hit_table('obs.hitdb', obs_id=None)   # or a .csv; obs_id needed if the db holds several
 

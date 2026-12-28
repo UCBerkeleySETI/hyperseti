@@ -1,4 +1,4 @@
-"""CPU-only tests for hyperseti.plotting: coordinate alignment, overlays, binning and new plots."""
+"""CPU-only tests for hyperseti.viz: coordinate alignment, overlays, binning and new plots."""
 import matplotlib
 matplotlib.use("Agg")
 
@@ -11,9 +11,9 @@ import hyperseti
 from hyperseti.cadence import Scan
 from hyperseti.core.data_array import DataArray
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
-from hyperseti.hit_browser import HitBrowser
-from hyperseti.plotting import (AUTO_FBIN_MAX_COLUMNS, PlotAxes, imshow_dedopp, imshow_waterfall, overlay_hits,
-                                plot_event, plot_hits, plot_spectrum)
+from hyperseti.viz import HitBrowser
+from hyperseti.viz.plotting import AUTO_FBIN_MAX_COLUMNS
+from hyperseti.viz import PlotAxes, imshow_dedopp, imshow_waterfall, overlay_hits, plot_event, plot_hits, plot_spectrum
 
 from .test_stage2_cpu import _make_hits_df, _make_synthetic_h5
 

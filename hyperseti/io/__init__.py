@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import importlib
 
-# Pre-bind the two public functions whose names match leaf submodules so
-# importing hyperseti.io.load_data / load_config later cannot shadow them.
-from .load_config import load_config
+from ..config import load_config
+# Bound here because the function shares its submodule's name: importing
+# hyperseti.io.load_data later cannot shadow it.
 from .load_data import load_data
 
 _LAZY = {

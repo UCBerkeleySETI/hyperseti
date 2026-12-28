@@ -310,9 +310,9 @@ def test_hitdb_appends_and_multi_gpu_matches(tmp_path):
 
 @gpu
 def test_find_et_batch_and_cli(tmp_path):
-    from hyperseti.findET import cmd_tool
+    from hyperseti.cli.findET import cmd_tool
     from hyperseti.io.hit_db import HitDatabase
-    from hyperseti.survey import find_et_batch
+    from hyperseti.pipeline import find_et_batch
     from hyperseti.test_data import voyager_h5
     files = []
     for name in ('a.h5', 'b.h5'):
@@ -360,7 +360,7 @@ def test_find_et_batch_and_cli(tmp_path):
 
 @gpu
 def test_cli_cadence(tmp_path):
-    from hyperseti.findET import cmd_tool, run
+    from hyperseti.cli.findET import cmd_tool, run
     from hyperseti.test_data import voyager_h5
     files = []
     for ii in range(6):

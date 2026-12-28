@@ -6,7 +6,7 @@ import sys
 import pytest
 import yaml
 
-from hyperseti.check_config import Style, build_parser, check, render_config
+from hyperseti.cli.check_config import Style, build_parser, check, render_config
 from hyperseti.config import DEFAULT_CONFIG, merge_config
 
 
@@ -73,6 +73,6 @@ def test_style_disabled_is_identity():
 def test_check_config_exit_status_via_module(tmp_path):
     bad = tmp_path / 'bad.yaml'
     bad.write_text("pipeline:\n  n_boxcar: 0\n")
-    res = subprocess.run([sys.executable, '-m', 'hyperseti.check_config', str(bad), '--no-color'],
+    res = subprocess.run([sys.executable, '-m', 'hyperseti.cli.check_config', str(bad), '--no-color'],
                          capture_output=True, text=True)
     assert res.returncode == 1 and 'INVALID' in res.stderr

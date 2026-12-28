@@ -10,7 +10,7 @@ import setigen as stg
 import pylab as plt
 import numpy as np
 
-from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
+from hyperseti.viz import imshow_dedopp, imshow_waterfall, overlay_hits
 
 from hyperseti.test_data import voyager_h5, voyager_yaml, tmp_file, tmp_dir
 import os

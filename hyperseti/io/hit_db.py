@@ -45,7 +45,7 @@ from .hit_db_schema import get_col_schema, get_schema
 from .load_data import load_data
 
 if TYPE_CHECKING:
-    from ..hit_browser import HitBrowser
+    from ..viz import HitBrowser
 
 logger = get_logger('hyperseti.io.hit_db')
 
@@ -908,7 +908,7 @@ class HitDatabase(object):
         Raises:
             FileNotFoundError: if no data_array is given and the input file cannot be found.
         """
-        from ..hit_browser import HitBrowser
+        from ..viz import HitBrowser
 
         md = self.get_obs_metadata(obs_id)
         hit_table = self.get_obs(obs_id)

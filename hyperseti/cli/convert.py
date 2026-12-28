@@ -10,10 +10,10 @@ from argparse import ArgumentParser
 
 import pandas as pd
 
-from .io.hit_db import HitDatabase
-from .io.hit_writers import add_rest_frame_args, write_dat, write_hits_capnp
-from .io.stamps import write_stamps
-from .utils.log import get_logger
+from ..io.hit_db import HitDatabase
+from ..io.hit_writers import add_rest_frame_args, write_dat, write_hits_capnp
+from ..io.stamps import write_stamps
+from ..utils.log import get_logger
 
 logger = get_logger('hyperseti.convert')
 

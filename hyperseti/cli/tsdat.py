@@ -25,8 +25,8 @@ from argparse import ArgumentParser
 from typing import IO
 import pandas as pd
 
-from .io.hit_writers import add_rest_frame_args, format_dat_row, write_dat, write_dat_header
-from .utils.log import get_logger
+from ..io.hit_writers import add_rest_frame_args, format_dat_row, write_dat, write_dat_header
+from ..utils.log import get_logger
 
 logger = get_logger('hyperseti.tsdat')
 

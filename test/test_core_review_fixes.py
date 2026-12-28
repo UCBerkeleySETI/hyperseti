@@ -124,19 +124,21 @@ def test_companion_files_of_a_directory_output(tmp_path):
     ({'filetype_out': 'xlsx'}, 'xlsx'),
 ])
 def test_bad_options_fail_before_the_search(tmp_path, monkeypatch, options, error):
-    from hyperseti import find_et, pipeline
+    from hyperseti import find_et
+    from hyperseti.pipeline import workers
 
-    monkeypatch.setattr(pipeline, 'search_gulps', lambda *args, **kwargs: pytest.fail('searched first'))
+    monkeypatch.setattr(workers, 'search_gulps', lambda *args, **kwargs: pytest.fail('searched first'))
     with pytest.raises(ValueError, match=error):
         find_et(make_data(), filename_out=str(tmp_path / 'out'), verbose=False, **options)
 
 
 @needs_gpu
 def test_existing_observation_is_refused_before_the_search(tmp_path, monkeypatch):
-    from hyperseti import find_et, pipeline
+    from hyperseti import find_et
+    from hyperseti.pipeline import workers
 
     out = str(tmp_path / 'out.hitdb')
     find_et(make_data(), filename_out=out, obs_id='a', verbose=False)
-    monkeypatch.setattr(pipeline, 'search_gulps', lambda *args, **kwargs: pytest.fail('searched first'))
+    monkeypatch.setattr(workers, 'search_gulps', lambda *args, **kwargs: pytest.fail('searched first'))
     with pytest.raises(FileExistsError, match="'a'"):
         find_et(make_data(), filename_out=out, obs_id='a', overwrite_obs=False, verbose=False)

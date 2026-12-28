@@ -5,9 +5,8 @@ import os
 import shutil
 
 from hyperseti.io import from_fil, from_h5
-from hyperseti.pipeline import logger
-import logbook
-logger.level = logbook.WARNING
+from hyperseti.utils.log import get_logger
+get_logger('hyperseti.pipeline', level='warning')
 
 from hyperseti.test_data import voyager_h5
 

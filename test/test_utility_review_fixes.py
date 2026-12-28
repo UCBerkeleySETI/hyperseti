@@ -68,11 +68,10 @@ def test_all_lists_gpu_names_with_cupy():
 
 
 def test_logger_registry_views():
-    from hyperseti import singletons
     from hyperseti.utils import log
     logger = log.get_logger('hyperseti.test_registry_views')
     assert 'hyperseti.test_registry_views' in log.logger_name_list
-    assert any(lgr is logger for lgr in singletons.logger_list)
+    assert any(lgr is logger for lgr in log.logger_list)
 
 
 def test_no_package_file_is_ignored():

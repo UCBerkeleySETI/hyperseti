@@ -11,18 +11,15 @@ Running a search
 ----------------
 
 .. automodule:: hyperseti.pipeline
-   :members: find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, Gulp, create_kernel_managers
+   :members: find_et, find_et_batch, iter_find_et, GulpPipeline, search_gulps, plan_gulps, auto_overlap, Gulp, create_kernel_managers
 
 .. automodule:: hyperseti.config
    :members: DEFAULT_CONFIG, CONFIG_PRESETS, PRESET_CHANGES, preset_config, default_config, load_config, resolve_config, merge_config, max_boxcar
 
-.. automodule:: hyperseti.survey
-   :members: find_et_batch, iter_find_et, run_cadence
-
 .. automodule:: hyperseti.cadence
-   :members: find_et_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
+   :members: find_et_cadence, run_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
 
-.. automodule:: hyperseti.cadence_cluster
+.. automodule:: hyperseti.cadence.cluster
    :members: pairwise_track_distance, cluster_tracks_hdbscan, summarize_tracks, find_frequency_combs, prefilter_candidates, fast_group_off_tracks, cluster_track_properties_hdbscan, midpoint_frequency_diff
 
 Loading data
@@ -116,7 +113,7 @@ Pipeline stages
 Working with results
 --------------------
 
-.. automodule:: hyperseti.hit_browser
+.. automodule:: hyperseti.viz.hit_browser
    :members:
 
 .. automodule:: hyperseti.io.hit_db
@@ -137,10 +134,10 @@ Working with results
 .. automodule:: hyperseti.processing.screening.screen
    :members: screen_hits, load_rules, describe_flags, multibeam_coincidence, SCREEN_FLAGS
 
-.. automodule:: hyperseti.plotting
+.. automodule:: hyperseti.viz.plotting
    :members: PlotAxes, imshow_waterfall, imshow_dedopp, plot_spectrum, overlay_hits, plot_hits, plot_hit_summary, plot_screening_summary, plot_cadence_diagnostics, plot_waterfall_and_dedopp, plot_event
 
-.. automodule:: hyperseti.convert
+.. automodule:: hyperseti.cli.convert
    :members: load_hit_table, convert
 
 Simulation and sensitivity
@@ -173,7 +170,7 @@ Utilities
 .. automodule:: hyperseti.utils.gpu
    :members: HAS_CUPY, require_cupy, is_cupy_array, to_numpy, as_gpu, as_gpu_list, array_module
 
-.. automodule:: hyperseti.findET
+.. automodule:: hyperseti.cli.findET
    :members: run, build_parser, build_config, OUTPUT_TYPES
 
 .. autoclass:: hyperseti.kernels.kernel_manager.KernelManager

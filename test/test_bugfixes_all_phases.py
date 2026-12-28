@@ -16,7 +16,7 @@ from hyperseti.core.data_array import from_metadata
 from hyperseti.processing.dedoppler import apply_boxcar_drift, dedoppler, dedoppler_simple
 from hyperseti.utils.filter import apply_boxcar
 from hyperseti.processing.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io import from_fil
 from hyperseti.kernels.peak_finder import filter_adjacent_hits
 from hyperseti.processing.preprocess import moving_average_bandpass, normalize
@@ -24,7 +24,7 @@ from hyperseti.pipeline import GulpPipeline
 from hyperseti.processing.preprocess import block_sk
 from hyperseti.processing.hitsearch import hit_features
 from hyperseti.thirdparty import sigproc
-from hyperseti.tsdat import write_tophit_line
+from hyperseti.cli.tsdat import write_tophit_line
 
 
 DF, DT = 2.79, 18.0

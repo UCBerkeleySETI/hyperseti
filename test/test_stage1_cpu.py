@@ -19,7 +19,7 @@ from hyperseti.io import from_fil, from_h5, load_config, load_data
 from hyperseti.io.hit_writers import write_dat
 from hyperseti.utils.log import set_log_level, update_levels
 from hyperseti.thirdparty import sigproc
-from hyperseti.tsdat import write_header_lines
+from hyperseti.cli.tsdat import write_header_lines
 
 
 def _make_h5(path: Path, data: np.ndarray, source_name="TEST", with_coords: bool = True, extra_attrs: dict = None):
@@ -60,10 +60,9 @@ def _make_fil(path: Path, data: np.ndarray):
 
 def test_cpu_imports_without_cupy():
     import hyperseti
-    import hyperseti.hit_browser
     import hyperseti.io.hit_db
-    import hyperseti.plotting
     import hyperseti.utils.timing
+    import hyperseti.viz
 
     assert hasattr(hyperseti, "__version__")
     arr = np.arange(6, dtype="float32")

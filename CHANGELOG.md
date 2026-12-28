@@ -40,9 +40,18 @@ All notable changes to `hyperseti` are documented in this file.
 | `hyperseti.classify` | `hyperseti.processing.classification` |
 | `hyperseti.screening` | `hyperseti.processing.screening` |
 | `hyperseti.pipeline`: `write_hit_output`, `stamps_filename` | `hyperseti.processing.output` |
+| `hyperseti.survey`: `find_et_batch`, `iter_find_et` | `hyperseti.pipeline` |
+| `hyperseti.survey`: `run_cadence` | `hyperseti.cadence` |
+| `hyperseti.cadence_cluster` | `hyperseti.cadence.cluster` |
+| `hyperseti.plotting`, `hyperseti.hit_browser` | `hyperseti.viz` |
+| `hyperseti.findET`, `hyperseti.tsdat`, `hyperseti.convert`, `hyperseti.check_config` | `hyperseti.cli.findET`, `hyperseti.cli.tsdat`, `hyperseti.cli.convert`, `hyperseti.cli.check_config` |
+| `hyperseti.io.load_config` (module) | `hyperseti.config`; `from hyperseti.io import load_config` still works |
+| `hyperseti.singletons` | `hyperseti.utils.log` |
 
 - `hyperseti.config`: split into a subpackage (`defaults`, `schema`, `validation`, `migration`, `overrides`, `resolve`, `values`, `checks`). Public names are still imported from `hyperseti.config`. The schema file moved from `hyperseti/config_schema.yml` to `hyperseti/config/config_schema.yml`.
 - `hyperseti.processing`: the processing steps, one subpackage per section of the config (`preprocess`, `dedoppler`, `hitsearch`, `classification`, `screening`, `output`). The bundled YAML files moved with their code: `flags/` to `processing/preprocess/`, `rules/` to `processing/screening/` and `catalogs/` to `processing/classification/`. They are still used by name.
+- `hyperseti.pipeline` and `hyperseti.cadence`: split into subpackages. Public names are still imported from `hyperseti.pipeline` and `hyperseti.cadence`.
+- Command-line tools: moved to `hyperseti.cli`. The commands keep their names, but an existing editable install must be reinstalled, because its scripts point at the old modules.
 
 ### Comb blanking: members of a pack must belong to it
 

@@ -13,19 +13,20 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.cadence_cluster import (_labels_from_tree, fast_group_off_tracks, find_frequency_combs,
+from hyperseti.cadence.cluster import (_labels_from_tree, fast_group_off_tracks, find_frequency_combs,
                                        prefilter_candidates)
 from hyperseti.processing.classification import identify_rfi_sources, load_catalog
 from hyperseti.config import merge_config
 from hyperseti.core.data_array import from_metadata
-from hyperseti.findET import format_hit_summary
+from hyperseti.cli.findET import format_hit_summary
 from hyperseti.utils.gpu import HAS_CUPY
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io.hit_db import HitDatabase
 from hyperseti.io.stamps import _write_hit_table
 from hyperseti.processing.preprocess import normalize_cutout
-from hyperseti.pipeline import Gulp, _owned, resolve_runtime_config
-from hyperseti.plotting import plot_hit_summary
+from hyperseti.pipeline import Gulp, resolve_runtime_config
+from hyperseti.pipeline.gulps import _owned
+from hyperseti.viz import plot_hit_summary
 from hyperseti.thirdparty.sigproc import calc_n_ints_in_file, read_next_header_keyword, to_sigproc_keyword
 
 matplotlib.use('Agg')

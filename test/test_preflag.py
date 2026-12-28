@@ -94,7 +94,7 @@ def test_preflag_config_validation():
 
 
 def test_flow_line_shows_preflag_ranges():
-    from hyperseti.check_config import flow_summary
+    from hyperseti.cli.check_config import flow_summary
     cfg = merge_config({'preprocess': {'preflag': {'file': 'gbt_known_rfi',
                                                    'ranges': [{'f_lo': 1, 'f_hi': 2}]}}})
     assert 'preflag(edges 32, coarse; file gbt_known_rfi; 1 range)' in flow_summary(cfg)

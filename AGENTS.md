@@ -56,7 +56,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 | Path | What it holds |
 |---|---|
 | `hyperseti/__init__.py` | Public API. Most names load lazily (PEP 562); GPU-only names are in `_GPU_ONLY` |
-| `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning |
+| `hyperseti/pipeline/` | Which steps run, on what data and GPU: `search.py` (`find_et()`, the main entry point), `runtime_config.py`, `gulps.py` (gulp planning), `workers.py` (`search_gulps`), `gulp_pipeline.py` (`GulpPipeline`), `survey.py` (`find_et_batch`). Import from `hyperseti.pipeline` |
 | `hyperseti/config/` | `config_schema.yml`, `defaults.py` (`DEFAULT_CONFIG`, the `standard` preset, and `PRESET_CHANGES`), `validation.py`, `migration.py` (`migrate_config`), `overrides.py`, `resolve.py` (`resolve_config`), `checks.py` (`config_warnings`), `values.py` (`is_auto`). Import from `hyperseti.config` |
 | `hyperseti/processing/` | The processing steps, one subpackage per config section. Import from the subpackage, e.g. `from hyperseti.processing.dedoppler import dedoppler` |
 | `hyperseti/processing/preprocess/` | One module per step: `preflag.py` (with `flags/*.yaml`), `dc_spike.py`, `flagging/` (`FLAGGING_METHODS` registry: `sk`, `iqrm`, `sumthreshold`), `normalize.py` and `bandpass.py`, `blank_extrema.py`, `block_sk.py` |
@@ -68,10 +68,9 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/utils/` | Shared helpers: `gpu.py`, `log.py`, `lazy.py`, `timing.py`, `filter.py`, `drift.py` (the drift-path definition), `extent.py`, `stats.py`, `masks.py` |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
-| `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
-| `hyperseti/cadence.py`, `cadence_cluster.py` | ON/OFF cadence event search (seticore-style and HDBSCAN) |
-| `hyperseti/survey.py` | Multi-file searches (`find_et_batch`, `run_cadence`) |
-| `hyperseti/findET.py`, `convert.py`, `tsdat.py`, `check_config.py` | CLI tools |
+| `hyperseti/viz/` | `hit_browser.py` (`HitBrowser`) and `plotting.py` (work on CPU) |
+| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
+| `hyperseti/cli/` | Command-line tools: `findET.py`, `convert.py` (`hsconvert`), `tsdat.py`, `check_config.py` |
 | `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`) |
 | `docs/` | Sphinx + MyST docs; `docs/usage/` is the user guide |
 

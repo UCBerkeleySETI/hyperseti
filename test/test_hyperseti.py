@@ -14,7 +14,7 @@ import pylab as plt
 import numpy as np
 import os
 
-from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
+from hyperseti.viz import imshow_dedopp, imshow_waterfall, overlay_hits
 from hyperseti.test_data import voyager_h5, voyager_yaml, tmp_file, tmp_dir, VOYAGER_CARRIER_IDX
 
 synthetic_fil = tmp_file('synthetic.fil')
@@ -234,7 +234,7 @@ def test_find_et():
 
 def test_find_et_cmd_tool():
     try:
-        from hyperseti.findET import cmd_tool
+        from hyperseti.cli.findET import cmd_tool
 
         args = [voyager_h5, 
                 "-o", "hits.csv", 
