@@ -10,13 +10,15 @@ import pandas as pd
 from ...core.data_array import DataArray
 from ...observation.coarse_channel import get_nfpc
 from ...utils.drift import drift_denominator
-from ...utils.gpu import cp, require_cupy
+from ...utils.gpu import require_cupy
 from ...utils.log import get_logger
 
 logger = get_logger('hyperseti.hits')
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    import cupy as cp
 
     from ...kernels.peak_finder import PeakFinderMan
     from ...kernels.signal_extent import SignalExtentMan

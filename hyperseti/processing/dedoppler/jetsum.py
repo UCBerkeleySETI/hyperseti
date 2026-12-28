@@ -226,8 +226,9 @@ class JetsumMan(KernelManager):
 
     @property
     def nbytes(self) -> int:
-        """Total workspace memory in bytes, including the jetsum plan."""
-        return super().nbytes + (0 if self._plan is None else self._plan.workspace_bytes)
+        """Total workspace memory in bytes, including the jetsum plan and Lorentzian templates."""
+        lorentz = sum(k.nbytes + inv.nbytes for k, inv in self._lorentzian.values())
+        return super().nbytes + int(lorentz) + (0 if self._plan is None else self._plan.workspace_bytes)
 
     def free(self) -> None:
         """Drop the plan and the workspace buffers."""
@@ -445,12 +446,7 @@ class JetsumMan(KernelManager):
                     row = cp.where(enough, conv[0] * inv_norm[trial[sel_gpu], None]
                                    / cp.sqrt(cp.where(enough, fraction, 1.0)), 0.0)
                     above = row > float(threshold)
-                    stop = cp.minimum(max_extent, n_chan - g)
-                    first = cp.maximum(-max_extent, -g)
-                    up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
-                    eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
-                    el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
-                    edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
+                    edges[:, sel] = self._edges_from_above(above, g, max_extent, n_chan)
                 continue
             w_int = int(w)
             lo_ext, hi_ext = self.search.bank.extent
@@ -473,12 +469,7 @@ class JetsumMan(KernelManager):
                         cp.full(n, w_int, dtype=cp.int32),
                     ).reshape(len(sel), -1)
                     above = row > float(threshold)
-                    stop = cp.minimum(max_extent, n_chan - g)
-                    first = cp.maximum(-max_extent, -g)
-                    up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
-                    eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
-                    el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
-                    edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
+                    edges[:, sel] = self._edges_from_above(above, g, max_extent, n_chan)
                 continue
             # A run of w + 2 max_extent tracks per hit, without the boxcar, gives the filtered
             # row around the hit as a running sum
@@ -495,14 +486,18 @@ class JetsumMan(KernelManager):
                 cp.cumsum(snr.reshape(len(sel), -1), axis=1, dtype=cp.float64, out=total[:, 1:])
                 row = (total[:, w_int:] - total[:, :-w_int]) * gain[trial[sel_gpu], None]     # offsets -max_extent .. max_extent
                 above = row > float(threshold)
-                # First channel not above the threshold on each side, or the end of the scan
-                stop = cp.minimum(max_extent, n_chan - g)
-                first = cp.maximum(-max_extent, -g)
-                up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
-                eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
-                el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
-                edges[:, sel] = cp.asnumpy(cp.stack((el, eu)))
+                edges[:, sel] = self._edges_from_above(above, g, max_extent, n_chan)
         return edges[0], edges[1]
+
+    @staticmethod
+    def _edges_from_above(above: cp.ndarray, g: cp.ndarray, max_extent: int, n_chan: int) -> np.ndarray:
+        """First channel not above threshold on each side of ``g``, clamped to band edges."""
+        stop = cp.minimum(max_extent, n_chan - g)
+        first = cp.maximum(-max_extent, -g)
+        up, down = ~above[:, max_extent:], ~above[:, max_extent::-1]
+        eu = cp.where(up.any(axis=1), cp.minimum(up.argmax(axis=1), stop), stop)
+        el = cp.where(down.any(axis=1), cp.maximum(-down.argmax(axis=1), first), first)
+        return cp.asnumpy(cp.stack((el, eu)))
 
     def _boxcar_gain(self, width: int) -> np.ndarray:
         """S/N of a running sum of ``width`` channels, over the sum of the S/N at each channel, per trial."""

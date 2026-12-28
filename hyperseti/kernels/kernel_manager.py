@@ -75,6 +75,12 @@ class KernelManager(ABC):
         """Drop workspace buffers (CuPy's pool can then reuse the memory)."""
         self.workspace.clear()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.free()
+
     @abstractmethod
     def init(self, *args, **kwargs) -> None:
         """Allocate workspace arrays and configure ``self._grid`` / ``self._block``.
@@ -99,6 +105,6 @@ class KernelManager(ABC):
     def __del__(self) -> None:
         """Release workspace buffer references so CuPy's pool can reuse them."""
         try:
-            self.workspace.clear()
-        except AttributeError:
+            self.free()
+        except Exception:
             pass

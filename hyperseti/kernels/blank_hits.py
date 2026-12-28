@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import cupy as cp
 import numpy as np
-from .kernel_manager import KernelManager
+from .kernel_manager import KernelManager, ceil_div
 
 from ..utils.log import get_logger
 logger = get_logger('hyperseti.blanking')
@@ -108,7 +108,7 @@ class BlankHitsMan(KernelManager):
                 self._block = (1, 1, 1)
             else:
                 N_threads = min(int(N_blank), BLANK_BLOCK)
-                N_grid = (int(N_blank) + N_threads - 1) // N_threads
+                N_grid = ceil_div(N_blank, N_threads)
                 self._grid = (int(N_grid), 1, 1)
                 self._block = (int(N_threads), 1, 1)
                 logger.debug(f"BlankHitsMan: Kernel shape (grid, block) {self._grid}, {self._block}")

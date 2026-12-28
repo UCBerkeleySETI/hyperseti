@@ -35,12 +35,6 @@ Loading data
 
 .. autofunction:: hyperseti.io.from_metadata
 
-.. autofunction:: hyperseti.io.load_config
-
-.. autofunction:: hyperseti.io.default_config
-
-.. autofunction:: hyperseti.io.resolve_config
-
 .. automodule:: hyperseti.core.data_array
    :members: DataArray, split_metadata
 
@@ -89,6 +83,9 @@ Pipeline stages
 .. automodule:: hyperseti.processing.dedoppler.smearing
    :members:
 
+.. automodule:: hyperseti.processing.dedoppler.jetsum
+   :members:
+
 .. automodule:: hyperseti.processing.hitsearch.search
    :members:
 
@@ -99,6 +96,9 @@ Pipeline stages
    :members:
 
 .. automodule:: hyperseti.processing.hitsearch.blanking
+   :members:
+
+.. automodule:: hyperseti.processing.hitsearch.comb
    :members:
 
 .. automodule:: hyperseti.utils.filter
@@ -133,6 +133,9 @@ Working with results
 
 .. automodule:: hyperseti.processing.screening.screen
    :members: screen_hits, load_rules, describe_flags, multibeam_coincidence, SCREEN_FLAGS
+
+.. automodule:: hyperseti.processing.classification.classify
+   :members: classify_hits, group_components, classify_signals, identify_rfi_sources, load_catalog, SIGNAL_CLASSES, CLASSIFICATION_COLUMNS
 
 .. automodule:: hyperseti.viz.plotting
    :members: PlotAxes, imshow_waterfall, imshow_dedopp, plot_spectrum, overlay_hits, plot_hits, plot_hit_summary, plot_screening_summary, plot_cadence_diagnostics, plot_waterfall_and_dedopp, plot_event
@@ -172,6 +175,15 @@ Utilities
 
 .. automodule:: hyperseti.cli.findET
    :members: run, build_parser, build_config, OUTPUT_TYPES
+
+.. automodule:: hyperseti.cli.check_config
+   :members:
+
+.. automodule:: hyperseti.cli.tsdat
+   :members:
+
+.. automodule:: hyperseti.mcp_server
+   :members:
 
 .. autoclass:: hyperseti.kernels.kernel_manager.KernelManager
    :members:

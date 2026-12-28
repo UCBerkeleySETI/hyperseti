@@ -232,7 +232,7 @@ class _HDF5Store:
             try:
                 if h5.id.valid:
                     h5.close()
-            except Exception:
+            except (OSError, RuntimeError):
                 pass
 
     @property

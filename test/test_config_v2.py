@@ -406,7 +406,7 @@ def test_config_warnings():
     assert msgs == ["'hitsearch.boxcar_search' is disabled, so 'n_trials' has no effect"]
 
     msgs = config_warnings(merge_config({'screening': 'gbt_seticore2', 'dedoppler': {'kernel': 'dedoppler'}}))
-    assert any('blk_sk_limit' in m for m in msgs) and any('hit_sk_limit' in m for m in msgs)
+    assert any('blk_sk_limit' in m for m in msgs) and not any('hit_sk_limit' in m for m in msgs)
 
 
 # ---------------------------------------------------------------- hyperseti_check_config
@@ -453,3 +453,70 @@ def test_check_config_set_explain_template(tmp_path):
 
     status, _, err = _run(['--template', '--set', 'preprocess.normalize.bandpass.moving_average.n_iter=5'])
     assert status == 0 and 'warning:' in err and 'moving_average' in err
+
+
+# ---------------------------------------------------------------- skills/schema parity
+
+def _schema_leaf_paths(node: dict, prefix: str = '') -> list[str]:
+    paths: list[str] = []
+    for key, spec in (node.get('fields') or {}).items():
+        full = f"{prefix}.{key}" if prefix else key
+        if isinstance(spec, dict) and ('fields' in spec or 'methods' in spec):
+            paths.extend(_schema_leaf_paths(spec, full))
+        else:
+            paths.append(full)
+    for key, spec in (node.get('methods') or {}).items():
+        full = f"{prefix}.{key}" if prefix else key
+        paths.extend(_schema_leaf_paths(spec, full))
+    return paths
+
+
+def test_skill_docs_match_schemas_and_mcp():
+    import ast
+    from pathlib import Path
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[1]
+    skill_dir = repo_root / 'skills' / 'hyperseti'
+    if not skill_dir.exists():
+        pytest.skip('skills/ directory not present')
+
+    # 1. Every config_schema.yml section and leaf key appears in references/config.md
+    cfg_schema = yaml.safe_load((repo_root / 'hyperseti' / 'config' / 'config_schema.yml').read_text())
+    cfg_md = (skill_dir / 'references' / 'config.md').read_text()
+    missing_cfg = []
+    for section, node in cfg_schema['sections'].items():
+        if f"## {section}" not in cfg_md:
+            missing_cfg.append(f"section:{section}")
+        for path in _schema_leaf_paths(node, section):
+            leaf = path.split('.')[-1]
+            if f"`{leaf}`" not in cfg_md and f".{leaf}`" not in cfg_md:
+                missing_cfg.append(path)
+    assert missing_cfg == [], f"Missing config keys in skills/hyperseti/references/config.md: {missing_cfg}"
+
+    # 2. Every hit_db_schema.yml column appears in references/hit-table.md
+    hit_schema = yaml.safe_load((repo_root / 'hyperseti' / 'io' / 'hit_db_schema.yml').read_text())
+    hit_md = (skill_dir / 'references' / 'hit-table.md').read_text()
+    missing_cols = []
+    for col in hit_schema:
+        doc_name = col.replace('bX_', 'b{X}_').replace('_cY', '_c{Y}')
+        if f"`{doc_name}`" not in hit_md and f"`{col}`" not in hit_md:
+            missing_cols.append(col)
+    assert missing_cols == [], f"Missing hit columns in skills/hyperseti/references/hit-table.md: {missing_cols}"
+
+    # 3. Every @_tool registered in mcp_server.py appears in skills/hyperseti/SKILL.md
+    tree = ast.parse((repo_root / 'hyperseti' / 'mcp_server.py').read_text())
+    tool_names = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name) and dec.func.id == '_tool':
+                    name = node.name
+                    for kw in dec.keywords:
+                        if kw.arg == 'name' and isinstance(kw.value, ast.Constant):
+                            name = kw.value.value
+                    tool_names.append(name)
+    skill_md = (skill_dir / 'SKILL.md').read_text()
+    missing_tools = [t for t in tool_names if f"`{t}`" not in skill_md]
+    assert missing_tools == [], f"Missing MCP tools in skills/hyperseti/SKILL.md: {missing_tools}"
+

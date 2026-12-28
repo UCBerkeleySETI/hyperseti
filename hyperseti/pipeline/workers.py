@@ -97,6 +97,8 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
             if len(hits) > 0:
                 out.append(_annotate_gulp_hits(hits, d_arr, gulp_idx, gulp.stop - gulp.start))
     finally:
+        for km in kernel_managers.values():
+            km.free()
         if pool:
             pool.shutdown(wait=True)
     return out

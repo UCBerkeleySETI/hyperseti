@@ -11,7 +11,7 @@ from ...core.data_array import DataArray
 from ...core.dimension_scale import ArrayBasedDimensionScale
 from ...utils.drift import calc_delta_dd, drift_offsets, drift_to_shift
 from ...utils.filter import apply_boxcar
-from ...utils.gpu import array_module, cp, require_cupy, to_numpy
+from ...utils.gpu import array_module, require_cupy, to_numpy
 from ...utils.log import get_logger
 from ...utils.stats import n_accumulations, sk_offset
 from .plans import _drift_trials
@@ -20,6 +20,8 @@ from .smearing import apply_matched_filter
 logger = get_logger('hyperseti.dedoppler')
 
 if TYPE_CHECKING:
+    import cupy as cp
+
     from ...kernels.dedoppler import DedopplerMan
     from ...kernels.smear_corr import SmearCorrMan
 

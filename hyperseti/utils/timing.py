@@ -73,14 +73,14 @@ def timeme(func: Callable[..., Any]) -> Callable[..., Any]:
         if HAS_CUPY:
             try:
                 cp.cuda.Stream.null.synchronize()
-            except Exception:
+            except cp.cuda.runtime.CUDARuntimeError:
                 pass
         t1 = time.perf_counter()
         res = func(*arg, **kwargs)
         if HAS_CUPY:
             try:
                 cp.cuda.Stream.null.synchronize()
-            except Exception:
+            except cp.cuda.runtime.CUDARuntimeError:
                 pass
         tt = time.perf_counter() - t1
         time_logger.info(f"Time taken: {func.__name__}, {tt:.3f} s")

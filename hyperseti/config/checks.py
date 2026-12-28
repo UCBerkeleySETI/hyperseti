@@ -115,12 +115,9 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
             loaded = load_rules(scr['rules'])
         except (OSError, ValueError, TypeError, yaml.YAMLError):    # reported by check_config_files
             loaded = []
-        limits = _find_keys(loaded, ('blk_sk_limit', 'hit_sk_limit'))
+        limits = _find_keys(loaded, ('blk_sk_limit',))
         if 'blk_sk_limit' in limits and not (pp.get('block_sk') or {}).get('enabled'):
             out.append("screening rules use 'blk_sk_limit' but 'preprocess.block_sk' is disabled, "
-                       "so that check is skipped")
-        if 'hit_sk_limit' in limits and config.get('dedoppler', {}).get('kernel') not in ('ddsk', 'jetsum'):
-            out.append("screening rules use 'hit_sk_limit' but 'dedoppler.kernel' is not 'ddsk' or 'jetsum', "
                        "so that check is skipped")
     return out
 

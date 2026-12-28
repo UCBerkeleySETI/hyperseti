@@ -539,8 +539,8 @@ def _resolve_search_config(preset: str, config_path: str | None, overrides: dict
 @contextlib.contextmanager
 def _gpu_session(gpu_id: int | str):
     """Hold the GPU for one search, and return CuPy's cached memory to the device afterwards."""
-    import cupy as cp
-    from hyperseti.utils.gpu import as_gpu_list
+    from hyperseti.utils.gpu import as_gpu_list, require_cupy
+    cp = require_cupy("_gpu_session")
     gpu = as_gpu_list(gpu_id)[0]       # with several GPUs, the searches run in worker processes
     with _gpu_lock:
         try:
@@ -823,9 +823,9 @@ def hyperseti_status() -> dict[str, Any]:
     from hyperseti.processing.classification import SIGNAL_CLASSES
     from hyperseti.config import CONFIG_PRESETS
     from hyperseti.processing.preprocess import FLAGGING_METHODS
+    from hyperseti.utils.gpu import cp
     gpus = []
-    if hyperseti.HAS_CUPY:
-        import cupy as cp
+    if hyperseti.HAS_CUPY and cp is not None:
         try:
             for i in range(cp.cuda.runtime.getDeviceCount()):
                 name = cp.cuda.runtime.getDeviceProperties(i)['name']
