@@ -302,10 +302,11 @@ def test_find_et_voyager_grouped_as_carrier_sidebands_and_identified():
                  classification=['satellites', 'spacecraft']) as hb:
         hits = hb.hit_table.copy()
 
-    assert len(hits) == 3
-    # All 3 Voyager tones grouped into 1 component
+    # Carrier and +/-22.5 kHz sidebands; finer grids with exact smearing can also catch the faint -67.7 kHz 3rd harmonic
+    assert 3 <= len(hits) <= 4
+    # All detected Voyager tones grouped into 1 component
     assert hits['component_id'].nunique() == 1
-    assert (hits['component_n_hits'] == 3).all()
+    assert (hits['component_n_hits'] == len(hits)).all()
     assert (hits['signal_class'] == 'CARRIER_SIDEBANDS').all()
     assert float(hits.iloc[0]['component_spacing_hz']) == pytest.approx(22500.0, abs=400.0)
     assert (hits['rfi_source'] == 'VOYAGER_1_XBAND').all()

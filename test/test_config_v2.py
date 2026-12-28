@@ -438,6 +438,8 @@ def test_check_config_set_explain_template(tmp_path):
     status, out, _ = _run(['--preset', 'cadence', '--explain', 'dedoppler.plan'])
     assert status == 0
     assert 'default:  auto' in out and 'current:  optimal' in out and 'cadence: optimal' in out
+    status, out, _ = _run(['--preset', 'cadence', '--plan', 'auto', '--explain', 'dedoppler.plan'])
+    assert status == 0 and 'current:  auto' in out
     status, out, _ = _run(['--explain', 'hitsearch.iterative_blanking'])
     assert status == 0 and 'max_iter' in out and 'padding' in out
     status, _, err = _run(['--explain', 'dedoppler.nope'])

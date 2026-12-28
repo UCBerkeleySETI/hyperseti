@@ -66,7 +66,7 @@ def add_override_args(parser: Any) -> None:
                         help="S/N detection threshold.")
     parser.add_argument("--kernel", choices=["dedoppler", "ddsk", "jetsum"], default=None,
                         help="Dedoppler kernel.")
-    parser.add_argument("--plan", choices=["hybrid", "stepped", "optimal"], default=None,
+    parser.add_argument("--plan", choices=["auto", "hybrid", "stepped", "optimal"], default=None,
                         help="Drift-trial plan.")
     parser.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
     parser.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,

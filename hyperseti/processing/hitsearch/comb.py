@@ -408,14 +408,14 @@ def _temporal_template(series: np.ndarray) -> np.ndarray | None:
     return ref / norm if norm >= 1e-9 else None
 
 
-def coherent_group_mask(
+def coherent_group_labels(
     series: np.ndarray,
     channels: np.ndarray,
     max_gap_ch: float,
     min_size: int = 4,
     min_coherence: float = 0.4,
 ) -> np.ndarray:
-    """Boolean mask of the peaks that lie in a contiguous group with a shared time profile.
+    """Group ID (0, 1, ...) of each peak in a contiguous group with a shared time profile, or -1.
 
     Sharing a drift rate and being time-varying is no evidence that peaks have a common
     origin: a gulp of several MHz holds many unrelated signals, and the noise-like
@@ -423,6 +423,8 @@ def coherent_group_mask(
 
     - contiguous in frequency: the peaks are split into groups wherever neighbours are
       more than ``max_gap_ch`` apart, and groups smaller than ``min_size`` are dropped;
+    - finite in time: rows containing non-finite samples are excluded so they cannot
+      poison the group sum;
     - coherent in time: each member's drift-path series is correlated with the summed
       profile of the *other* members of its group, and the median of these correlations
       must reach ``min_coherence``. Leaving the member out of its own reference keeps
@@ -436,25 +438,46 @@ def coherent_group_mask(
         min_coherence (float): Smallest median member-to-group correlation.
 
     Returns:
-        np.ndarray: Boolean mask of length ``len(channels)``.
+        np.ndarray: int32 group label per peak (``-1`` for excluded peaks), length ``len(channels)``.
     """
     n = len(channels)
-    keep = np.zeros(n, dtype=bool)
+    labels = np.full(n, -1, dtype=np.int32)
     if n == 0:
-        return keep
+        return labels
     order = np.argsort(channels, kind='stable')
-    unit = series[order] - series[order].mean(axis=1, keepdims=True)
-    unit /= np.linalg.norm(unit, axis=1, keepdims=True) + 1e-9
+    series_ord = np.asarray(series)[order]
+    finite = np.isfinite(series_ord).all(axis=1)
     breaks = np.flatnonzero(np.diff(np.asarray(channels)[order]) > max_gap_ch) + 1
+    next_id = 0
+    min_grp = max(2, int(min_size))
     for start, stop in zip(np.r_[0, breaks], np.r_[breaks, n]):
-        if stop - start < max(2, int(min_size)):
+        ok = np.flatnonzero(finite[start:stop]) + start
+        if len(ok) < min_grp:
             continue
-        group = unit[start:stop]
+        raw = series_ord[ok]
+        group = raw - raw.mean(axis=1, keepdims=True)
+        group /= np.linalg.norm(group, axis=1, keepdims=True) + 1e-9
         others = group.sum(axis=0) - group                  # per member: the sum of all the others
         r = (group * others).sum(axis=1) / (np.linalg.norm(others, axis=1) + 1e-9)
         if np.median(r) >= min_coherence:
-            keep[order[start:stop]] = True
-    return keep
+            labels[order[ok]] = next_id
+            next_id += 1
+    return labels
+
+
+def coherent_group_mask(
+    series: np.ndarray,
+    channels: np.ndarray,
+    max_gap_ch: float,
+    min_size: int = 4,
+    min_coherence: float = 0.4,
+) -> np.ndarray:
+    """Boolean mask of the peaks that lie in a contiguous group with a shared time profile.
+
+    See ``coherent_group_labels`` for the contiguity, finiteness, and leave-one-out
+    coherence criteria.
+    """
+    return coherent_group_labels(series, channels, max_gap_ch, min_size=min_size, min_coherence=min_coherence) >= 0
 
 
 def temporal_pack_gate(
@@ -584,6 +607,68 @@ def temporal_pack_gate(
     return member, pack_tcorr, pack_med_sk
 
 
+def _group_pack_peaks(
+    data_array: DataArray,
+    dr_hz_s: float,
+    selected_pks: np.ndarray,
+    selected_snrs: np.ndarray,
+    beam_idx: int,
+    max_gap_ch: float,
+    min_size: int,
+    min_coherence: float,
+) -> list[tuple[np.ndarray, float]]:
+    """Split non-periodic pack peaks into distinct packs by frequency gap and shared time profile.
+
+    Contiguous groups separated by more than ``max_gap_ch`` stay separate combs unless their
+    group-mean time profiles correlate at least ``min_coherence`` (e.g. one bursty transmitter
+    split by a quiet notch). Returns ``(sorted_pks, group_tcorr)`` per distinct pack.
+    """
+    if len(selected_pks) < min_size:
+        return []
+    breaks = np.flatnonzero(np.diff(selected_pks) > max_gap_ch) + 1
+    slices = [
+        (selected_pks[g0:g1], selected_snrs[g0:g1])
+        for g0, g1 in zip(np.r_[0, breaks], np.r_[breaks, len(selected_pks)])
+        if g1 - g0 >= min_size
+    ]
+    if not slices:
+        return []
+    if len(slices) == 1:
+        pks0, snrs0 = slices[0]
+        return [(pks0, _estimate_pack_tcorr(data_array, dr_hz_s, pks0, snrs0, beam_idx))]
+
+    # Compute a unit-norm zero-mean time profile per contiguous group, and cluster groups
+    # whose profiles share >= min_coherence correlation (same transmitter across a gap).
+    profiles: list[np.ndarray | None] = []
+    for grp_pks, _ in slices:
+        ts, _ = _drift_path_series(data_array, dr_hz_s, grp_pks, beam_idx)
+        finite = np.isfinite(ts).all(axis=1)
+        profiles.append(_temporal_template(ts[finite]) if finite.any() else None)
+
+    clusters: list[tuple[list[np.ndarray], list[np.ndarray], np.ndarray | None]] = []
+    for (grp_pks, grp_snrs), prof in zip(slices, profiles):
+        merged = False
+        if prof is not None:
+            for c_pks, c_snrs, c_prof in clusters:
+                if c_prof is not None and float(np.dot(prof, c_prof)) >= min_coherence:
+                    c_pks.append(grp_pks)
+                    c_snrs.append(grp_snrs)
+                    merged = True
+                    break
+        if not merged:
+            clusters.append(([grp_pks], [grp_snrs], prof))
+
+    out: list[tuple[np.ndarray, float]] = []
+    for c_pks, c_snrs, _ in clusters:
+        pks_all = np.concatenate(c_pks)
+        snrs_all = np.concatenate(c_snrs)
+        order = np.argsort(pks_all, kind='stable')
+        pks_all, snrs_all = pks_all[order], snrs_all[order]
+        tcorr = _estimate_pack_tcorr(data_array, dr_hz_s, pks_all, snrs_all, beam_idx)
+        out.append((pks_all, tcorr))
+    return out
+
+
 def _estimate_pack_tcorr(data_array: DataArray, dr_hz_s: float, pks: np.ndarray,
                          row_snrs: np.ndarray, beam_idx: int) -> float:
     """Fast median inter-tooth temporal correlation for annotating periodic combs."""
@@ -706,17 +791,23 @@ def _is_same_comb(prev, f_min: float, f_max: float, spacing_hz: float,
 
     Their frequency span must overlap or adjoin that of the row, and if both are periodic,
     one spacing must be the other or up to four times it (a later pass may see every
-    n-th tooth only). A shared drift rate alone does not make two combs one.
+    n-th tooth only). For periodic combs whose tooth spacing exceeds ``max_gap_hz``,
+    adjoining teeth up to two fundamental spacings away still merge. A shared drift rate
+    alone does not make two combs one.
     """
-    gap_hz = 1e6 * max(float(prev['comb_f_min']) - f_max, f_min - float(prev['comb_f_max']), 0.0)
-    if gap_hz > max_gap_hz:
-        return False
     prev_sp = float(prev['comb_spacing_hz'])
-    if not (np.isfinite(prev_sp) and np.isfinite(spacing_hz)):
-        return True
-    low, high = sorted((prev_sp, spacing_hz))
-    multiple = int(round(high / low))
-    return multiple <= 4 and abs(high - multiple * low) <= spacing_tol_hz
+    if np.isfinite(prev_sp) and np.isfinite(spacing_hz):
+        low, high = sorted((prev_sp, spacing_hz))
+        if low <= 0.0:
+            return False
+        multiple = int(round(high / low))
+        if multiple > 4 or abs(high - multiple * low) > spacing_tol_hz:
+            return False
+        allowed_gap_hz = max(max_gap_hz, 2.0 * low)
+    else:
+        allowed_gap_hz = max_gap_hz
+    gap_hz = 1e6 * max(float(prev['comb_f_min']) - f_max, f_min - float(prev['comb_f_max']), 0.0)
+    return gap_hz <= allowed_gap_hz
 
 
 def harvest_comb_teeth(
@@ -969,144 +1060,155 @@ def harvest_comb_teeth(
             else:
                 continue
 
-            if len(selected_pks) < min_cl:
-                continue
-
-            # Check if these harvested teeth are actually the same physical burst/pack already
-            # claimed by a stronger drift cluster in this iteration (e.g. a short-duration burst
-            # whose drift rate is uncertain over several adjacent trials).
-            if any(
-                _match_channels(prev_pks, selected_pks.astype('float64'), tol=max(prev_tol, 12.0)).mean() >= 0.5
-                for prev_pks, prev_tol in iter_combs
-            ):
-                dup_pos = cl_pos[_match_channels(selected_pks, all_ch[cl_pos], tol=12.0) & ~claimed[cl_pos]]
-                claimed[dup_pos] = True
-                suppressed_indices.extend(all_index[dup_pos].tolist())
-                continue
-
-            # Assign each harvested tooth to its strongest drift row within [lo_d..hi_d]
-            sub_dd = np.asarray(to_numpy(dedopp_raw.data[row_of[lo_d]:row_of[hi_d] + 1, beam_int, selected_pks]), dtype=np.float32)
-            best_rel_d = np.argmax(sub_dd, axis=0)
-            tooth_didx = (lo_d + best_rel_d).astype('int32')
-            tooth_snrs = sub_dd[best_rel_d, np.arange(len(selected_pks))]
-
-            tooth_df = pd.DataFrame({
-                'gulp_channel_idx': selected_pks.astype('int32'),
-                'driftrate_idx': tooth_didx,
-                'beam_idx': np.full(len(selected_pks), beam_int, dtype='int32'),
-                'drift_rate': drifts[tooth_didx],
-            })
-            el, eu = get_signal_extents(
-                dedopp_raw, tooth_df.assign(driftrate_idx=row_of[tooth_didx]), threshold=extent_thresh,
-                max_extent=int(max_tooth_extent), mm=mm_extent,
-            )
-            tooth_df['extent_lower'] = el
-            tooth_df['extent_upper'] = eu
-
-            # Enforce blanked-pixel budget so comb blanking never blinds a gulp
-            if cur_blank_frac is None:
-                cur_blank_frac = float(to_numpy(blank_mask[:, beam_int, :].mean()))
-            rem_frac = max(0.0, float(max_blank_frac) - cur_blank_frac)
-            if rem_frac <= 0.0:
-                logger.debug(
-                    f"comb_blanking: beam={beam_int} dr={drifts[d0]:+.4f} Hz/s skipped "
-                    f"(blank_frac={cur_blank_frac:.2f} >= max_blank_frac={max_blank_frac:.2f})"
+            # Non-periodic dense packs can contain multiple separate coherent groups across the
+            # gulp at the same drift rate; keep unrelated packs separate while keeping subbands
+            # of one transmitter (matching time profile) together.
+            if not is_periodic and len(selected_pks) >= min_cl:
+                pk_groups = _group_pack_peaks(
+                    data_array, float(drifts[d0]), selected_pks, all_snrs[gate_mask], beam_int,
+                    max_gap_ch=float(max_pack_gap_hz) / df_abs,
+                    min_size=min_cl,
+                    min_coherence=float(min_pack_coherence),
                 )
-                continue
-            widths_ch = (np.abs(el) + np.abs(eu) + 2 * int(padding) + 1).astype(np.float64)
-            est_frac = float(widths_ch.sum()) / float(max(n_chan, 1))
-            if est_frac > rem_frac:
-                # Keep highest-S/N teeth that fit inside the remaining budget
-                order_snr = np.argsort(-tooth_snrs)
-                cum_frac = np.cumsum(widths_ch[order_snr]) / float(max(n_chan, 1))
-                n_keep = int(np.searchsorted(cum_frac, rem_frac, side='right'))
-                if n_keep < min_cl:
-                    continue
-                keep_idx = np.sort(order_snr[:n_keep])
-                tooth_df = tooth_df.iloc[keep_idx].reset_index(drop=True)
-                selected_pks = selected_pks[keep_idx]
-                tooth_snrs = tooth_snrs[keep_idx]
-                est_frac = float(widths_ch[keep_idx].sum()) / float(max(n_chan, 1))
-            cur_blank_frac += est_frac
-            tooth_parts.append(tooth_df)
-            n_combs += 1
-            mean_tsnr = float(np.mean(tooth_snrs)) if len(tooth_snrs) > 0 else 0.0
-            comb_peak_cv = float(np.std(tooth_snrs) / mean_tsnr) if mean_tsnr > 1e-9 else float('nan')
-
-            # Collapse matching cluster hits into one representative row
-            match_tol = max(12.0, 0.05 * float(per['fund_lag'])) if is_periodic else 12.0
-            cl_ch = all_ch[cl_pos]
-            on_comb = _match_channels(selected_pks, cl_ch, tol=match_tol) & ~claimed[cl_pos]
-            if not on_comb.any():
-                continue
-
-            matched_pos = cl_pos[on_comb]
-            claimed[matched_pos] = True
-            matched_labels = all_index[matched_pos].tolist()
-            matched_snrs = all_snr[matched_pos]
-            tooth_freqs = f_start_mhz + f_step_mhz * selected_pks.astype('float64')
-            comb_f_min = float(np.min(tooth_freqs))
-            comb_f_max = float(np.max(tooth_freqs))
-            comb_n = int(len(selected_pks))
-
-            # Check if an earlier iteration already emitted a collapsed comb at this beam & drift
-            merged_existing_label = None
-            if has_existing_combs:
-                ex_m = (ex_beam == beam_int) & (np.abs(ex_didx - d0) <= tol_d)
-                ex_pos = np.flatnonzero(ex_m)
-                for pos in ex_pos[np.argsort(-ex_snr[ex_pos], kind='stable')]:      # strongest first
-                    label = ex_labels[pos]
-                    row = existing_updates[label] if label in existing_updates else existing_peaks.loc[label]
-                    if _is_same_comb(row, comb_f_min, comb_f_max, spacing_hz, max_pack_gap_hz):
-                        merged_existing_label = label
-                        break
-
-            if merged_existing_label is not None:
-                # Merge residual iter >= 2 teeth into the existing comb representative
-                prev = existing_updates.get(merged_existing_label)
-                if prev is None:
-                    prev = existing_peaks.loc[merged_existing_label]
-                prev_sp = float(prev['comb_spacing_hz'])
-                prev_r = float(prev['comb_acf_r'])
-                prev_tc = float(prev['comb_tcorr'])
-                prev_cv = float(prev.get('comb_peak_cv', float('nan')))
-                new_fmin = min(float(prev['comb_f_min']), comb_f_min)
-                new_fmax = max(float(prev['comb_f_max']), comb_f_max)
-                existing_updates[merged_existing_label] = {
-                    'comb_n_teeth': np.int32(int(prev['comb_n_teeth']) + comb_n),
-                    'comb_spacing_hz': np.float32(prev_sp if np.isfinite(prev_sp) else spacing_hz),
-                    'comb_acf_r': np.float32(max(prev_r, acf_r) if np.isfinite(prev_r) else acf_r),
-                    'comb_f_min': new_fmin,
-                    'comb_f_max': new_fmax,
-                    'comb_bw_hz': abs(new_fmax - new_fmin) * 1e6,
-                    'comb_tcorr': np.float32(prev_tc if np.isfinite(prev_tc) else comb_tcorr),
-                    'comb_peak_cv': np.float32(prev_cv if np.isfinite(prev_cv) else comb_peak_cv),
-                }
-                suppressed_indices.extend(matched_labels)
             else:
-                best_pos = int(np.argmax(matched_snrs))
-                rep_label = matched_labels[best_pos]
-                rep_f = float(all_fstart[matched_pos[best_pos]])
-                comb_f_min = min(comb_f_min, rep_f)
-                comb_f_max = max(comb_f_max, rep_f)
-                rep_updates[rep_label] = {
-                    'comb_n_teeth': np.int32(comb_n),
-                    'comb_spacing_hz': np.float32(spacing_hz),
-                    'comb_acf_r': np.float32(acf_r),
-                    'comb_f_min': comb_f_min,
-                    'comb_f_max': comb_f_max,
-                    'comb_bw_hz': abs(comb_f_max - comb_f_min) * 1e6,
-                    'comb_tcorr': np.float32(comb_tcorr),
-                    'comb_peak_cv': np.float32(comb_peak_cv),
-                }
-                suppressed_indices.extend(lbl for lbl in matched_labels if lbl != rep_label)
-            iter_combs.append((selected_pks, match_tol))
+                pk_groups = [(selected_pks, comb_tcorr)] if len(selected_pks) >= min_cl else []
 
-            logger.debug(
-                f"comb_blanking: beam={beam_int} dr={drifts[d0]:+.4f} Hz/s "
-                f"({'periodic' if is_periodic else 'dense_pack'}, spacing={spacing_hz:.1f} Hz, "
-                f"acf_r={acf_r:.3f}, teeth={comb_n}, collapsed={len(matched_labels)})"
-            )
+            for grp_pks, grp_tcorr in pk_groups:
+                # Check if these harvested teeth are actually the same physical burst/pack already
+                # claimed by a stronger drift cluster in this iteration (e.g. a short-duration burst
+                # whose drift rate is uncertain over several adjacent trials).
+                if any(
+                    _match_channels(prev_pks, grp_pks.astype('float64'), tol=max(prev_tol, 12.0)).mean() >= 0.5
+                    for prev_pks, prev_tol in iter_combs
+                ):
+                    dup_pos = cl_pos[_match_channels(grp_pks, all_ch[cl_pos], tol=12.0) & ~claimed[cl_pos]]
+                    claimed[dup_pos] = True
+                    suppressed_indices.extend(all_index[dup_pos].tolist())
+                    continue
+
+                # Assign each harvested tooth to its strongest drift row within [lo_d..hi_d]
+                sub_dd = np.asarray(to_numpy(dedopp_raw.data[row_of[lo_d]:row_of[hi_d] + 1, beam_int, grp_pks]), dtype=np.float32)
+                best_rel_d = np.argmax(sub_dd, axis=0)
+                tooth_didx = (lo_d + best_rel_d).astype('int32')
+                tooth_snrs = sub_dd[best_rel_d, np.arange(len(grp_pks))]
+
+                tooth_df = pd.DataFrame({
+                    'gulp_channel_idx': grp_pks.astype('int32'),
+                    'driftrate_idx': tooth_didx,
+                    'beam_idx': np.full(len(grp_pks), beam_int, dtype='int32'),
+                    'drift_rate': drifts[tooth_didx],
+                })
+                el, eu = get_signal_extents(
+                    dedopp_raw, tooth_df.assign(driftrate_idx=row_of[tooth_didx]), threshold=extent_thresh,
+                    max_extent=int(max_tooth_extent), mm=mm_extent,
+                )
+                tooth_df['extent_lower'] = el
+                tooth_df['extent_upper'] = eu
+
+                # Enforce blanked-pixel budget so comb blanking never blinds a gulp
+                if cur_blank_frac is None:
+                    cur_blank_frac = float(to_numpy(blank_mask[:, beam_int, :].mean()))
+                rem_frac = max(0.0, float(max_blank_frac) - cur_blank_frac)
+                if rem_frac <= 0.0:
+                    logger.debug(
+                        f"comb_blanking: beam={beam_int} dr={drifts[d0]:+.4f} Hz/s skipped "
+                        f"(blank_frac={cur_blank_frac:.2f} >= max_blank_frac={max_blank_frac:.2f})"
+                    )
+                    continue
+                widths_ch = (np.abs(el) + np.abs(eu) + 2 * int(padding) + 1).astype(np.float64)
+                est_frac = float(widths_ch.sum()) / float(max(n_chan, 1))
+                if est_frac > rem_frac:
+                    # Keep highest-S/N teeth that fit inside the remaining budget
+                    order_snr = np.argsort(-tooth_snrs)
+                    cum_frac = np.cumsum(widths_ch[order_snr]) / float(max(n_chan, 1))
+                    n_keep = int(np.searchsorted(cum_frac, rem_frac, side='right'))
+                    if n_keep < min_cl:
+                        continue
+                    keep_idx = np.sort(order_snr[:n_keep])
+                    tooth_df = tooth_df.iloc[keep_idx].reset_index(drop=True)
+                    grp_pks = grp_pks[keep_idx]
+                    tooth_snrs = tooth_snrs[keep_idx]
+                    est_frac = float(widths_ch[keep_idx].sum()) / float(max(n_chan, 1))
+                cur_blank_frac += est_frac
+                tooth_parts.append(tooth_df)
+                n_combs += 1
+                mean_tsnr = float(np.mean(tooth_snrs)) if len(tooth_snrs) > 0 else 0.0
+                comb_peak_cv = float(np.std(tooth_snrs) / mean_tsnr) if mean_tsnr > 1e-9 else float('nan')
+
+                # Collapse matching cluster hits into one representative row
+                match_tol = max(12.0, 0.05 * float(per['fund_lag'])) if is_periodic else 12.0
+                cl_ch = all_ch[cl_pos]
+                on_comb = _match_channels(grp_pks, cl_ch, tol=match_tol) & ~claimed[cl_pos]
+                if not on_comb.any():
+                    continue
+
+                matched_pos = cl_pos[on_comb]
+                claimed[matched_pos] = True
+                matched_labels = all_index[matched_pos].tolist()
+                matched_snrs = all_snr[matched_pos]
+                tooth_freqs = f_start_mhz + f_step_mhz * grp_pks.astype('float64')
+                comb_f_min = float(np.min(tooth_freqs))
+                comb_f_max = float(np.max(tooth_freqs))
+                comb_n = int(len(grp_pks))
+
+                # Check if an earlier iteration already emitted a collapsed comb at this beam & drift
+                merged_existing_label = None
+                if has_existing_combs:
+                    ex_m = (ex_beam == beam_int) & (np.abs(ex_didx - d0) <= tol_d)
+                    ex_pos = np.flatnonzero(ex_m)
+                    for pos in ex_pos[np.argsort(-ex_snr[ex_pos], kind='stable')]:      # strongest first
+                        label = ex_labels[pos]
+                        row = existing_updates[label] if label in existing_updates else existing_peaks.loc[label]
+                        if _is_same_comb(row, comb_f_min, comb_f_max, spacing_hz, max_pack_gap_hz):
+                            merged_existing_label = label
+                            break
+
+                if merged_existing_label is not None:
+                    # Merge residual iter >= 2 teeth into the existing comb representative
+                    prev = existing_updates.get(merged_existing_label)
+                    if prev is None:
+                        prev = existing_peaks.loc[merged_existing_label]
+                    prev_sp = float(prev['comb_spacing_hz'])
+                    prev_r = float(prev['comb_acf_r'])
+                    prev_tc = float(prev['comb_tcorr'])
+                    prev_cv = float(prev.get('comb_peak_cv', float('nan')))
+                    new_fmin = min(float(prev['comb_f_min']), comb_f_min)
+                    new_fmax = max(float(prev['comb_f_max']), comb_f_max)
+                    existing_updates[merged_existing_label] = {
+                        'comb_n_teeth': np.int32(int(prev['comb_n_teeth']) + comb_n),
+                        'comb_spacing_hz': np.float32(prev_sp if np.isfinite(prev_sp) else spacing_hz),
+                        'comb_acf_r': np.float32(max(prev_r, acf_r) if np.isfinite(prev_r) else acf_r),
+                        'comb_f_min': new_fmin,
+                        'comb_f_max': new_fmax,
+                        'comb_bw_hz': abs(new_fmax - new_fmin) * 1e6,
+                        'comb_tcorr': np.float32(prev_tc if np.isfinite(prev_tc) else grp_tcorr),
+                        'comb_peak_cv': np.float32(prev_cv if np.isfinite(prev_cv) else comb_peak_cv),
+                    }
+                    suppressed_indices.extend(matched_labels)
+                else:
+                    best_pos = int(np.argmax(matched_snrs))
+                    rep_label = matched_labels[best_pos]
+                    rep_f = float(all_fstart[matched_pos[best_pos]])
+                    comb_f_min = min(comb_f_min, rep_f)
+                    comb_f_max = max(comb_f_max, rep_f)
+                    rep_updates[rep_label] = {
+                        'comb_n_teeth': np.int32(comb_n),
+                        'comb_spacing_hz': np.float32(spacing_hz),
+                        'comb_acf_r': np.float32(acf_r),
+                        'comb_f_min': comb_f_min,
+                        'comb_f_max': comb_f_max,
+                        'comb_bw_hz': abs(comb_f_max - comb_f_min) * 1e6,
+                        'comb_tcorr': np.float32(grp_tcorr),
+                        'comb_peak_cv': np.float32(comb_peak_cv),
+                    }
+                    suppressed_indices.extend(lbl for lbl in matched_labels if lbl != rep_label)
+                iter_combs.append((grp_pks, match_tol))
+
+                logger.debug(
+                    f"comb_blanking: beam={beam_int} dr={drifts[d0]:+.4f} Hz/s "
+                    f"({'periodic' if is_periodic else 'dense_pack'}, spacing={spacing_hz:.1f} Hz, "
+                    f"acf_r={acf_r:.3f}, teeth={comb_n}, collapsed={len(matched_labels)})"
+                )
 
         _count_drifts(drift_history, beam_int, didxs)
 

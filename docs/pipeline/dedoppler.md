@@ -1,10 +1,11 @@
 # Dedoppler
 
-Hyperseti searches for drifting signals with a brute-force dedoppler kernel that runs on the GPU. The same kernel
-can also compute the dedoppler spectral kurtosis (DDSK), which the next section describes. A third kernel,
+Hyperseti searches for drifting signals on the GPU with three dedoppler kernels. The default kernel,
 `jetsum`, uses the [ESAM](#esam) algorithm to search drift rates, Doppler smearing, and signal widths
 (boxcar or Lorentzian) together without storing a dedoppler plane; the [ESAM](#esam) and
-[jetsum kernel](#jetsum-kernel) sections describe it.
+[jetsum kernel](#jetsum-kernel) sections describe it. The `ddsk` and `dedoppler` kernels run a
+brute-force dedoppler search, with `ddsk` also computing the dedoppler spectral kurtosis (DDSK),
+which the next section describes.
 
 ```mermaid
 flowchart TD
@@ -350,7 +351,7 @@ need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier i
 
 ## Drift-rate plans
 
-The brute-force dedoppler kernel in hyperseti can search any set of drift rates; they do not have to be
+The dedoppler kernels in hyperseti can search any set of drift rates; they do not have to be
 uniformly spaced. Three drift-rate plans are available: `'hybrid'`, `'stepped'` and `'optimal'`. The default,
 `dedoppler.plan: auto`, chooses `'hybrid'` for the `jetsum` kernel and `'stepped'` for the other kernels. We recommend it for
 searches, and `'optimal'` for follow-up.
@@ -435,7 +436,7 @@ of noise alone. No such hit was brighter than S/N 6.9 with any plan.
 
 ## Comparison to turboSETI
 
-Hyperseti uses a brute-force dedoppler algorithm, whereas [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/)
+Hyperseti searches drift rates directly (with the `jetsum` ESAM kernel by default, or the brute-force `ddsk` and `dedoppler` kernels), whereas [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/)
 uses a computationally efficient [Taylor tree](https://ui.adsabs.harvard.edu/abs/1974A&AS...15..367T). That
 efficiency sounds enticing, but the Taylor tree has two drawbacks:
 
