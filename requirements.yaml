@@ -20,6 +20,7 @@ dependencies:
   - logbook
   # mcp is optional: conda install mcp to run hyperseti-mcp
   # setigen (from_setigen, injection tools) is not on conda-forge: pip install setigen
+  # jetsum (the default search kernel) is not on conda-forge: pip install jetsum
 test:
   - pytest
   - coverage

@@ -174,19 +174,14 @@ for the mathematical background and [TN-24](../technotes/24_jetsum_kernel.md) fo
 ## Jetsum kernel
 
 The `ddsk` and `dedoppler` kernels store the dedoppler plane, then filter it and search it for peaks once per
-boxcar width. With `dedoppler.kernel: jetsum`, one search covers every drift rate and boxcar width, with the
+boxcar width. With `dedoppler.kernel: jetsum`, the default, one search covers every drift rate and boxcar width, with the
 smearing correction included, and returns the best drift rate and width for each channel. It never stores the
 dedoppler plane. The search uses [jetsum](https://github.com/telegraphic/jetsum), a GPU implementation of the
 ESAM algorithm, which [technote 21](../technotes/21_esam.md) introduces.
 [Technote 24](../technotes/24_jetsum_kernel.md) explains the search in detail and gives the measurements.
-jetsum is not on PyPI, so install version 0.5.0 or later from GitHub:
+jetsum is installed with hyperseti.
 
-```bash
-pip install git+https://github.com/telegraphic/jetsum
-```
-
-The repository's pixi `gpu` environment already includes it. This config searches for signals of 1 to 32
-channels in width, corrected for smearing:
+This config searches for signals of 1 to 32 channels in width, corrected for smearing:
 
 ```yaml
 dedoppler:
@@ -241,8 +236,8 @@ FWHM in channels, and gulp overlap (`_auto_overlap`) automatically widens to cov
 
 Blanked samples are left out of both the sum and the noise of each template, so S/N stays calibrated in later blanking
 iterations and at the edges of the band. Filters with less than half of their noise variance on valid samples give 0.
-Samples that are not finite are treated as blanked. This needs a `jetsum` newer than the first 0.5.0 release; an older one
-raises an `ImportError` when the Lorentzian bank is enabled.
+Samples that are not finite are treated as blanked. A `jetsum` built from GitHub before the 0.5.0 release on PyPI may
+lack this, and then raises an `ImportError` when the Lorentzian bank is enabled.
 
 ### Choice of the best trial
 

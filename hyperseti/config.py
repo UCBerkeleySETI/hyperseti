@@ -19,7 +19,7 @@ Listen-style filterbank data without tuning:
 * the DC spike at the centre of each coarse channel is replaced when the channelisation is
   known (``enabled: 'auto'``), and silently skipped when it is not. 32 channels at each
   coarse-channel edge are preflagged.
-* the DDSK kernel is used, so every hit carries a drift-path spectral kurtosis for RFI
+* the jetsum kernel is used, so every hit carries a drift-path spectral kurtosis for RFI
   screening, with a detection threshold of S/N 20 and up to four passes of iterative
   blanking with 8 channels of padding.
 * gulps overlap by enough channels for any signal within ``max_dd`` to lie wholly inside
@@ -127,7 +127,7 @@ DEFAULT_CONFIG: dict = {
         },
     },
     'dedoppler': {
-        'kernel': 'ddsk',                # 'ddsk', 'dedoppler' or 'jetsum'
+        'kernel': 'jetsum',              # 'jetsum', 'ddsk' or 'dedoppler'
         'max_dd': 10.0,                  # Hz/s
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
         'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
