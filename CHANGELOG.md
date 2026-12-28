@@ -4,6 +4,11 @@ All notable changes to `hyperseti` are documented in this file.
 
 ## [2.0.0] (unreleased)
 
+### Comb blanking: members of a pack must belong to it
+
+- Non-periodic dense packs (`comb.temporal_pack_gate`): fixed unrelated signals being collapsed into one "comb" hit, or blanked before they were found. Any peak that varied in time could join a pack with the same drift rate from anywhere in the gulp. Candidates must now lie within `hitsearch.comb_blanking.max_pack_gap_hz` (5 kHz) of each other, and each such group must share a time profile (`min_pack_coherence`, 0.4; `comb.coherent_group_mask`). In an injection test on real L-band noise, 22 comb rows spanning 500–710 kHz became none, and recovery with the jetsum kernel at threshold 10 rose from 775 to 817 of 1080 tones, the same as with comb blanking off. Dense RFI bands now give more hits.
+- Later blanking iterations (`comb.harvest_comb_teeth`): new teeth are merged into an earlier comb hit only if their frequencies overlap or adjoin and, for periodic combs, the spacings agree. Before, a shared drift rate was enough, and the second comb had no hit of its own.
+
 ### Lorentzian matched-filter bank (`dedoppler.jetsum.lorentzian`)
 
 - Lorentzian bank search (`dedoppler.jetsum.lorentzian`, `hyperseti/kernels/jetsum_search.py`): added support for `jetsum.LorentzianPlan` to search spectrally broadened drifting signals with a bank of unit-L2 Lorentzian templates (`widths: [1, 3, 8, 20, 50, 120]`, `width_tol: 0.03`) and exact smearing-aware noise normalization (`jetsum.filter_norms`). Off by default; mutually exclusive with `hitsearch.boxcar_search`. Automatically widens gulp overlap and injection slot spacing (`max_search_width`), computes Lorentzian-matched signal extents, and appears in `hyperseti_check_config` flow output.

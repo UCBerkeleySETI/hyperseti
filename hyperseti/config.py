@@ -164,6 +164,8 @@ DEFAULT_CONFIG: dict = {
             'max_blank_frac': 0.35,
             'sk_gate': 4.0,
             'z_mod_gate': 3.0,
+            'max_pack_gap_hz': 5000.0,
+            'min_pack_coherence': 0.4,
         },
     },
     'classification': {

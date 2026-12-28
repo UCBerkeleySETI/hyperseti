@@ -588,6 +588,8 @@ class GulpPipeline(object):
             max_blank_frac=float(conf.get('max_blank_frac', 0.35)),
             sk_gate=float(conf.get('sk_gate', 4.0)),
             z_mod_gate=float(conf.get('z_mod_gate', 3.0)),
+            max_pack_gap_hz=float(conf.get('max_pack_gap_hz', 5000.0)),
+            min_pack_coherence=float(conf.get('min_pack_coherence', 0.4)),
         )
         # Combs are written to single rows below; init_comb_columns fills the others at the end
         for col in COMB_COLUMNS:

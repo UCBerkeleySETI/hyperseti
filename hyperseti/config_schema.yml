@@ -491,6 +491,21 @@ sections:
             gt: 0
             default: 3.0
             description: Normalized temporal-template projection threshold for non-periodic dense packs.
+          max_pack_gap_hz:
+            type: number
+            gt: 0
+            default: 5000.0
+            description: >-
+              Largest frequency gap (Hz) between neighbouring members of a non-periodic dense pack,
+              and between a comb row and later teeth that are merged into it.
+          min_pack_coherence:
+            type: number
+            min: 0
+            max: 1.0
+            default: 0.4
+            description: >-
+              Smallest median correlation between the time profile of a pack member and that of
+              the other members of its group.
 
   classification:
     description: >-
