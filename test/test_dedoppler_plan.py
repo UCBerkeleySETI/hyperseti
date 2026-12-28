@@ -1,4 +1,4 @@
-from hyperseti.dedoppler import plan_optimal, plan_stepped, dedoppler
+from hyperseti.dedoppler import plan_hybrid, plan_optimal, plan_stepped, dedoppler
 from hyperseti.io import from_metadata
 from astropy import units as u
 from astropy.time import Time
@@ -90,6 +90,23 @@ def test_plan_stepped_within_limits():
     assert np.array_equal(plan_stepped(N_time, 0, 0), [0])
 
 
+def test_plan_hybrid():
+    """ The step doubles at 4, 8, 16, ... channels per time sample, and the limits are included """
+    ps = plan_hybrid(16, -391, 391)
+    assert ps.dtype == np.int32 and len(ps) == 279
+    assert np.array_equal(ps, -ps[::-1])
+    for lo, hi, step in ((0, 60, 1), (60, 120, 2), (120, 240, 4), (240, 384, 8)):
+        assert np.array_equal(ps[(ps >= lo) & (ps <= hi)], np.arange(lo, hi + 1, step))
+    assert np.array_equal(ps[ps > 384], [391])
+    # Any range is a part of the full plan, plus its end points, in either order
+    for lower, upper in ((0, 391), (99, 131), (-391, -7), (-70, 263)):
+        part = plan_hybrid(16, lower, upper)
+        assert np.array_equal(part, np.union1d(ps[(ps >= lower) & (ps <= upper)], [lower, upper]))
+        assert np.array_equal(plan_hybrid(16, upper, lower), part[::-1])
+    assert np.array_equal(plan_hybrid(16, 0, 0), [0])
+    assert plan_hybrid(1, -3, 3).tolist() == [-3, -2, -1, 0, 1, 2, 3]
+
+
 def _drifting_tone(foff_hz, drift_hz_s, n_time=32, n_chan=1024, f0_chan=500):
     """ DataArray with one tone drifting at drift_hz_s (physical frequency drift) """
     d = np.zeros((n_time, 1, n_chan), dtype='float32')
@@ -101,7 +118,7 @@ def _drifting_tone(foff_hz, drift_hz_s, n_time=32, n_chan=1024, f0_chan=500):
     return from_metadata(cp.asarray(d), md)
 
 
-@pytest.mark.parametrize('plan', ['stepped', 'optimal'])
+@pytest.mark.parametrize('plan', ['stepped', 'optimal', 'hybrid'])
 @pytest.mark.parametrize('foff', [1.0, -1.0])
 def test_dedoppler_drift_range(foff, plan):
     """ dedoppler() searches exactly [min_dd, max_dd] for either sign of foff.
@@ -129,3 +146,4 @@ if __name__ == "__main__":
     test_plan_optimal()
     test_plan_stepped()
     test_plan_stepped_within_limits()
+    test_plan_hybrid()

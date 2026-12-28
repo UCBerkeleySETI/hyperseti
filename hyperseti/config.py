@@ -130,7 +130,7 @@ DEFAULT_CONFIG: dict = {
         'kernel': 'jetsum',              # 'jetsum', 'ddsk' or 'dedoppler'
         'max_dd': 10.0,                  # Hz/s
         'min_dd': 'auto',                # Hz/s ('auto': -|max_dd|)
-        'plan': 'stepped',               # 'stepped' or 'optimal'
+        'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
         'smearing_width': 'next',        # Channels summed for it: 'floor', 'nearest' or 'next' (not by 'jetsum')
         'jetsum': {                      # Used by kernel 'jetsum' only
@@ -214,6 +214,26 @@ def is_auto(val: object) -> bool:
 def none_if_auto(val: object) -> object:
     """``None`` for ``'auto'`` (or ``None``), else ``val``: for functions that take ``None`` as 'derive it'."""
     return None if is_auto(val) else val
+
+
+def drift_plan(config: dict) -> str:
+    """The drift plan of a config, with ``'auto'`` resolved from the kernel.
+
+    ``'auto'`` is ``'hybrid'`` for the ``jetsum`` kernel, which shares sums between the trials of that
+    plan. The other kernels sum every trial separately, so they get ``'stepped'``, which has about
+    half as many trials.
+
+    Args:
+        config (dict): Pipeline config; reads ``dedoppler.plan`` and ``dedoppler.kernel``.
+
+    Returns:
+        str: ``'hybrid'``, ``'stepped'`` or ``'optimal'``.
+    """
+    dd_conf = config.get('dedoppler', {})
+    plan = dd_conf.get('plan')
+    if not is_auto(plan):
+        return plan
+    return 'hybrid' if dd_conf.get('kernel') == 'jetsum' else 'stepped'
 
 
 def load_config_schema() -> dict:
@@ -1067,7 +1087,8 @@ def add_override_args(parser: Any) -> None:
                         help="S/N detection threshold.")
     parser.add_argument("--kernel", choices=["dedoppler", "ddsk", "jetsum"], default=None,
                         help="Dedoppler kernel.")
-    parser.add_argument("--plan", choices=["stepped", "optimal"], default=None, help="Drift-trial plan.")
+    parser.add_argument("--plan", choices=["hybrid", "stepped", "optimal"], default=None,
+                        help="Drift-trial plan.")
     parser.add_argument("--n-boxcar", type=int, default=None, help="Boxcar trials 2^0 .. 2^(n-1) channels.")
     parser.add_argument("--smearing-corr", dest="smearing_corr", action=BooleanOptionalAction, default=None,
                         help="Apply (or with --no-smearing-corr, skip) the Doppler smearing correction.")

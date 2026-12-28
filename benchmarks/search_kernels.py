@@ -87,7 +87,7 @@ def main() -> None:
     parser.add_argument('--n-chan', type=int, nargs='+', default=[2**20], help='channels per gulp')
     parser.add_argument('--n-beam', type=int, nargs='+', default=[1])
     parser.add_argument('--n-time', type=int, nargs='+', default=[16])
-    parser.add_argument('--plan', default='stepped', choices=['stepped', 'optimal'])
+    parser.add_argument('--plan', default='auto', choices=['auto', 'hybrid', 'stepped', 'optimal'])
     parser.add_argument('--threshold', type=float, default=20.0)
     parser.add_argument('--n-run', type=int, default=7, help='timed runs per case; 0 measures memory only')
     parser.add_argument('--json', help='also write the results to this file')

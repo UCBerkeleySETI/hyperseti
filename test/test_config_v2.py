@@ -68,7 +68,7 @@ def test_derived_defaults_are_auto():
     expected = {'observation.nfpc', 'observation.telescope', 'preprocess.dc_spike.dc_bin',
                 'preprocess.dc_spike.enabled', 'preprocess.dc_spike.n_chan',
                 'preprocess.normalize.bandpass.moving_median.window_size',
-                'preprocess.normalize.bandpass.moving_average.window_size', 'dedoppler.min_dd',
+                'preprocess.normalize.bandpass.moving_average.window_size', 'dedoppler.min_dd', 'dedoppler.plan',
                 'hitsearch.min_fdistance', 'hitsearch.burst_search.threshold',
                 'pipeline.gulp_size', 'pipeline.n_overlap',
                 'preprocess.flagging.iqrm.radius', 'preprocess.flagging.sumthreshold.window_size'}
@@ -438,7 +438,7 @@ def test_check_config_set_explain_template(tmp_path):
 
     status, out, _ = _run(['--preset', 'cadence', '--explain', 'dedoppler.plan'])
     assert status == 0
-    assert 'default:  stepped' in out and 'current:  optimal' in out and 'cadence: optimal' in out
+    assert 'default:  auto' in out and 'current:  optimal' in out and 'cadence: optimal' in out
     status, out, _ = _run(['--explain', 'hitsearch.iterative_blanking'])
     assert status == 0 and 'max_iter' in out and 'padding' in out
     status, _, err = _run(['--explain', 'dedoppler.nope'])

@@ -235,7 +235,35 @@ def plan_optimal(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarra
     return np.arange(N_dopp_upper, N_dopp_lower + 1, dtype='int32')[::-1]
 
 
-PLANS = {'optimal': plan_optimal, 'stepped': plan_stepped}
+def plan_hybrid(N_time: int, N_dopp_lower: int, N_dopp_upper: int) -> np.ndarray:
+    """Create dedoppler plan where step size doubles whenever the drift rate does.
+
+    Trials step by one channel up to a drift of 4 channels per time sample, by two channels up
+    to 8, by four up to 16, and so on. The step is therefore at most half of the smearing width.
+    With the ``jetsum`` kernel and ``exact`` smearing, trials above 2 channels per time sample
+    share most of their sums, so the plan is faster than ``plan_stepped`` although it has about
+    twice as many trials. The end points are always included.
+
+    Args:
+        N_time (int): Number of time samples.
+        N_dopp_lower (int): Shift (channels) of the first trial.
+        N_dopp_upper (int): Shift (channels) of the last trial. If below
+            ``N_dopp_lower``, the plan is returned in descending order.
+
+    Returns:
+        np.ndarray: int32 total channel shifts, one per drift trial.
+    """
+    shifts = plan_optimal(N_time, N_dopp_lower, N_dopp_upper)
+    size, n_int = np.abs(shifts.astype('int64')), drift_denominator(N_time)
+    step = np.ones_like(size)
+    while (coarser := size >= 4 * step * n_int).any():      # 2, 4, 8, ... at 4, 8, 16, ... channels per sample
+        step[coarser] *= 2
+    keep = size % step == 0
+    keep[[0, -1]] = True
+    return shifts[keep]
+
+
+PLANS = {'optimal': plan_optimal, 'stepped': plan_stepped, 'hybrid': plan_hybrid}
 
 
 def _drift_trials(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quantity | float | str | None,
@@ -311,7 +339,7 @@ def drift_grid(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quan
         data_array (DataArray): Data on the GPU, shape (time, beam_id, frequency).
         max_dd (Quantity or float): Maximum drift rate in Hz/s.
         min_dd (Quantity, float or None): Minimum drift rate in Hz/s (default ``-|max_dd|``).
-        plan (str): ``'stepped'`` or ``'optimal'``.
+        plan (str): ``'hybrid'``, ``'stepped'`` or ``'optimal'``.
 
     Returns:
         DataArray: As returned by ``dedoppler``, but its data are a read-only view of a single
@@ -345,7 +373,7 @@ def dedoppler(data_array: DataArray, max_dd: u.Quantity | float, min_dd: u.Quant
                       (``dedoppler.kernel``) accepts 'dedoppler', 'ddsk' and 'jetsum'; 'jetsum'
                       searches without this function (see ``GulpPipeline``).
         apply_smearing_corr (bool): Apply smearing boxcar correction after dedoppler.
-        plan (str): Dedoppler plan to use. One of 'optimal' or 'stepped'.
+        plan (str): Dedoppler plan to use. One of 'optimal', 'stepped' or 'hybrid'.
         mm (DedopplerMan): Optional dedoppler kernel manager to reuse; a new one is
             created if ``None``.
         mm_sc (SmearCorrMan): Optional smearing-correction kernel manager to reuse.
