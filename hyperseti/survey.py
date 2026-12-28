@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from .config import _split_config_overrides, check_config_files, on_off_configs, resolve_config
+from .config import check_config_files, on_off_configs, resolve_config
+from .config.overrides import _split_config_overrides
 from .utils.gpu import as_gpu_list
 from .utils.log import get_logger, set_pipeline_log_level
 

@@ -57,7 +57,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 |---|---|
 | `hyperseti/__init__.py` | Public API. Most names load lazily (PEP 562); GPU-only names are in `_GPU_ONLY` |
 | `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
-| `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
+| `hyperseti/config/` | `config_schema.yml`, `defaults.py` (`DEFAULT_CONFIG`, the `standard` preset, and `PRESET_CHANGES`), `validation.py`, `migration.py` (`migrate_config`), `overrides.py`, `resolve.py` (`resolve_config`), `checks.py` (`config_warnings`), `values.py` (`is_auto`). Import from `hyperseti.config` |
 | `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
 | `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`) |
 | `hyperseti/preflag.py`, `flags/*.yaml` | Preflag frequency ranges and flag files (bundled `gbt_known_rfi`) |
@@ -82,12 +82,13 @@ There are two supported ways to get a working environment. Both use the repo's o
   Sphinx uses napoleon with Google style only.
 - Logging uses logbook through `hyperseti.utils.log.get_logger('hyperseti.<module>')`. Do not
   use `print` in library code. The default handler writes to `stdout`.
-- `hyperseti/utils/`, `core/` and `observation/` must not import the search stages or the pipeline at module level.
+- `hyperseti/utils/`, `core/`, `observation/` and `config/` must not import the search stages or the pipeline at
+  module level.
   Logger names are fixed strings (`'hyperseti.<module>'`), so they do not change when a file moves.
 - Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.utils.gpu`
   (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
-- Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
-  in `config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
+- Config changes need three edits that agree: `DEFAULT_CONFIG` in `config/defaults.py`, the field
+  in `config/config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
   notebook (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
   errors. Renaming or moving a key also needs a `Move` in `LEGACY_MOVES` (or a custom step
   in `migrate_config`), so old YAML files and configs stored in hit databases still load

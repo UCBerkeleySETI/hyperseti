@@ -1,6 +1,6 @@
 # hyperseti pipeline config reference
 
-The source of truth is `hyperseti/config_schema.yml` in the installed package. Check a config
+The source of truth is `hyperseti/config/config_schema.yml` in the installed package. Check a config
 with `hyperseti_check_config <config.yaml or preset> [--changed-only]` (exit status 1 if
 invalid; `--explain KEY` describes one option, `--template` prints a commented config), or
 in Python with `hyperseti.resolve_config(...)`, which raises `ValueError` listing every

@@ -26,6 +26,8 @@ All notable changes to `hyperseti` are documented in this file.
 | `hyperseti.normalize`: `MAD_TO_STD` | `hyperseti.utils.stats` |
 | `hyperseti.flagging`: `pad_flags` | `hyperseti.utils.masks` |
 
+- `hyperseti.config`: split into a subpackage (`defaults`, `schema`, `validation`, `migration`, `overrides`, `resolve`, `values`, `checks`). Public names are still imported from `hyperseti.config`. The schema file moved from `hyperseti/config_schema.yml` to `hyperseti/config/config_schema.yml`.
+
 ### Comb blanking: members of a pack must belong to it
 
 - Non-periodic dense packs (`comb.temporal_pack_gate`): fixed unrelated signals being collapsed into one "comb" hit, or blanked before they were found. Any peak that varied in time could join a pack with the same drift rate from anywhere in the gulp. Candidates must now lie within `hitsearch.comb_blanking.max_pack_gap_hz` (5 kHz) of each other, and each such group must share a time profile (`min_pack_coherence`, 0.4; `comb.coherent_group_mask`). In an injection test on real L-band noise, 22 comb rows spanning 500–710 kHz became none, and recovery with the jetsum kernel at threshold 10 rose from 775 to 817 of 1080 tones, the same as with comb blanking off. Dense RFI bands now give more hits.

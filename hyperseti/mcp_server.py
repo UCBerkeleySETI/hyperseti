@@ -1879,7 +1879,7 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', config_path:
 @mcp.resource('hyperseti://config/schema', mime_type='application/yaml',
               description='Every pipeline config option with its type, default and meaning')
 def config_schema() -> str:
-    return resources.files('hyperseti').joinpath('config_schema.yml').read_text()
+    return resources.files('hyperseti').joinpath('config', 'config_schema.yml').read_text()
 
 
 @mcp.resource('hyperseti://config/preset/{name}', mime_type='application/yaml',

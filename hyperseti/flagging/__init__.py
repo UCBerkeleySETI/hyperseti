@@ -7,7 +7,7 @@ is flagged: shape (N_channel,) for one beam or (N_beam, N_channel), on the data'
 ``padding`` once, with ``pad_flags``.
 
 To add a method: register it here, add a block under ``methods`` of
-``preprocess.flagging`` in ``config_schema.yml`` and in ``DEFAULT_CONFIG``, and add the
+``preprocess.flagging`` in ``config/config_schema.yml`` and in ``DEFAULT_CONFIG``, and add the
 name to the ``allowed`` values of ``method``.
 """
 from __future__ import annotations
