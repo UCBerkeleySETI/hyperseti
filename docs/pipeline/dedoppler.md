@@ -412,13 +412,13 @@ of `jetsum`.
 
 To compare sensitivity, we injected 1800 tones of S/N 60 before smearing into simulated noise, at 60 drift rates up to 4 Hz/s, and searched for
 them with `jetsum`, one boxcar width and a threshold of 10. The last column counts hits in 120 gulps of 2^20 channels
-of noise alone. No such hit was brighter than S/N 7.1 with any plan.
+of noise alone. No such hit was brighter than S/N 6.9 with any plan.
 
 | Plan | Tones recovered | Mean S/N relative to `optimal` | Hits in noise above S/N 6 |
 |---|---|---|---|
-| `stepped` | 96.2% | 0.967 | 204 |
-| `hybrid` | 98.4% | 0.975 | 323 |
-| `optimal` | 99.6% | 1 | 472 |
+| `stepped` | 95.3% | 0.966 | 42 |
+| `hybrid` | 97.8% | 0.974 | 68 |
+| `optimal` | 99.2% | 1 | 82 |
 
 ## Comparison to turboSETI
 

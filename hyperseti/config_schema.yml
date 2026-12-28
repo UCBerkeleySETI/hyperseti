@@ -224,7 +224,7 @@ sections:
             type: str
             allowed: [mad, std]
             default: mad
-            description: "Estimator for (centre, spread): 'mad' (median, 1.4826 * MAD) or 'std' (mean, standard deviation)."
+            description: "Estimator for (centre, spread): 'mad' (median corrected for the skew of noise power, 1.4826 * MAD) or 'std' (mean, standard deviation)."
           bandpass:
             description: Bandpass model divided out (moving) or subtracted (poly) before the noise is estimated.
             fields:

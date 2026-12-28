@@ -247,9 +247,9 @@ The three bandpass models are:
 
 Note that some form of bandpass removal is needed in practice. Without it, the slope of the bandpass across
 a gulp adds up along high-drift paths and produces many false hits. For example, the `standard` preset with
-`max_dd=4.0` and `threshold=10` finds 10 hits in the Voyager file with the default moving-median bandpass,
-and 419 with the bandpass switched off (`bandpass=None`). With the `wideband` preset (boxcars up to 512 channels) at the default
-threshold of 20, the numbers are 5 and 272.
+`max_dd=4.0` and `threshold=10` finds 11 hits in the Voyager file with the default moving-median bandpass,
+and 220 with the bandpass switched off (`bandpass=None`). With the `wideband` preset (boxcars up to 512 channels) at the default
+threshold of 20, the numbers are 4 and 165.
 
 The window of the moving-median and moving-average models holds `n_points` data points (default 10 000), that is
 `n_points / N_time` channels, so the bandpass error is about 1/√10 000 = 1% of the noise.
@@ -272,6 +272,12 @@ The two noise estimators are:
 
 * `'mad'` (the default) uses the median and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
 * `'std'` uses the mean and standard deviation.
+
+Noise power is slightly skewed, so its mean lies above its median, and it is the mean that adds up along a
+drift path. With `'mad'`, hyperseti therefore adds the expected difference to the median. For noise averaged
+over `N_acc` spectra it is `1 / (3 √N_acc)` standard deviations, and `N_acc` follows from the measured noise.
+For GBT high-resolution data this is only 0.033, but without it noise would have a mean S/N of 0.7 along
+paths at 4 Hz/s.
 
 Normalization stores the per-channel `level` and `scale` arrays in `data_array.attrs['preprocess']`,
 together with `time_offset`, the per-integration baseline that the moving bandpasses remove (zero for the
