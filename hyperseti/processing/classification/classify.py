@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from ...observation.telescopes import _applies_mask, _extract_tel_ids
+from ...observation.telescopes import applies_mask, extract_tel_ids
 from ...utils.log import get_logger
 
 logger = get_logger('hyperseti.classify')
@@ -567,7 +567,7 @@ def identify_rfi_sources(
         return out
 
     loaded = load_catalog(catalogs)
-    tel_ids_arr, tel_valid, _ = _extract_tel_ids(out, telescope, n)
+    tel_ids_arr, tel_valid, _ = extract_tel_ids(out, telescope, n)
 
     comp_ids = out['component_id'].to_numpy(dtype='int64')
     f_min_arr = out['component_f_min'].to_numpy(dtype='float64')
@@ -586,14 +586,14 @@ def identify_rfi_sources(
     entries: list[tuple[dict, np.ndarray]] = []
     for cat in loaded:
         cat_tel = cat.get('telescope')
-        cat_mask = _applies_mask(cat_tel, tel_ids_arr, tel_valid, n)
+        cat_mask = applies_mask(cat_tel, tel_ids_arr, tel_valid, n)
         if not cat_mask.any():
             continue
         for src in cat.get('sources') or []:
             src_tel = src.get('telescope')
             if src_tel is None:
                 src_tel = cat_tel
-            mask = cat_mask if src_tel == cat_tel else _applies_mask(src_tel, tel_ids_arr, tel_valid, n)
+            mask = cat_mask if src_tel == cat_tel else applies_mask(src_tel, tel_ids_arr, tel_valid, n)
             if mask.any():
                 entries.append((src, mask))
 

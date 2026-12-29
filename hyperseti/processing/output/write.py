@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from ...core.data_array import DataArray
 
 
-def _beside_output(filename_out: str | os.PathLike, suffix: str) -> str:
+def beside_output(filename_out: str | os.PathLike, suffix: str) -> str:
     """Path of a companion to an output file: its name with the extension replaced by ``suffix``."""
     base = os.fspath(filename_out).rstrip(os.sep)       # a Parquet hit database is a directory
     return os.path.splitext(base)[0] + suffix
@@ -26,13 +26,13 @@ def _beside_output(filename_out: str | os.PathLike, suffix: str) -> str:
 
 def stamps_filename(filename_out: str | os.PathLike) -> str:
     """``<stem>.stamps.h5`` next to an output file (``hits.hitdb`` -> ``hits.stamps.h5``)."""
-    return _beside_output(filename_out, '.stamps.h5')
+    return beside_output(filename_out, '.stamps.h5')
 
 
 HIT_DATABASE_TYPES = ('hitdb', 'h5', 'hdf5', 'db')
 
 
-def _output_type(filename_out: str | os.PathLike, filetype_out: str | None = None) -> str:
+def output_type(filename_out: str | os.PathLike, filetype_out: str | None = None) -> str:
     """Output type for ``write_hit_output``: 'csv', 'dat', 'hits', 'stamps' or 'hitdb'.
 
     Raises:
@@ -50,13 +50,13 @@ def _output_type(filename_out: str | os.PathLike, filetype_out: str | None = Non
     return ftype
 
 
-def _observation_name(ds: DataArray, obs_id: str | None, input_filename: str | None) -> str:
+def observation_name(ds: DataArray, obs_id: str | None, input_filename: str | None) -> str:
     """Name of an observation in a hit database: ``obs_id``, else the input file's basename."""
     name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
     return obs_id or os.path.basename(str(name))
 
 
-def _check_new_observation(filename_out: str | os.PathLike, obs_id: str) -> None:
+def check_new_observation(filename_out: str | os.PathLike, obs_id: str) -> None:
     """Raise FileExistsError if the hit database exists and already holds ``obs_id``."""
     if not os.path.exists(filename_out):
         return
@@ -99,13 +99,13 @@ def write_hit_output(dframe: pd.DataFrame, filename_out: str | os.PathLike, ds: 
         ValueError: If ``filetype_out`` is unknown.
     """
     out_conf = config.get('output', {}) or {}
-    ftype = _output_type(filename_out, filetype_out)
+    ftype = output_type(filename_out, filetype_out)
     nfpc = none_if_auto((config.get('observation') or {}).get('nfpc'))
     if ftype == 'csv':
         dframe.to_csv(filename_out, index=False)
     elif ftype in HIT_DATABASE_TYPES:
         name = input_filename if input_filename is not None else (ds._filename or ds.attrs.get('name', 'obs'))
-        obs_id = _observation_name(ds, obs_id, input_filename)
+        obs_id = observation_name(ds, obs_id, input_filename)
         with HitDatabase(filename_out, mode='a') as db:
             if obs_id in db.list_obs():
                 if not overwrite_obs:

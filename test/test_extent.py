@@ -1,4 +1,5 @@
-from hyperseti.utils.extent import get_signal_extent, get_signal_extents
+from hyperseti.processing.hitsearch import get_signal_extents
+from hyperseti.utils.extent import get_signal_extent
 import cupy as cp
 
 def test_extent():

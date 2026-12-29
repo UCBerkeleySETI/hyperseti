@@ -101,6 +101,9 @@ Pipeline stages
 .. automodule:: hyperseti.processing.hitsearch.comb
    :members:
 
+.. automodule:: hyperseti.processing.hitsearch.extent
+   :members:
+
 .. automodule:: hyperseti.utils.filter
    :members:
 
@@ -164,6 +167,9 @@ Utilities
 .. automodule:: hyperseti.utils.extent
    :members:
 
+.. automodule:: hyperseti.utils.cutout
+   :members:
+
 .. automodule:: hyperseti.utils.stats
    :members: sk_offset, n_accumulations
 
@@ -177,6 +183,9 @@ Utilities
    :members: run, build_parser, build_config, OUTPUT_TYPES
 
 .. automodule:: hyperseti.cli.check_config
+   :members:
+
+.. automodule:: hyperseti.cli.convert_hitdb
    :members:
 
 .. automodule:: hyperseti.cli.tsdat

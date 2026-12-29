@@ -12,8 +12,7 @@ from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.processing.dedoppler import dedoppler_simple
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale
 from hyperseti.utils.gpu import HAS_CUPY, cp
-from hyperseti.processing.hitsearch import create_empty_hits_table, merge_hits
-from hyperseti.utils.extent import get_signal_extents
+from hyperseti.processing.hitsearch import create_empty_hits_table, get_signal_extents, merge_hits
 from hyperseti.utils.stats import n_accumulations
 from hyperseti.processing.screening import screen_hits
 

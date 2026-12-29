@@ -49,7 +49,7 @@ findET = "hyperseti.cli.findET:cmd_tool"
 tsdat = "hyperseti.cli.tsdat:cmd_tool"
 hsconvert = "hyperseti.cli.convert:cmd_tool"
 hyperseti_check_config = "hyperseti.cli.check_config:cmd_tool"
-hyperseti_convert_hitdb = "hyperseti.io.hit_db:cmd_convert"
+hyperseti_convert_hitdb = "hyperseti.cli.convert_hitdb:cmd_convert"
 hyperseti-mcp = "hyperseti.mcp_server:main"
 
 [project.urls]

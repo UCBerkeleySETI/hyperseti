@@ -211,7 +211,7 @@ def _apply_overrides(cfg: dict, overrides: dict) -> dict:
 _FIND_ET_ARGUMENTS = ('gulp_size', 'n_overlap')
 
 
-def _split_config_overrides(kwargs: dict) -> tuple[dict, dict]:
+def split_config_overrides(kwargs: dict) -> tuple[dict, dict]:
     """Split find_et keyword arguments into (config overrides, everything else)."""
     names = {*_OVERRIDE_PATHS, *_SHORTHAND_OVERRIDES, 'bandpass', 'poly_fit', 'screening'}
     names -= set(_FIND_ET_ARGUMENTS)

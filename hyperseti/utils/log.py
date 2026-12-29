@@ -76,6 +76,7 @@ LOG_LEVELS = {
 _loggers: dict[str, Logger] = {}         # every hyperseti logger, by name
 logger_name_list = _loggers.keys()       # live views of the registry
 logger_list = _loggers.values()
+_cli_loggers: set[str] = set()
 _default_level: int = logbook.WARNING
 _level_explicitly_set: bool = False
 _debug_names: set[str] = set()
@@ -107,7 +108,7 @@ def _initial_level_for(name: str) -> int:
     """Determine initial level for a newly created logger."""
     if _matches_debug(name, _debug_names):
         return logbook.DEBUG
-    if not _level_explicitly_set and _is_pipeline_logger(name):
+    if not _level_explicitly_set and (_is_pipeline_logger(name) or name in _cli_loggers):
         return logbook.INFO
     return _default_level
 
@@ -187,6 +188,12 @@ def get_logger(arg_name: str, level: str | int | None = None) -> Logger:
     if level is not None:
         logger.level = _resolve_level(level)
     return logger
+
+
+def get_cli_logger(arg_name: str, level: str | int | None = None) -> Logger:
+    """Return a CLI logger that defaults to INFO until ``set_log_level()`` is called."""
+    _cli_loggers.add(arg_name)
+    return get_logger(arg_name, level=level)
 
 
 def get_stage_logger(*parts: str, level: str | int | None = None) -> Logger:

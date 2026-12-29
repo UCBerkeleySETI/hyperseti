@@ -80,7 +80,7 @@ def n_accumulations(data_array: DataArray) -> int:
     return max(1, int(round(2.0 * tsamp * df)))
 
 
-def _robust_stats(x: np.ndarray | cp.ndarray, noise: str) -> tuple:
+def robust_stats(x: np.ndarray | cp.ndarray, noise: str) -> tuple:
     """Return (centre, spread) of x using 'std' (mean/std) or 'mad' (median/1.4826*MAD)."""
     xp = array_module(x)
     if noise == 'mad':

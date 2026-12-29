@@ -27,11 +27,11 @@ from .schema import (CONFIG_SCHEMA_PATH, load_config_schema, is_schema_node, nod
                      active_methods, schema_node, schema_defaults)
 from .validation import validate_config
 from .values import (AUTO, is_auto, none_if_auto, drift_plan, JETSUM_MAX_BOXCARS, boxcar_widths, max_boxcar,
-                     lorentzian_widths, max_search_width)
+                     lorentzian_widths, max_search_width, comb_blanking_active)
 
 __all__ = [
     'AUTO', 'is_auto', 'none_if_auto', 'drift_plan', 'JETSUM_MAX_BOXCARS', 'boxcar_widths', 'max_boxcar',
-    'lorentzian_widths', 'max_search_width', 'CONFIG_SCHEMA_PATH', 'load_config_schema', 'is_schema_node',
+    'lorentzian_widths', 'max_search_width', 'comb_blanking_active', 'CONFIG_SCHEMA_PATH', 'load_config_schema', 'is_schema_node',
     'node_children', 'field_types', 'method_key', 'active_methods', 'schema_node', 'schema_defaults',
     'DEFAULT_CONFIG', 'PRESET_CHANGES', 'preset_config', 'CONFIG_PRESETS', 'validate_config', 'Move',
     'LEGACY_MOVES', 'V1_MOVES', 'OBSERVATION_KEYS', 'SHORTHANDS', 'v1_bandpass_to_v2', 'migrate_config',

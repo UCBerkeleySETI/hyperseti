@@ -15,8 +15,8 @@ import numpy as np
 import pandas as pd
 
 from ..config import check_config_files, resolve_config
-from ..config.overrides import _split_config_overrides
-from ..processing.output.observations import _check_existing_obs, _check_unique_names, _obs_id, _store_hits
+from ..config.overrides import split_config_overrides
+from ..processing.output.observations import check_existing_obs, check_unique_names, obs_id, store_hits
 from ..utils.gpu import as_gpu_list
 from ..utils.log import get_logger, set_pipeline_log_level
 
@@ -102,7 +102,7 @@ def iter_find_et(filenames: list[str | os.PathLike], pipeline_config: dict | str
     if per_file_configs is not None and len(per_file_configs) != len(filenames):
         raise ValueError("per_file_configs must match filenames in length")
     default_cfg = resolve_config(pipeline_config) if per_file_configs is None else None
-    _check_unique_names(filenames, lambda fn: _per_file_output(fn, out_dir, per_file_type), 'output file')
+    check_unique_names(filenames, lambda fn: _per_file_output(fn, out_dir, per_file_type), 'output file')
     configs = per_file_configs if per_file_configs is not None else [default_cfg] * len(filenames)
     gpus = as_gpu_list(gpu_id)
     if out_dir is not None:
@@ -189,29 +189,29 @@ def find_et_batch(filenames: list[str | os.PathLike], pipeline_config: dict | st
     """
     if on_error not in ('raise', 'skip'):
         raise ValueError("on_error must be 'raise' or 'skip'")
-    overrides, find_et_kwargs = _split_config_overrides(find_et_kwargs)
+    overrides, find_et_kwargs = split_config_overrides(find_et_kwargs)
     set_values = find_et_kwargs.pop('set_values', None)
     config = resolve_config(pipeline_config, set_values=set_values, **overrides)
     check_config_files(config)
     if filename_out is not None:
-        _check_unique_names(filenames, _obs_id, 'observation')
+        check_unique_names(filenames, obs_id, 'observation')
     if overwrite_obs is None:
         overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
-    _check_existing_obs(filename_out, filenames, overwrite_obs)
+    check_existing_obs(filename_out, filenames, overwrite_obs)
     rows = []
     for res in iter_find_et(filenames, config, gpu_id=gpu_id, out_dir=out_dir,
                             per_file_type=per_file_type, on_error=on_error, **find_et_kwargs):
-        obs_id = _obs_id(res['filename'])
+        oid = obs_id(res['filename'])
         hits = res['hits']
         if filename_out is not None and hits is not None:
-            _store_hits(filename_out, res, overwrite_obs)
+            store_hits(filename_out, res, overwrite_obs)
         rows.append({
-            'filename': res['filename'], 'obs_id': obs_id,
+            'filename': res['filename'], 'obs_id': oid,
             'n_hits': len(hits) if hits is not None else np.nan,
             'max_snr': float(hits['snr'].max()) if hits is not None and len(hits) else np.nan,
             'elapsed': res['elapsed'], 'gpu': res['gpu'], 'error': res['error'],
         })
-        logger.info(f"find_et_batch: {obs_id}: {rows[-1]['n_hits']} hits in {res['elapsed']:.1f} s")
+        logger.info(f"find_et_batch: {oid}: {rows[-1]['n_hits']} hits in {res['elapsed']:.1f} s")
     order = {os.fspath(f): i for i, f in enumerate(filenames)}
     summary = pd.DataFrame(rows, columns=_SUMMARY_COLUMNS)
     if len(summary):

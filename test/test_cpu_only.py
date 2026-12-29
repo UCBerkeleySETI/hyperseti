@@ -18,53 +18,151 @@ from hyperseti.pipeline import find_et
 
 
 def test_non_kernel_modules_import_without_cupy():
-    modules = [
-        "hyperseti",
-        "hyperseti.cadence",
-        "hyperseti.cadence.cluster",
-        "hyperseti.cli.check_config",
-        "hyperseti.cli.convert",
-        "hyperseti.cli.findET",
-        "hyperseti.cli.tsdat",
-        "hyperseti.core.data_array",
-        "hyperseti.core.dimension_scale",
-        "hyperseti.io",
-        "hyperseti.io.filterbank",
-        "hyperseti.io.hdf5",
-        "hyperseti.io.hit_db",
-        "hyperseti.io.hit_db_schema",
-        "hyperseti.io.hit_writers",
-        "hyperseti.io.load_data",
-        "hyperseti.io.setigen",
-        "hyperseti.observation.barycentric",
-        "hyperseti.observation.coarse_channel",
-        "hyperseti.observation.telescopes",
-        "hyperseti.pipeline",
-        "hyperseti.processing.classification",
-        "hyperseti.processing.dedoppler",
-        "hyperseti.processing.hitsearch",
-        "hyperseti.processing.output",
-        "hyperseti.processing.preprocess",
-        "hyperseti.processing.preprocess.flagging",
-        "hyperseti.processing.preprocess.flagging.iqrm",
-        "hyperseti.processing.preprocess.flagging.kurtosis",
-        "hyperseti.processing.preprocess.flagging.sumthreshold",
-        "hyperseti.processing.screening",
-        "hyperseti.utils.drift",
-        "hyperseti.utils.extent",
-        "hyperseti.utils.filter",
-        "hyperseti.utils.gpu",
-        "hyperseti.utils.lazy",
-        "hyperseti.utils.log",
-        "hyperseti.utils.masks",
-        "hyperseti.utils.stats",
-        "hyperseti.utils.timing",
-        "hyperseti.version",
-        "hyperseti.viz",
-    ]
+    from pathlib import Path
+
+    pkg_root = Path(hyperseti.__file__).resolve().parent
+    skip = {
+        "hyperseti.processing.dedoppler.jetsum",
+        "hyperseti.mcp_server",
+        "hyperseti.test_data",
+    }
+    modules = ["hyperseti"]
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel = py_file.relative_to(pkg_root.parent).with_suffix("")
+        parts = rel.parts[:-1] if rel.parts[-1] == "__init__" else rel.parts
+        mod = ".".join(parts)
+        if mod == "hyperseti" or mod.startswith("hyperseti.kernels") or mod in skip:
+            continue
+        modules.append(mod)
+
+    assert len(modules) >= 50
     for mod in modules:
         imported = importlib.import_module(mod)
         assert imported is not None
+
+
+def test_layered_import_dag_and_cupy_boundary():
+    """Enforce package layering rules and the CuPy import boundary via static AST inspection."""
+    import ast
+    from pathlib import Path
+
+    pkg_root = Path(hyperseti.__file__).resolve().parent
+
+    def _resolve_import(mod_parts: tuple[str, ...], node: ast.AST) -> list[str]:
+        targets: list[str] = []
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                base = mod_parts[:-node.level] if node.level <= len(mod_parts) else ()
+                prefix = ".".join((*base, node.module)) if node.module else ".".join(base)
+            else:
+                prefix = node.module or ""
+            if prefix:
+                targets.append(prefix)
+                for alias in node.names:
+                    targets.append(f"{prefix}.{alias.name}")
+        return targets
+
+    def _is_type_checking_if(node: ast.AST) -> bool:
+        if not isinstance(node, ast.If):
+            return False
+        test = node.test
+        return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+            isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+        )
+
+    def _top_level_imports(tree: ast.Module) -> list[ast.AST]:
+        out: list[ast.AST] = []
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                out.append(stmt)
+            elif isinstance(stmt, ast.If) and not _is_type_checking_if(stmt):
+                for sub in (*stmt.body, *stmt.orelse):
+                    if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        out.append(sub)
+            elif isinstance(stmt, ast.Try):
+                for sub in (*stmt.body, *stmt.orelse, *stmt.finalbody):
+                    if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        out.append(sub)
+                for h in stmt.handlers:
+                    for sub in h.body:
+                        if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                            out.append(sub)
+        return out
+
+    def _runtime_nodes(node: ast.AST):
+        if _is_type_checking_if(node):
+            return
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from _runtime_nodes(child)
+
+    forbidden_top_level = {
+        "utils": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "core": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "observation": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "config": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "io": {"processing", "pipeline", "cadence", "viz", "cli"},
+        "processing": {"pipeline", "cadence", "viz", "cli"},
+    }
+    cupy_allowed = {
+        "hyperseti.utils.gpu",
+        "hyperseti.processing.dedoppler.jetsum",
+    }
+
+    layer_violations: list[str] = []
+    cupy_violations: list[str] = []
+    private_import_violations: list[str] = []
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_parts = py_file.relative_to(pkg_root.parent).with_suffix("").parts
+        is_init = rel_parts[-1] == "__init__"
+        mod_parts = rel_parts[:-1] if is_init else rel_parts
+        # For relative import resolution, package context is the directory of the file
+        pkg_parts = rel_parts[:-1]
+        mod_name = ".".join(mod_parts)
+        layer = mod_parts[1] if len(mod_parts) > 1 else ""
+        tree = ast.parse(py_file.read_text(), filename=str(py_file))
+
+        # 1. Top-level layered DAG check
+        banned = forbidden_top_level.get(layer, set())
+        if banned:
+            for stmt in _top_level_imports(tree):
+                for target in _resolve_import(pkg_parts + ("_",), stmt):
+                    tparts = target.split(".")
+                    if len(tparts) >= 2 and tparts[0] == "hyperseti" and tparts[1] in banned:
+                        layer_violations.append(f"{mod_name}:{stmt.lineno} -> {target}")
+
+        # 2. Direct runtime `cupy` import boundary
+        is_cupy_allowed = mod_name in cupy_allowed or mod_name.startswith("hyperseti.kernels")
+        if not is_cupy_allowed:
+            for node in _runtime_nodes(tree):
+                if isinstance(node, ast.Import):
+                    if any(a.name == "cupy" or a.name.startswith("cupy.") for a in node.names):
+                        cupy_violations.append(f"{mod_name}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    if node.module == "cupy" or node.module.startswith("cupy."):
+                        cupy_violations.append(f"{mod_name}:{node.lineno}")
+
+        # 3. No cross-subpackage imports of `_private` helpers
+        for node in _runtime_nodes(tree):
+            if isinstance(node, ast.ImportFrom) and node.level >= 2:
+                base = (pkg_parts + ("_",))[:-node.level]
+                target_pkg = ".".join((*base, node.module)) if node.module else ".".join(base)
+                tparts = target_pkg.split(".")
+                tlayer = tparts[1] if len(tparts) > 1 else ""
+                if tlayer and tlayer != layer:
+                    for alias in node.names:
+                        if alias.name.startswith("_"):
+                            private_import_violations.append(
+                                f"{mod_name}:{node.lineno} imports {alias.name} from {target_pkg}"
+                            )
+
+    assert layer_violations == [], f"Layering violations: {layer_violations}"
+    assert cupy_violations == [], f"Direct cupy imports outside utils.gpu/kernels/jetsum: {cupy_violations}"
+    assert private_import_violations == [], f"Cross-subpackage private imports: {private_import_violations}"
 
 
 def test_apply_boxcar_cpu():

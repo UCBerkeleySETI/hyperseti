@@ -205,8 +205,8 @@ class CadenceResult:
             ValueError: If two scans have the same file basename.
         """
         from ..io.hit_db import HitDatabase
-        from ..processing.output.observations import _check_unique_names, _obs_id
-        _check_unique_names([s.filename for s in self.scans if s.filename], _obs_id, 'observation')
+        from ..processing.output.observations import check_unique_names, obs_id
+        check_unique_names([s.filename for s in self.scans if s.filename], obs_id, 'observation')
         with HitDatabase(filename, mode=mode) as db:
             for idx, s in enumerate(self.scans):
                 obs_id = os.path.basename(s.filename) if s.filename else f"scan_{idx:02d}"

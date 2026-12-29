@@ -87,3 +87,14 @@ def max_search_width(config: dict) -> int:
     if lw is not None:
         return max(max_boxcar(config), 4 * max(lw))
     return max_boxcar(config)
+
+
+def comb_blanking_active(config: dict) -> bool:
+    """True if combs are searched for: comb blanking is part of iterative blanking."""
+    hs_conf = config.get('hitsearch', {})
+    ib_conf = hs_conf.get('iterative_blanking', {})
+    return (
+        bool(hs_conf.get('comb_blanking', {}).get('enabled', False))
+        and bool(ib_conf.get('enabled', False))
+        and int(ib_conf.get('max_iter', 4)) > 1
+    )

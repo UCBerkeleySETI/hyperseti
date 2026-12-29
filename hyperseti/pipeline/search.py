@@ -8,14 +8,14 @@ import logbook
 import pandas as pd
 import yaml
 
-from ..config import check_config_files, none_if_auto, resolve_config
+from ..config import check_config_files, comb_blanking_active, none_if_auto, resolve_config
 from ..core.data_array import DataArray
 from ..io.load_data import load_data
 from ..observation.barycentric import add_rest_frame, check_rest_frame
 from ..processing.classification import classify_hits
 from ..processing.hitsearch import init_comb_columns
-from ..processing.output import HIT_DATABASE_TYPES, stamps_filename, write_hit_output
-from ..processing.output.write import _beside_output, _check_new_observation, _observation_name, _output_type
+from ..processing.output import (HIT_DATABASE_TYPES, beside_output, check_new_observation, observation_name,
+                                 output_type, stamps_filename, write_hit_output)
 from ..processing.screening import screen_hits
 from ..utils.gpu import as_gpu_list, require_cupy
 from ..utils.log import (FILE_LOG_FORMAT, get_logger, get_stage_logger, restore_pipeline_log_levels,
@@ -23,7 +23,6 @@ from ..utils.log import (FILE_LOG_FORMAT, get_logger, get_stage_logger, restore_
 from ..utils.timing import timeme
 from ..version import HYPERSETI_VERSION
 from ..viz import HitBrowser
-from .gulp_pipeline import _comb_blanking_active
 from .runtime_config import _KEEP, _plan_search
 from .workers import _search_on_gpus
 
@@ -157,7 +156,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
     config = resolve_config(pipeline_config, set_values=set_values, **overrides)
     # Find mistakes in rule files, catalogs and output options now, not after a long search
     check_config_files(config)
-    output_type = _output_type(filename_out, filetype_out) if filename_out is not None else None
+    out_type = output_type(filename_out, filetype_out) if filename_out is not None else None
     if overwrite_obs is _KEEP or overwrite_obs is None:
         overwrite_obs = bool(config['output']['hit_database'].get('overwrite_obs', True))
 
@@ -174,7 +173,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
             if isinstance(log_output, (str, os.PathLike)):
                 logfile_out = os.fspath(log_output)
             elif filename_out is not None:
-                logfile_out = _beside_output(filename_out, '.log')
+                logfile_out = beside_output(filename_out, '.log')
             else:
                 raise ValueError("find_et: log_output=True requires filename_out or a log filename")
             log_to_file = logbook.FileHandler(logfile_out, bubble=True)
@@ -186,19 +185,19 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         ds = load_data(filename)
         opened_ds = not isinstance(filename, DataArray)
         input_path = os.fspath(filename) if isinstance(filename, (str, os.PathLike)) else None
-        if output_type in HIT_DATABASE_TYPES and not overwrite_obs:
-            _check_new_observation(filename_out, _observation_name(ds, obs_id, input_path))
+        if out_type in HIT_DATABASE_TYPES and not overwrite_obs:
+            check_new_observation(filename_out, observation_name(ds, obs_id, input_path))
         config, gulps = _plan_search(ds, config, gulp_size, n_overlap)
 
         if log_config:
             if filename_out is None:
                 raise ValueError("find_et: log_config=True requires filename_out")
-            config_out = _beside_output(filename_out, '.yaml')
+            config_out = beside_output(filename_out, '.yaml')
             with open(config_out, 'w') as yaml_out:
                 yaml.safe_dump(config, yaml_out, sort_keys=False)
 
         dframe = _search_on_gpus(ds, input_path, gulps, config, as_gpu_list(gpu_id), prefetch)
-        if _comb_blanking_active(config):
+        if comb_blanking_active(config):
             init_comb_columns(dframe)
         if sort_hits:
             dframe = dframe.sort_values('snr', ascending=False).reset_index(drop=True)
@@ -213,7 +212,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
                        telescope=cfg_telescope)
 
         if filename_out is not None:
-            ftype = write_hit_output(dframe, filename_out, ds, config, filetype_out=output_type, obs_id=obs_id,
+            ftype = write_hit_output(dframe, filename_out, ds, config, filetype_out=out_type, obs_id=obs_id,
                                      input_filename=input_path, overwrite_obs=overwrite_obs)
             log_out.info(f"Wrote {len(dframe)} hits to {filename_out} ({ftype})")
             if config['output']['stamps'].get('enabled') and ftype != 'stamps':

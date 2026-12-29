@@ -9,7 +9,8 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 
-from hyperseti.io.hit_db import (MANIFEST_NAME, HitDatabase, cmd_convert, convert_hit_database,
+from hyperseti.cli.convert_hitdb import cmd_convert
+from hyperseti.io.hit_db import (MANIFEST_NAME, HitDatabase, convert_hit_database,
                                  is_parquet_hit_database)
 
 

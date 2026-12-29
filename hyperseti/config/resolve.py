@@ -8,7 +8,7 @@ import yaml
 
 from .defaults import DEFAULT_CONFIG, PRESET_CHANGES, _deep_merge, preset_config
 from .migration import migrate_config, _steps_set_by_option
-from .overrides import _apply_overrides, apply_set_values, _split_config_overrides
+from .overrides import _apply_overrides, apply_set_values, split_config_overrides
 from .validation import validate_config
 
 
@@ -140,7 +140,7 @@ def on_off_configs(pipeline_config: dict | str | os.PathLike | None, off_thresho
     Raises:
         ValueError: If the resulting config is invalid.
     """
-    overrides, remaining = _split_config_overrides(find_et_kwargs)
+    overrides, remaining = split_config_overrides(find_et_kwargs)
     set_values = remaining.pop('set_values', None)
     on_config = resolve_config(resolve_config(pipeline_config, preset='cadence'),
                                set_values=set_values, **overrides)

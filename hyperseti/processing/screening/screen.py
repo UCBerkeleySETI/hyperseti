@@ -45,7 +45,7 @@ import yaml
 import numpy as np
 import pandas as pd
 
-from ...observation.telescopes import _applies_mask, _extract_tel_ids, check_telescope
+from ...observation.telescopes import applies_mask, check_telescope, extract_tel_ids
 from ...utils.log import get_logger
 logger = get_logger('hyperseti.screening')
 
@@ -306,7 +306,7 @@ def _region_params(rules: dict, f_lo_hit: np.ndarray, tel_ids_arr: np.ndarray,
                            f"in region {reg.get('name', '<unnamed>')}")
         sel = (f_lo_hit >= reg['f_lo']) & (f_lo_hit <= reg['f_hi'])
         if reg.get('telescope') is not None:
-            sel &= _applies_mask(reg['telescope'], tel_ids_arr, tel_valid, n)
+            sel &= applies_mask(reg['telescope'], tel_ids_arr, tel_valid, n)
         in_region |= sel
         for k in _FLOAT_PARAMS:
             if k in reg:
@@ -367,10 +367,10 @@ def screen_hits(
     flags = np.zeros(n, dtype='int32')
 
     # Observing telescope for each hit (-1 / tel_valid=False if unknown)
-    tel_ids_arr, tel_valid, first_tid = _extract_tel_ids(hits, telescope, n)
+    tel_ids_arr, tel_valid, first_tid = extract_tel_ids(hits, telescope, n)
 
     # A rule set naming a telescope only applies to hits from that telescope
-    applies = _applies_mask(rules.get('telescope'), tel_ids_arr, tel_valid, n)
+    applies = applies_mask(rules.get('telescope'), tel_ids_arr, tel_valid, n)
     if n > 0 and not applies.any():
         logger.warning(f"screen_hits: rule set '{rules.get('name')}' is for telescope "
                        f"{rules.get('telescope')}, observation telescope_id={first_tid}: not applied")

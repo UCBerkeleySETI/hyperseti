@@ -56,7 +56,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
     """
     from ..io import load_data
     from ..pipeline import iter_find_et
-    from ..processing.output.observations import _check_existing_obs, _check_unique_names, _obs_id, _store_hits
+    from ..processing.output.observations import check_existing_obs, check_unique_names, obs_id, store_hits
 
     if find_et_kwargs.get('on_error', 'raise') != 'raise':
         raise ValueError("run_cadence needs the hits of every scan: on_error must be 'raise'")
@@ -65,17 +65,17 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
     config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
     check_config_files(config)
     if filename_out is not None:
-        _check_unique_names(filenames, _obs_id, 'observation')
+        check_unique_names(filenames, obs_id, 'observation')
     if overwrite_obs is None:
         overwrite_obs = bool(config['output']['hit_database']['overwrite_obs'])
-    _check_existing_obs(filename_out, filenames, overwrite_obs)
+    check_existing_obs(filename_out, filenames, overwrite_obs)
     file_configs = [config if is_on else off_config for is_on in on_flags]
     hits = {}
     for res in iter_find_et(filenames, gpu_id=gpu_id, per_file_configs=file_configs, **find_et_kwargs):
         fn = res['filename']
         hits[fn] = res['hits']
         if filename_out is not None:
-            _store_hits(filename_out, res, overwrite_obs)
+            store_hits(filename_out, res, overwrite_obs)
 
     scans = []
     for fn, is_on in zip(filenames, on_flags):
@@ -125,7 +125,7 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
             invalid, or two scans have the same basename (with ``db_out``).
     """
     from ..pipeline import find_et
-    from ..processing.output.observations import _check_existing_obs, _check_unique_names, _obs_id
+    from ..processing.output.observations import check_existing_obs, check_unique_names, obs_id
 
     if find_et_kwargs.get('filename_out') is not None and len(filenames) > 1:
         raise ValueError(
@@ -138,8 +138,8 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
     event_search = get_event_search(method, **(method_kwargs or {}))
     on_config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
     if db_out is not None:
-        _check_unique_names(filenames, _obs_id, 'observation')
-        _check_existing_obs(db_out, filenames, overwrite_obs)
+        check_unique_names(filenames, obs_id, 'observation')
+        check_existing_obs(db_out, filenames, overwrite_obs)
 
     resolved_config = None
     scans = []

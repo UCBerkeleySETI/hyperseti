@@ -435,7 +435,8 @@ class HitBrowser(object):
         data_sel = self.data_array.sel({'frequency': slice(chan0, chanX)}, space=space)
 
         if apply_preprocessing:
-            from ..processing.preprocess import normalize, normalize_cutout
+            from ..processing.preprocess import normalize
+            from ..utils.cutout import normalize_cutout
 
             from ..config import migrate_config
             # Stored configs may predate the current layout; migrate quietly

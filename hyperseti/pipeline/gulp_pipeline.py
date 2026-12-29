@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from ..config import active_methods, boxcar_widths, drift_plan, is_auto, merge_config, none_if_auto
+from ..config import (active_methods, boxcar_widths, comb_blanking_active, drift_plan, is_auto, merge_config,
+                      none_if_auto)
 from ..core.data_array import DataArray
 from ..observation.coarse_channel import get_nfpc
 from ..processing.dedoppler import apply_matched_filter, dedoppler, drift_grid
@@ -411,7 +412,7 @@ class GulpPipeline(object):
         ib_conf = hs_conf.get('iterative_blanking', {})
         n_blank = int(ib_conf.get('max_iter', 4)) if ib_conf.get('enabled', False) else 1
         merge = bool(hs_conf.get('merge_duplicates', True))
-        comb_enabled = _comb_blanking_active(self.config)
+        comb_enabled = comb_blanking_active(self.config)
 
         self._blank_mask = None
         self._comb_drift_history = {}
@@ -617,16 +618,6 @@ def _uses_jetsum(config: dict) -> bool:
     """True if the gulp is searched with jetsum instead of hyperseti's own kernels."""
     return config.get('dedoppler', {}).get('kernel') == 'jetsum'
 
-
-def _comb_blanking_active(config: dict) -> bool:
-    """True if combs are searched for: comb blanking is part of iterative blanking."""
-    hs_conf = config.get('hitsearch', {})
-    ib_conf = hs_conf.get('iterative_blanking', {})
-    return (
-        bool(hs_conf.get('comb_blanking', {}).get('enabled', False))
-        and bool(ib_conf.get('enabled', False))
-        and int(ib_conf.get('max_iter', 4)) > 1
-    )
 
 _EMPTY_PEAKS_TEMPLATES: dict[tuple[bool, bool], pd.DataFrame] = {}
 

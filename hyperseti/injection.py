@@ -653,8 +653,8 @@ def _max_same_drift(config: dict, n_gulps: int) -> int | None:
     in a gulp, so fewer than that are never merged. When there are several gulps, they
     overlap, and each can cover parts of two of the ranges that signals are placed in.
     """
-    from .pipeline.gulp_pipeline import _comb_blanking_active
-    if not _comb_blanking_active(config):
+    from .config import comb_blanking_active
+    if not comb_blanking_active(config):
         return None
     # harvest_comb_teeth takes min_cluster_hits below 2 as 2
     n_max = max(2, int(config['hitsearch']['comb_blanking'].get('min_cluster_hits', 4))) - 1

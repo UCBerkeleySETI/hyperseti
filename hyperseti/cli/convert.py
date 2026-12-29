@@ -13,9 +13,9 @@ import pandas as pd
 from ..io.hit_db import HitDatabase
 from ..io.hit_writers import add_rest_frame_args, write_dat, write_hits_capnp
 from ..io.stamps import write_stamps
-from ..utils.log import get_logger
+from ..utils.log import get_cli_logger
 
-logger = get_logger('hyperseti.convert')
+logger = get_cli_logger('hyperseti.convert')
 
 
 def load_hit_table(filename: str | os.PathLike, obs_id: str | None = None) -> pd.DataFrame:
@@ -119,12 +119,7 @@ def cmd_tool(args: list[str] | None = None) -> None:
     out = convert(a.hits_file, a.input, a.to, a.output, a.obs_id, a.max_drift_rate,
                   a.extra_columns, a.stamp_margin, a.no_data, a.padding, a.normalized,
                   rest_frame=a.rest_frame)
-    prev_level = logger.level
-    try:
-        logger.level = min(logger.level, get_logger('find_et').level)
-        logger.info(f"Wrote {out}")
-    finally:
-        logger.level = prev_level
+    logger.info(f"Wrote {out}")
 
 
 if __name__ == '__main__':

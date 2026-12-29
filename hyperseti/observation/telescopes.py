@@ -61,7 +61,7 @@ def _parse_tel_id(t) -> int | None:
     return telescope_id(t)
 
 
-def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray, np.ndarray, int | None]:
+def extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray, np.ndarray, int | None]:
     """Extract per-hit integer telescope IDs, validity mask, and first valid ID."""
     if telescope is not None:
         tid = _parse_tel_id(telescope)
@@ -101,7 +101,7 @@ def _extract_tel_ids(hits: pd.DataFrame, telescope, n: int) -> tuple[np.ndarray,
     return np.full(n, -1, dtype='int64'), np.zeros(n, dtype=bool), None
 
 
-def _applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -> np.ndarray:
+def applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -> np.ndarray:
     """Boolean mask of hits whose telescope matches ``tel``."""
     if tel is None:
         return np.ones(n, dtype=bool)
@@ -110,3 +110,7 @@ def _applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) -
     if not allowed:
         return np.zeros(n, dtype=bool)
     return tel_valid & np.isin(tel_ids_arr, allowed)
+
+
+_extract_tel_ids = extract_tel_ids
+_applies_mask = applies_mask
