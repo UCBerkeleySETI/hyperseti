@@ -623,6 +623,187 @@ def _comb_chance(members: np.ndarray, tooth: np.ndarray, f_ref: np.ndarray, comp
     return min(1.0, n_trials * float(bdtrc(n_teeth - n_free - 1, n_slots - n_free, p_tooth)))
 
 
+def _collect_comb_edges(
+    f_mid: np.ndarray,
+    t_mid: np.ndarray,
+    drift: np.ndarray,
+    sk: np.ndarray | None,
+    f_c: np.ndarray,
+    valid_pos: np.ndarray,
+    min_spacing_hz: float,
+    max_spacing_hz: float,
+    tol_hz: float,
+    drift_tol: float,
+    accel_tol: float,
+    ddsk_tol: float | None,
+    max_gap: int,
+    cadence_span: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Collect drift/SK-compatible track pairs whose midpoint frequency offset is in comb range."""
+    order = valid_pos[np.argsort(f_c[valid_pos], kind='mergesort')]
+    f_c_sorted = f_c[order]
+
+    w_comb = float(max_gap) * float(max_spacing_hz) + float(tol_hz) + (
+        float(drift_tol) + float(accel_tol) * cadence_span
+    ) * cadence_span
+    hi_bounds = np.searchsorted(f_c_sorted, f_c_sorted + w_comb, side='right')
+
+    edge_u_list, edge_v_list, edge_d_list = [], [], []
+    d_min = max(float(min_spacing_hz) - float(tol_hz), 1e-9)
+    d_max = float(max_gap) * float(max_spacing_hz) + float(tol_hz)
+
+    for pos_a in range(len(order) - 1):
+        pos_hi = int(hi_bounds[pos_a])
+        if pos_hi <= pos_a + 1:
+            continue
+        ia = int(order[pos_a])
+        ib = order[pos_a + 1:pos_hi]
+
+        dt_ab = t_mid[ib] - t_mid[ia]
+        d_tol = float(drift_tol) + float(accel_tol) * np.abs(dt_ab)
+        ok = np.abs(drift[ib] - drift[ia]) <= d_tol
+        if ddsk_tol is not None and sk is not None and np.isfinite(sk[ia]):
+            fin_b = np.isfinite(sk[ib])
+            ok &= (~fin_b) | (np.abs(sk[ib] - sk[ia]) <= float(ddsk_tol))
+        if not ok.any():
+            continue
+
+        ib = ib[ok]
+        dt_ab = dt_ab[ok]
+        df_ab = (f_mid[ib] - f_mid[ia]) - 0.5 * (drift[ia] + drift[ib]) * dt_ab
+        d_ab = np.abs(df_ab)
+
+        in_range = (d_ab >= d_min) & (d_ab <= d_max)
+        if not in_range.any():
+            continue
+        ib = ib[in_range]
+        d_ab = d_ab[in_range]
+        edge_u_list.append(np.full(len(ib), ia, dtype='int64'))
+        edge_v_list.append(ib)
+        edge_d_list.append(d_ab)
+
+    if not edge_u_list:
+        empty_i = np.empty(0, dtype='int64')
+        return empty_i, empty_i, np.empty(0, dtype='float64')
+    return np.concatenate(edge_u_list), np.concatenate(edge_v_list), np.concatenate(edge_d_list)
+
+
+def _candidate_comb_spacings(
+    edge_d: np.ndarray,
+    min_spacing_hz: float,
+    max_spacing_hz: float,
+    tol_hz: float,
+    max_gap: int,
+    known_spacings_hz: Sequence[float] | None,
+) -> list[float]:
+    """Cluster pair distances into deduplicated candidate fundamental comb spacings."""
+    all_d_sorted = np.sort(edge_d)
+    in_fund = edge_d[(edge_d >= float(min_spacing_hz)) & (edge_d <= float(max_spacing_hz))]
+    cand_spacings: list[float] = []
+    if len(in_fund) > 0:
+        in_fund = np.sort(in_fund)
+        grp_splits = np.flatnonzero(np.diff(in_fund) > float(tol_hz)) + 1
+        for grp in np.split(in_fund, grp_splits):
+            s_med = float(np.median(grp))
+            if len(grp) >= 2:
+                cand_spacings.append(s_med)
+            elif max_gap >= 2:
+                targets = s_med * np.arange(2, int(max_gap) + 1, dtype='float64')
+                if _has_neighbor_within(all_d_sorted, targets, float(tol_hz)).any():
+                    cand_spacings.append(s_med)
+
+    if known_spacings_hz is not None:
+        for sp in known_spacings_hz:
+            sp_f = float(sp)
+            if float(min_spacing_hz) <= sp_f <= float(max_spacing_hz):
+                cand_spacings.append(sp_f)
+
+    dedup: list[float] = []
+    min_sep = max(0.25 * float(tol_hz), 1e-6)
+    for sp in sorted(cand_spacings):
+        if not dedup or abs(sp - dedup[-1]) > min_sep:
+            dedup.append(sp)
+    return dedup
+
+
+def _propose_comb_lattices(
+    s: float,
+    edge_u: np.ndarray,
+    edge_v: np.ndarray,
+    edge_d: np.ndarray,
+    m: int,
+    f_mid: np.ndarray,
+    t_mid: np.ndarray,
+    drift: np.ndarray,
+    min_spacing_hz: float,
+    max_spacing_hz: float,
+    tol_hz: float,
+    drift_tol: float,
+    accel_tol: float,
+    min_size: int,
+    max_gap: int,
+) -> list[tuple[int, float, np.ndarray, np.ndarray, float]]:
+    """Build OLS-refined lattice comb proposals for one candidate spacing ``s``."""
+    k_edge = np.rint(edge_d / s).astype('int64')
+    edge_ok = (k_edge >= 1) & (k_edge <= int(max_gap)) & (np.abs(edge_d - k_edge * s) <= float(tol_hz))
+    if not edge_ok.any():
+        return []
+
+    eu, ev = edge_u[edge_ok], edge_v[edge_ok]
+    rows = np.concatenate([eu, ev])
+    cols = np.concatenate([ev, eu])
+    adj = csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols)), shape=(m, m))
+    _, comp = connected_components(adj, directed=False)
+    counts = np.bincount(comp)
+
+    proposals: list[tuple[int, float, np.ndarray, np.ndarray, float]] = []
+    for c_idx in np.flatnonzero(counts >= int(min_size)):
+        members = np.flatnonzero(comp == c_idx)
+        t_ref = float(np.mean(t_mid[members]))
+        f_proj = f_mid[members] + drift[members] * (t_ref - t_mid[members])
+        k_u = np.rint((f_proj - f_proj.min()) / s).astype('int64')
+        if np.unique(k_u).size < int(min_size):
+            continue
+
+        k_mean, f_mean = float(np.mean(k_u)), float(np.mean(f_proj))
+        denom = float(np.sum((k_u - k_mean) ** 2))
+        if denom <= 0:
+            continue
+        s_hat = float(np.sum((k_u - k_mean) * (f_proj - f_mean)) / denom)
+        if not (float(min_spacing_hz) <= s_hat <= float(max_spacing_hz)):
+            continue
+        f0_hat = f_mean - s_hat * k_mean
+
+        dt_ref = np.abs(t_mid[members] - t_ref)
+        per_track_tol = float(tol_hz) + (float(drift_tol) + 0.5 * float(accel_tol) * dt_ref) * dt_ref
+        inlier = np.abs(f_proj - (f0_hat + k_u * s_hat)) <= per_track_tol
+        if int(inlier.sum()) < int(min_size):
+            continue
+
+        members_in = members[inlier]
+        f_proj_in = f_proj[inlier]
+        k_in = np.rint((f_proj_in - f_proj_in.min()) / s_hat).astype('int64')
+        uniq_k = np.unique(k_in)
+        if uniq_k.size < int(min_size):
+            continue
+
+        k_mean, f_mean = float(np.mean(k_in)), float(np.mean(f_proj_in))
+        denom = float(np.sum((k_in - k_mean) ** 2))
+        if denom <= 0:
+            continue
+        s_hat = float(np.sum((k_in - k_mean) * (f_proj_in - f_mean)) / denom)
+        if not (float(min_spacing_hz) <= s_hat <= float(max_spacing_hz)):
+            continue
+
+        gap_splits = np.flatnonzero(np.diff(uniq_k) > int(max_gap)) + 1
+        for k_seg in np.split(uniq_k, gap_splits):
+            if k_seg.size < int(min_size):
+                continue
+            seg_mask = np.isin(k_in, k_seg)
+            proposals.append((int(seg_mask.sum()), -s_hat, members_in[seg_mask], k_in[seg_mask], s_hat))
+    return proposals
+
+
 def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: np.ndarray,
                          has_off: np.ndarray, sk_val: np.ndarray | None = None,
                          min_spacing_hz: float = 20.0,
@@ -678,181 +859,37 @@ def find_frequency_combs(f_mid_hz: np.ndarray, t_mid_s: np.ndarray, drift_rate: 
     comb_spacing_hz = np.full(m, np.nan, dtype='float64')
     comb_size = np.zeros(m, dtype='int64')
     comb_has_off = np.zeros(m, dtype=bool)
+    empty_res = {
+        'comb_id': comb_id,
+        'comb_spacing_hz': comb_spacing_hz,
+        'comb_size': comb_size,
+        'comb_has_off': comb_has_off,
+        'combs': [],
+    }
     if m < min_size:
-        return {
-            'comb_id': comb_id,
-            'comb_spacing_hz': comb_spacing_hz,
-            'comb_size': comb_size,
-            'comb_has_off': comb_has_off,
-            'combs': [],
-        }
+        return empty_res
 
     f_c, cadence_span = _cadence_project(f_mid, t_mid, drift)
     valid_pos = np.flatnonzero(np.isfinite(f_c) & np.isfinite(f_mid) & np.isfinite(t_mid) & np.isfinite(drift))
     if len(valid_pos) < min_size:
-        return {
-            'comb_id': comb_id,
-            'comb_spacing_hz': comb_spacing_hz,
-            'comb_size': comb_size,
-            'comb_has_off': comb_has_off,
-            'combs': [],
-        }
-    order = valid_pos[np.argsort(f_c[valid_pos], kind='mergesort')]
-    f_c_sorted = f_c[order]
+        return empty_res
 
-    w_comb = float(max_gap) * float(max_spacing_hz) + float(tol_hz) + (
-        float(drift_tol) + float(accel_tol) * cadence_span
-    ) * cadence_span
-    hi_bounds = np.searchsorted(f_c_sorted, f_c_sorted + w_comb, side='right')
-
-    edge_u_list, edge_v_list, edge_d_list = [], [], []
-    d_min = max(float(min_spacing_hz) - float(tol_hz), 1e-9)
     d_max = float(max_gap) * float(max_spacing_hz) + float(tol_hz)
     d_tol_max = float(drift_tol) + float(accel_tol) * cadence_span
+    edge_u, edge_v, edge_d = _collect_comb_edges(
+        f_mid, t_mid, drift, sk, f_c, valid_pos, min_spacing_hz, max_spacing_hz,
+        tol_hz, drift_tol, accel_tol, ddsk_tol, max_gap, cadence_span,
+    )
+    if len(edge_d) == 0:
+        return empty_res
 
-    for pos_a in range(len(order) - 1):
-        pos_hi = int(hi_bounds[pos_a])
-        if pos_hi <= pos_a + 1:
-            continue
-        ia = int(order[pos_a])
-        ib = order[pos_a + 1:pos_hi]
-
-        dt_ab = t_mid[ib] - t_mid[ia]
-        d_tol = float(drift_tol) + float(accel_tol) * np.abs(dt_ab)
-        ok = np.abs(drift[ib] - drift[ia]) <= d_tol
-
-        if ddsk_tol is not None and sk is not None and np.isfinite(sk[ia]):
-            fin_b = np.isfinite(sk[ib])
-            ok &= (~fin_b) | (np.abs(sk[ib] - sk[ia]) <= float(ddsk_tol))
-
-        if not ok.any():
-            continue
-
-        ib = ib[ok]
-        dt_ab = dt_ab[ok]
-        df_ab = (f_mid[ib] - f_mid[ia]) - 0.5 * (drift[ia] + drift[ib]) * dt_ab
-        d_ab = np.abs(df_ab)
-
-        in_range = (d_ab >= d_min) & (d_ab <= d_max)
-        if not in_range.any():
-            continue
-
-        ib = ib[in_range]
-        d_ab = d_ab[in_range]
-        edge_u_list.append(np.full(len(ib), ia, dtype='int64'))
-        edge_v_list.append(ib)
-        edge_d_list.append(d_ab)
-
-    if not edge_u_list:
-        return {
-            'comb_id': comb_id,
-            'comb_spacing_hz': comb_spacing_hz,
-            'comb_size': comb_size,
-            'comb_has_off': comb_has_off,
-            'combs': [],
-        }
-
-    edge_u = np.concatenate(edge_u_list)
-    edge_v = np.concatenate(edge_v_list)
-    edge_d = np.concatenate(edge_d_list)
-    all_d_sorted = np.sort(edge_d)
-
-    # Candidate fundamental spacings from 1D clustering of distances in [min_spacing_hz, max_spacing_hz]
-    in_fund = edge_d[(edge_d >= float(min_spacing_hz)) & (edge_d <= float(max_spacing_hz))]
-    cand_spacings = []
-    if len(in_fund) > 0:
-        in_fund = np.sort(in_fund)
-        grp_splits = np.flatnonzero(np.diff(in_fund) > float(tol_hz)) + 1
-        for grp in np.split(in_fund, grp_splits):
-            s_med = float(np.median(grp))
-            if len(grp) >= 2:
-                cand_spacings.append(s_med)
-            elif max_gap >= 2:
-                # Single fundamental edge + harmonic edge (e.g., 0, 100, 300 Hz)
-                targets = s_med * np.arange(2, int(max_gap) + 1, dtype='float64')
-                if _has_neighbor_within(all_d_sorted, targets, float(tol_hz)).any():
-                    cand_spacings.append(s_med)
-
-    if known_spacings_hz is not None:
-        for sp in known_spacings_hz:
-            sp_f = float(sp)
-            if float(min_spacing_hz) <= sp_f <= float(max_spacing_hz):
-                cand_spacings.append(sp_f)
-
-    # Deduplicate candidate spacings within tol_hz / 4
-    cand_spacings = sorted(cand_spacings)
-    dedup_spacings = []
-    for sp in cand_spacings:
-        if not dedup_spacings or abs(sp - dedup_spacings[-1]) > max(0.25 * float(tol_hz), 1e-6):
-            dedup_spacings.append(sp)
-
-    proposals = []
+    dedup_spacings = _candidate_comb_spacings(edge_d, min_spacing_hz, max_spacing_hz, tol_hz, max_gap, known_spacings_hz)
+    proposals: list[tuple[int, float, np.ndarray, np.ndarray, float]] = []
     for s in dedup_spacings:
-        k_edge = np.rint(edge_d / s).astype('int64')
-        edge_ok = (k_edge >= 1) & (k_edge <= int(max_gap)) & (np.abs(edge_d - k_edge * s) <= float(tol_hz))
-        if not edge_ok.any():
-            continue
-
-        eu = edge_u[edge_ok]
-        ev = edge_v[edge_ok]
-        rows = np.concatenate([eu, ev])
-        cols = np.concatenate([ev, eu])
-        adj = csr_matrix((np.ones(len(rows), dtype=bool), (rows, cols)), shape=(m, m))
-        n_comp, comp = connected_components(adj, directed=False)
-        counts = np.bincount(comp)
-
-        for c_idx in np.flatnonzero(counts >= int(min_size)):
-            members = np.flatnonzero(comp == c_idx)
-            t_ref = float(np.mean(t_mid[members]))
-            f_proj = f_mid[members] + drift[members] * (t_ref - t_mid[members])
-            k_u = np.rint((f_proj - f_proj.min()) / s).astype('int64')
-            if np.unique(k_u).size < int(min_size):
-                continue
-
-            # Refine f0 and s via ordinary least squares on (k_u, f_proj)
-            k_mean = float(np.mean(k_u))
-            f_mean = float(np.mean(f_proj))
-            denom = float(np.sum((k_u - k_mean) ** 2))
-            if denom <= 0:
-                continue
-            s_hat = float(np.sum((k_u - k_mean) * (f_proj - f_mean)) / denom)
-            if not (float(min_spacing_hz) <= s_hat <= float(max_spacing_hz)):
-                continue
-            f0_hat = f_mean - s_hat * k_mean
-
-            dt_ref = np.abs(t_mid[members] - t_ref)
-            per_track_tol = float(tol_hz) + (float(drift_tol) + 0.5 * float(accel_tol) * dt_ref) * dt_ref
-            resid = np.abs(f_proj - (f0_hat + k_u * s_hat))
-            inlier = resid <= per_track_tol
-            if int(inlier.sum()) < int(min_size):
-                continue
-
-            members_in = members[inlier]
-            f_proj_in = f_proj[inlier]
-            k_in = np.rint((f_proj_in - f_proj_in.min()) / s_hat).astype('int64')
-            uniq_k = np.unique(k_in)
-            if uniq_k.size < int(min_size):
-                continue
-
-            # Re-fit on inliers
-            k_mean = float(np.mean(k_in))
-            f_mean = float(np.mean(f_proj_in))
-            denom = float(np.sum((k_in - k_mean) ** 2))
-            if denom <= 0:
-                continue
-            s_hat = float(np.sum((k_in - k_mean) * (f_proj_in - f_mean)) / denom)
-            if not (float(min_spacing_hz) <= s_hat <= float(max_spacing_hz)):
-                continue
-
-            # Split into contiguous sub-combs if any tooth gap exceeds max_gap
-            gap_splits = np.flatnonzero(np.diff(uniq_k) > int(max_gap)) + 1
-            for k_seg in np.split(uniq_k, gap_splits):
-                if k_seg.size < int(min_size):
-                    continue
-                seg_mask = np.isin(k_in, k_seg)
-                seg_members = members_in[seg_mask]
-                seg_k = k_in[seg_mask]
-                proposals.append((len(seg_members), -s_hat, seg_members, seg_k, s_hat))
+        proposals.extend(_propose_comb_lattices(
+            s, edge_u, edge_v, edge_d, m, f_mid, t_mid, drift,
+            min_spacing_hz, max_spacing_hz, tol_hz, drift_tol, accel_tol, min_size, max_gap,
+        ))
 
     # Rank largest comb first; smallest fundamental spacing breaks ties
     proposals.sort(key=lambda item: (item[0], item[1]), reverse=True)
