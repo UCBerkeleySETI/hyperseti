@@ -36,6 +36,29 @@ def test_signal_extent_man_boxcar_without_smear():
     assert abs(int(eu[0]) - 10) <= 2
 
 
+def test_hitsearch_low_threshold_and_gpu_extents():
+    import numpy as np
+    from astropy import units as u
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+    from hyperseti.processing.dedoppler import dedoppler
+    from hyperseti.processing.hitsearch import hitsearch
+
+    data = np.zeros((16, 1, 512), dtype="float32")
+    data[:, 0, 250:255] = 1.0
+    da = from_metadata(cp.asarray(data), {
+        "frequency_start": 1000.0 * u.MHz,
+        "time_start": Time("2025-01-01T00:00:00"),
+        "time_step": 1.0 * u.s,
+        "frequency_step": 1.0 * u.Hz,
+        "dims": ("time", "beam_id", "frequency"),
+    })
+    da_sliced = da.sel({"frequency": slice(None)})
+    dd = dedoppler(da_sliced, max_dd=0.5, plan="optimal")
+    hits = hitsearch(dd, threshold=3.0, min_fdistance=32)
+    assert len(hits) >= 1
+    assert hits["f_start"].iloc[0] > 999.0
+
 
 if __name__ == "__main__":
     test_extent()

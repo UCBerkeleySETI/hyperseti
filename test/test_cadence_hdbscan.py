@@ -532,3 +532,210 @@ def test_hdbscan_prefilter_zero_candidates_skips_hdbscan():
     assert set(labeled.loc[~labeled['is_on'], 'rfi_reason']) == {'off_scan'}
     assert set(labeled.loc[labeled['is_on'] & (labeled['drift_rate'] == 0.0), 'rfi_reason']) == {'zero_drift'}
     assert set(labeled.loc[labeled['is_on'] & (labeled['f_start'] > 1000.9), 'rfi_reason']) == {'off_match'}
+
+
+_REV_GAP_S = 320.0
+
+
+def _rev_scan(i: int, hits: pd.DataFrame | None, is_on: bool, foff: float = -2.79e-6) -> Scan:
+    return Scan(hits=hits, tstart=60000.0 + i * _REV_GAP_S / 86400.0, tsamp=18.25, n_time=16,
+                fch1=1500.0, foff=foff, n_chan=1 << 20, is_on=is_on,
+                source='A' if is_on else 'B', filename=f's{i}.h5')
+
+
+def _rev_hit(i: int, f_mhz: float, drift: float = -0.5, snr: float = 50.0, **extra) -> dict:
+    return dict(f_start=f_mhz + drift * i * _REV_GAP_S / 1e6, drift_rate=drift, snr=snr, **extra)
+
+
+def _comb_hit(i: int, f_mhz: float, tooth: int, half_width: int = 50, spacing_hz: float = 1000.0) -> dict:
+    hit = _rev_hit(i, f_mhz + tooth * spacing_hz / 1e6, snr=80.0)
+    centre = hit['f_start'] - tooth * spacing_hz / 1e6
+    hit.update(comb_n_teeth=2 * half_width + 1, comb_spacing_hz=spacing_hz,
+               comb_f_min=centre - half_width * spacing_hz / 1e6,
+               comb_f_max=centre + half_width * spacing_hz / 1e6)
+    return hit
+
+
+def _rev_cadence(hits_of_scan, foff: float = -2.79e-6) -> list[Scan]:
+    return [_rev_scan(i, pd.DataFrame(hits_of_scan(i)), i % 2 == 0, foff=foff) for i in range(6)]
+
+
+@pytest.mark.parametrize('foff', [-2.79e-6, 2.79e-6])
+@pytest.mark.parametrize('method', ['seticore', 'hdbscan'])
+def test_off_comb_vetoes_signal_on_any_of_its_teeth(method, foff):
+    def scans(offset_hz):
+        def hits(i):
+            if i % 2 == 0:
+                return [_rev_hit(i, 1499.0 + offset_hz / 1e6)]
+            return [_comb_hit(i, 1499.0, tooth=40)]
+        return _rev_cadence(hits, foff=foff)
+
+    for on_tooth in (0.0, -50e3, 50e3, 7e3):
+        assert len(find_events(scans(on_tooth), method=method)) == 0
+    between = (500.0, 7500.0) if method == 'hdbscan' else ()
+    for clear in (52e3, -52e3) + between:
+        assert find_events(scans(clear), method=method)['event_id'].nunique() == 1
+
+
+@pytest.mark.parametrize('method', ['seticore', 'hdbscan'])
+def test_comb_with_different_brightest_tooth_is_no_event(method):
+    scans = _rev_cadence(lambda i: [_comb_hit(i, 1499.0, tooth=0 if i % 2 == 0 else 40)])
+    assert len(find_events(scans, method=method)) == 0
+
+
+@pytest.mark.parametrize('method', ['seticore', 'hdbscan'])
+def test_off_comb_vetoes_only_in_its_own_beam(method):
+    def hits(i):
+        if i % 2 == 0:
+            return [_rev_hit(i, 1499.0, beam_idx=0), _rev_hit(i, 1499.0, beam_idx=1)]
+        return [{**_comb_hit(i, 1499.0, tooth=40), 'beam_idx': 1}]
+    events = find_events(_rev_cadence(hits), method=method)
+    assert events['event_id'].nunique() == 1
+    assert set(events['beam_idx']) == {0}
+
+
+@pytest.mark.parametrize('prefilter', [True, False])
+def test_hdbscan_labels_hit_on_off_comb_as_off_match(prefilter):
+    scans = _rev_cadence(lambda i: [_rev_hit(i, 1499.0)] if i % 2 == 0 else [_comb_hit(i, 1499.0, tooth=40)])
+    labeled = HDBSCANEventSearch(prefilter=prefilter).label_hits(scans)
+    assert len(labeled) == 6
+    assert (labeled.loc[labeled['is_on'], 'rfi_reason'] == 'off_match').all()
+
+
+def test_hdbscan_keeps_spacing_from_comb_blanking():
+    scans = _rev_cadence(lambda i: [_comb_hit(i, 1499.0, tooth=0)] if i % 2 == 0 else [_rev_hit(i, 1400.0)])
+    events = find_events(scans, method='hdbscan')
+    assert events['event_id'].nunique() == 1
+    assert (events['comb_id'] == -1).all()
+    np.testing.assert_allclose(events['comb_spacing_hz'], 1000.0)
+
+
+def test_hdbscan_epsilon_merge_does_not_crash():
+    from hyperseti.cadence.cluster import cluster_tracks_hdbscan
+
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        n = 60
+        cluster_id, track_id = cluster_tracks_hdbscan(
+            rng.uniform(0, 2000, n), rng.integers(0, 6, n) * _REV_GAP_S, rng.normal(0.3, 0.02, n),
+            freq_tol_hz=28.0, drift_tol=0.019)
+        assert len(cluster_id) == n and (track_id >= 0).all()
+
+
+def test_labels_from_tree_merges_below_epsilon():
+    from hyperseti.cadence.cluster import _hdbscan_labels, _labels_from_tree, _make_hdbscan
+    X = np.array([[0.0], [0.1], [1.1], [1.2], [50.0], [50.1]])
+    kw = dict(metric='euclidean', min_cluster_size=2, min_samples=2, allow_single_cluster=True)
+    tree = _make_hdbscan(cluster_selection_epsilon=0.0, **kw).fit(X)._single_linkage_tree_
+    for epsilon, n_clusters in ((0.5, 3), (2.0, 2)):
+        labels = _labels_from_tree(tree, 2, epsilon)
+        assert len(set(labels)) == n_clusters and (labels >= 0).all()
+        np.testing.assert_array_equal(labels, _hdbscan_labels(X, cluster_selection_epsilon=epsilon, **kw))
+    assert labels[0] == labels[2] != labels[4]
+
+
+def _comb_veto_rate(n_background: int, teeth: tuple[int, ...], max_chance: float | None, n_trials: int = 10) -> float:
+    from hyperseti.cadence.cluster import find_frequency_combs
+
+    n_vetoed = 0
+    for seed in range(n_trials):
+        rng = np.random.default_rng(seed)
+        f = np.concatenate([[0.0], 1000.0 * np.array(teeth, dtype=float), rng.uniform(-250e3, 250e3, n_background)])
+        res = find_frequency_combs(f, np.zeros(len(f)), np.zeros(len(f)), np.arange(len(f)) > 0,
+                                   tol_hz=5.6, max_chance=max_chance)
+        n_vetoed += bool(res['comb_has_off'][0])
+    return n_vetoed / n_trials
+
+
+def test_chance_alignment_is_not_a_comb():
+    assert _comb_veto_rate(80, (), max_chance=None) > 0
+    assert _comb_veto_rate(80, (), max_chance=0.01) == 0
+
+
+@pytest.mark.parametrize('n_background, teeth', [(0, (-1, 1)), (40, (-2, -1, 1, 2)), (80, (1, 2, 3, 4, 5, 6, 7, 8))])
+def test_real_combs_still_veto(n_background, teeth):
+    assert _comb_veto_rate(n_background, teeth, max_chance=0.01) == 1
+
+
+def test_known_spacing_needs_less_evidence():
+    from hyperseti.cadence.cluster import find_frequency_combs
+
+    rng = np.random.default_rng(1)
+    f = np.concatenate([[0.0, 1000.0, 2000.0], rng.uniform(-250e3, 250e3, 40)])
+    args = (f, np.zeros(len(f)), np.zeros(len(f)), np.arange(len(f)) > 0)
+    assert find_frequency_combs(*args, tol_hz=5.6)['comb_id'][0] == -1
+    assert find_frequency_combs(*args, tol_hz=5.6, known_spacings_hz=[1000.0])['comb_id'][0] >= 0
+
+
+def test_comb_max_chance_reaches_the_search():
+    rng = np.random.default_rng(2)
+    background = 1499.0 + rng.uniform(-0.25, 0.25, 40)
+
+    def hits(i):
+        if i % 2 == 0:
+            return [_rev_hit(i, 1499.0)]
+        return [_rev_hit(i, f) for f in (1499.001, 1499.002, *background[i // 2::3])]
+
+    def reasons(**kwargs):
+        search = HDBSCANEventSearch(enable_property_clustering=False, **kwargs)
+        labelled = search.label_hits(_rev_cadence(hits))
+        return set(labelled.loc[labelled['is_on'], 'rfi_reason'])
+
+    assert reasons(comb_max_chance=None) == {'comb_rfi'}
+    assert reasons() == {''}
+
+
+def test_cadence_cluster_zero_birth_and_nonfinite_guards():
+    from sklearn.cluster._hdbscan._tree import HIERARCHY_dtype
+    from hyperseti.cadence.cluster import (_labels_from_tree, fast_group_off_tracks, find_frequency_combs,
+                                           prefilter_candidates)
+
+    slt = np.array([
+        (0, 1, 0.1, 2),
+        (2, 3, 0.1, 2),
+        (4, 5, np.inf, 4),
+    ], dtype=HIERARCHY_dtype)
+    labels = _labels_from_tree(slt, min_cluster_size=2, epsilon=0.5)
+    assert len(labels) == 4
+
+    f_mid = np.array([0.0, 100.0, 200.0, np.nan])
+    t_mid = np.array([0.0, 300.0, 600.0, np.nan])
+    drift = np.array([0.1, 0.1, 0.1, 0.1])
+    combs = find_frequency_combs(f_mid, t_mid, drift, np.zeros(4, dtype=bool))
+    assert len(combs['comb_id']) == 4
+
+    pre = prefilter_candidates(
+        f_mid, t_mid, drift, np.array([0, 1, 2, 0]), np.array([True, True, True, False]),
+        freq_tol_hz=10.0, drift_tol=0.05, req_on=2,
+    )
+    assert len(pre['hdbscan_mask']) == 4
+
+    kept_idx, tids = fast_group_off_tracks(
+        np.array([0, 3]), f_mid, t_mid, drift, freq_tol_hz=10.0, drift_tol=0.05,
+    )
+    assert list(kept_idx) == [0] and len(tids) == 1
+
+
+def test_cadence_cluster_nonfinite_and_comb_max_gap():
+    from hyperseti.cadence.cluster import cluster_tracks_hdbscan, find_frequency_combs
+
+    f_mid = np.array([0.0, 1.0, 2.0, np.nan, np.inf])
+    t_mid = np.array([0.0, 100.0, 200.0, 300.0, 400.0])
+    drift = np.array([0.1, 0.1, 0.1, 0.1, np.nan])
+    cid, tid = cluster_tracks_hdbscan(f_mid, t_mid, drift, freq_tol_hz=10.0, drift_tol=0.05)
+    assert cid[3] == -1 and cid[4] == -1
+    assert len(np.unique(tid)) == len(set(tid))
+
+    freqs = np.array([-400.0, -200.0, 0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 800.0])
+    t_zero = np.zeros_like(freqs)
+    d_zero = np.zeros_like(freqs)
+    has_off = np.zeros(len(freqs), dtype=bool)
+    res = find_frequency_combs(
+        freqs, t_zero, d_zero, has_off,
+        min_spacing_hz=50.0, max_spacing_hz=300.0,
+        tol_hz=5.0, drift_tol=0.1, min_size=3, max_gap=1,
+    )
+    for comb in res['combs']:
+        mem_f = np.sort(freqs[comb['member_indices']])
+        diffs = np.diff(mem_f)
+        assert np.all(diffs <= comb['spacing_hz'] * 1.1 + 5.0)

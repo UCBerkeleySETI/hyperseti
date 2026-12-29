@@ -76,3 +76,46 @@ def test_check_config_exit_status_via_module(tmp_path):
     res = subprocess.run([sys.executable, '-m', 'hyperseti.cli.check_config', str(bad), '--no-color'],
                          capture_output=True, text=True)
     assert res.returncode == 1 and 'INVALID' in res.stderr
+
+
+@pytest.mark.parametrize('conf, message', [
+    ({'screening': 'gbt_setcore2'}, 'screening.rules'),
+    ({'screening': {'rules': {'multibeam': {'min_beam': 3}}}}, 'min_beam'),
+    ({'classification': 'satelites'}, 'classification.catalogs'),
+    ({'observation': {'telescope': 'GBTT'}}, 'observation.telescope'),
+    ({'preprocess': {'preflag': {'file': 'no_such_list'}}}, 'preprocess.preflag'),
+])
+def test_check_config_files(conf, message, tmp_path, capsys):
+    import yaml
+    from hyperseti.cli.check_config import cmd_tool as check_config_tool
+    from hyperseti.config import check_config_files
+
+    cfg = merge_config(conf)
+    with pytest.raises(ValueError, match=message):
+        check_config_files(cfg)
+    path = tmp_path / 'bad.yaml'
+    path.write_text(yaml.safe_dump(conf))
+    with pytest.raises(SystemExit) as exc:
+        check_config_tool([str(path), '--no-color'])
+    assert exc.value.code == 1
+    assert message in capsys.readouterr().err
+
+
+def test_check_config_files_ignores_disabled_steps():
+    from hyperseti.config import check_config_files, default_config
+
+    check_config_files(merge_config({'screening': {'enabled': False, 'rules': 'missing'},
+                                     'classification': {'enabled': False, 'catalogs': 'missing'}}))
+    for preset in ('standard', 'cadence', 'gbt', 'wideband'):
+        check_config_files(default_config(preset))
+
+
+def test_check_config_directory_and_max_hint(tmp_path, capsys):
+    from hyperseti.cli.check_config import cmd_tool as check_config_tool
+
+    with pytest.raises(SystemExit) as exc:
+        check_config_tool([str(tmp_path)])
+    assert exc.value.code == 1
+    capsys.readouterr()
+    check_config_tool(['--explain', 'hitsearch.comb_blanking.max_blank_frac', '--no-color'])
+    assert '<= 1.0' in capsys.readouterr().out

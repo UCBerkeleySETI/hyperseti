@@ -9,8 +9,9 @@ import yaml
 
 from hyperseti.cli.check_config import Style, build_parser, check, render_config
 from hyperseti.config import (CONFIG_PRESETS, DEFAULT_CONFIG, LEGACY_MOVES, V1_MOVES, apply_set_values, config_warnings,
-                              is_auto, load_config_schema, merge_config, migrate_config, none_if_auto,
-                              parse_set_values, resolve_config, schema_defaults, schema_node, validate_config)
+                              default_config, is_auto, load_config, load_config_schema, merge_config, migrate_config,
+                              none_if_auto, parse_set_values, resolve_config, schema_defaults, schema_node,
+                              validate_config)
 
 
 def _run(argv):
@@ -522,4 +523,309 @@ def test_skill_docs_match_schemas_and_mcp():
     skill_md = (skill_dir / 'SKILL.md').read_text()
     missing_tools = [t for t in tool_names if f"`{t}`" not in skill_md]
     assert missing_tools == [], f"Missing MCP tools in skills/hyperseti/SKILL.md: {missing_tools}"
+
+
+def test_yaml_safe_load_blocks_unsafe_tags(tmp_path):
+    import yaml
+
+    bad_yaml = tmp_path / "unsafe.yaml"
+    bad_yaml.write_text("x: !!python/object/apply:os.system ['echo hacked']\n")
+    with pytest.raises(yaml.YAMLError):
+        load_config(str(bad_yaml))
+
+
+def test_default_and_resolve_config(tmp_path):
+    from hyperseti.config import CONFIG_PRESETS
+
+    for name in CONFIG_PRESETS:
+        cfg = default_config(name)
+        assert isinstance(cfg, dict)
+        assert 'preprocess' in cfg and 'dedoppler' in cfg and 'hitsearch' in cfg
+
+    cfg = default_config('wideband', max_dd=4.5, threshold=12.0, n_blank=2, screening='gbt_seticore2')
+    assert cfg['dedoppler']['max_dd'] == 4.5
+    assert cfg['hitsearch']['threshold'] == 12.0
+    assert cfg['hitsearch']['iterative_blanking']['enabled'] is True
+    assert cfg['hitsearch']['iterative_blanking']['max_iter'] == 2
+    assert cfg['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
+    assert cfg['screening'] == {
+        'enabled': True, 'rules': 'gbt_seticore2', 'drop': False, 'reject_nan': True,
+    }
+
+    yaml_path = tmp_path / "custom.yaml"
+    yaml_path.write_text("dedoppler:\n  max_dd: 3.0\n")
+    resolved = resolve_config(str(yaml_path), threshold=18.0)
+    assert resolved['dedoppler']['max_dd'] == 3.0
+    assert resolved['hitsearch']['threshold'] == 18.0
+    assert resolve_config(None)['dedoppler']['max_dd'] == 10.0
+
+    with pytest.raises(ValueError, match="Unknown preset"):
+        default_config("nonexistent")
+    with pytest.raises(ValueError, match="Unknown config override"):
+        default_config("standard", bogus_key=1)
+    with pytest.raises(FileNotFoundError):
+        resolve_config(str(tmp_path / "missing.yaml"))
+
+
+def test_resolve_config_none_overrides():
+    cfg = resolve_config('gbt', screening=None, min_dd=None, threshold=None)
+    assert not cfg['screening']['enabled']
+    assert cfg['screening']['rules'] is None
+    assert cfg['dedoppler']['min_dd'] == 'auto'          # None resets it to 'auto'
+    # None keeps the configured value for overrides with no 'off' meaning
+    assert cfg['hitsearch']['threshold'] == resolve_config('gbt')['hitsearch']['threshold']
+    with pytest.raises(ValueError, match='Unknown config override'):
+        resolve_config(None, not_an_option=1)
+
+
+def test_true_is_not_a_number():
+    with pytest.raises(ValueError, match='blank_extrema.threshold'):
+        merge_config({'preprocess': {'blank_extrema': True}})
+    assert merge_config({'preprocess': {'blank_extrema': 30}})['preprocess']['blank_extrema']['threshold'] == 30
+    edges = merge_config({'preprocess': {'preflag': {'edges': True}}})['preprocess']['preflag']['edges']
+    assert edges == DEFAULT_CONFIG['preprocess']['preflag']['edges']
+
+
+def test_normalize_method_shorthand():
+    assert merge_config({'preprocess': {'normalize': 'std'}})['preprocess']['normalize']['method'] == 'std'
+    assert default_config(normalize='std')['preprocess']['normalize']['method'] == 'std'
+
+
+@pytest.mark.parametrize('conf', [
+    {'hitsearch': {'boxcar_search': 4}},
+    {'hitsearch': {'iterative_blanking': 8}},
+    {'preprocess': {'normalize': 'sdt'}},
+    {'preprocess': {'flagging': 3}},
+])
+def test_unusable_scalar_shorthand_is_an_error(conf):
+    with pytest.raises(ValueError, match='Invalid hyperseti config'):
+        merge_config(conf)
+
+
+def test_bandpass_bool_override():
+    assert default_config(bandpass=False)['preprocess']['normalize']['bandpass']['enabled'] is False
+    assert default_config(bandpass=True) == default_config()
+
+
+@pytest.mark.parametrize('step, option', [
+    ('preprocess.normalize', 'bandpass.moving_median.n_points'),
+    ('preprocess.preflag', 'edges.n_chan'),
+    ('preprocess.dc_spike', 'padding'),
+    ('hitsearch.iterative_blanking', 'padding'),
+    ('classification', 'drift_tol'),
+])
+def test_set_option_leaves_step_disabled(step, option):
+    cfg = resolve_config(None, set_values={f'{step}.enabled': False})
+    cfg = resolve_config(cfg, set_values={f'{step}.{option}': 7})
+    node = cfg
+    for part in step.split('.'):
+        node = node[part]
+    assert node['enabled'] is False
+    for part in option.split('.'):
+        node = node[part]
+    assert node == 7
+
+
+def test_set_option_keeps_auto_dc_spike():
+    assert resolve_config(None, set_values={'preprocess.dc_spike.padding': 4})['preprocess']['dc_spike']['enabled'] == 'auto'
+
+
+def test_set_values_and_mappings_that_enable_a_step():
+    be = resolve_config(None, set_values={'preprocess.blank_extrema.threshold': 50})['preprocess']['blank_extrema']
+    assert be['enabled'] is True
+    assert resolve_config(None, set_values={'screening.rules': 'multibeam'})['screening']['enabled'] is True
+    assert resolve_config(None, set_values={'hitsearch.boxcar_search': {'n_trials': 3}}
+                          )['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 3}
+    assert merge_config({'hitsearch': {'boxcar_search': {'n_trials': 3}}})['hitsearch']['boxcar_search']['enabled'] is True
+
+
+def test_invalid_ranges_type_is_reported_with_other_errors():
+    with pytest.raises(ValueError, match='(?s)preflag.ranges.*hitsearch.threshold'):
+        merge_config({'preprocess': {'preflag': {'ranges': 5}}, 'hitsearch': {'threshold': -1}})
+
+
+@pytest.mark.parametrize('val', [float('nan'), float('inf')])
+def test_non_finite_numbers_are_invalid(val):
+    with pytest.raises(ValueError, match='must be finite'):
+        default_config(threshold=val)
+
+
+def test_blanking_warnings():
+    assert config_warnings(default_config(n_blank=1)) == []
+    for blanking in (False, {'max_iter': 1}):
+        msgs = config_warnings(merge_config({'hitsearch': {
+            'iterative_blanking': blanking, 'comb_blanking': {'min_cluster_hits': 3}}}))
+        assert any('comb_blanking' in m for m in msgs)
+
+
+@pytest.mark.parametrize('pipeline, expected', [
+    ({'blank_hits': True, 'n_blank': 8}, (True, 8, 8)),
+    ({'blank_hits': {'padding': 4}, 'n_blank': 6}, (True, 6, 4)),
+    ({'blank_hits': {'n_blank': 3, 'padding': 4}, 'n_blank': 6}, (True, 3, 4)),
+    ({'blank_hits': False, 'n_blank': 8}, (False, 4, 8)),
+    ({'n_blank': 1}, (False, 1, 8)),
+])
+def test_legacy_blank_hits_with_n_blank(pipeline, expected):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)
+        ib = merge_config({'pipeline': pipeline})['hitsearch']['iterative_blanking']
+    assert (ib['enabled'], ib['max_iter'], ib['padding']) == expected
+
+
+def test_on_off_configs():
+    from hyperseti.config import on_off_configs
+
+    kwargs = {'threshold': 30, 'set_values': {'dedoppler.max_dd': 2.0}, 'gulp_size': 1024, 'prefetch': False}
+    on, off, remaining = on_off_configs(None, 8, kwargs)
+    assert (on['hitsearch']['threshold'], off['hitsearch']['threshold']) == (30, 8)
+    assert on['dedoppler']['max_dd'] == off['dedoppler']['max_dd'] == 2.0
+    assert on['dedoppler']['plan'] == 'optimal'            # the cadence preset
+    assert remaining == {'gulp_size': 1024, 'prefetch': False}
+    assert set(kwargs) == {'threshold', 'set_values', 'gulp_size', 'prefetch'}
+    on, off, _ = on_off_configs({'hitsearch': {'threshold': 12}}, None, {})
+    assert on == off and on is not off
+
+
+def test_config_overrides_and_yaml_validation(tmp_path):
+    cfg = default_config('standard', n_blank=1)
+    assert cfg['hitsearch']['iterative_blanking']['enabled'] is False
+    assert cfg['hitsearch']['iterative_blanking']['max_iter'] == 1
+
+    with pytest.warns(DeprecationWarning):
+        merged = merge_config({'pipeline': {'n_blank': 1}})
+    assert merged['hitsearch']['iterative_blanking']['enabled'] is False
+
+    cfg_poly = default_config('standard', poly_fit=3)
+    assert cfg_poly['preprocess']['normalize']['bandpass']['method'] == 'poly'
+    assert cfg_poly['preprocess']['normalize']['bandpass']['poly']['order'] == 3
+
+    cfg_scr = default_config('standard', screening=['gbt_seticore2', 'multibeam'])
+    assert cfg_scr['screening'] == {
+        'enabled': True, 'rules': ['gbt_seticore2', 'multibeam'], 'drop': False, 'reject_nan': True,
+    }
+
+    empty_yml = tmp_path / 'empty.yaml'
+    empty_yml.write_text('')
+    assert load_config(empty_yml) == {}
+
+    list_yml = tmp_path / 'list.yaml'
+    list_yml.write_text('- a\n- b\n')
+    with pytest.raises(ValueError):
+        load_config(list_yml)
+
+
+def test_merge_config_defaults_and_overrides():
+    with pytest.warns(DeprecationWarning):
+        cfg = merge_config({'dedoppler': {'max_dd': 2.0}, 'preprocess': {'sk_flag': False}})
+    assert cfg['dedoppler']['max_dd'] == 2.0
+    assert cfg['dedoppler']['plan'] == DEFAULT_CONFIG['dedoppler']['plan']
+    assert cfg['preprocess']['flagging']['enabled'] is False
+    assert cfg['preprocess']['normalize']['enabled'] is True
+    assert cfg['preprocess']['normalize']['bandpass']['method'] == 'moving_median'
+    assert cfg['preprocess']['normalize']['method'] == 'mad'
+    assert cfg['pipeline']['n_overlap'] == 'auto'
+    assert cfg['pipeline']['gulp_size'] == 'auto'
+    assert cfg['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+    with pytest.warns(DeprecationWarning):
+        poly_cfg = merge_config({'preprocess': {'poly_fit': 5}})
+    assert poly_cfg['preprocess']['normalize']['bandpass']['method'] == 'poly'
+    assert poly_cfg['preprocess']['normalize']['bandpass']['poly']['order'] == 5
+    user = {'hitsearch': {'threshold': 7}}
+    merge_config(user)
+    assert user == {'hitsearch': {'threshold': 7}}
+
+
+def test_config_schema_completeness_and_validation():
+    assert schema_defaults() == DEFAULT_CONFIG
+    assert validate_config(DEFAULT_CONFIG) is DEFAULT_CONFIG
+
+    with pytest.warns(DeprecationWarning):
+        migrated = merge_config({
+            'preprocess': {
+                'bandpass': 'moving_average',
+                'bandpass_n_points': 4096,
+                'bandpass_window': 256,
+                'noise': 'std',
+                'blk_sk': True,
+                'blank_edges': {'n_chan': 16, 'coarse_only': False},
+            },
+            'sk_flag': {'n_sigma': 7},
+            'pipeline': {'blank_hits': {'n_blank': 3, 'padding': 12}},
+        })
+    bp = migrated['preprocess']['normalize']['bandpass']
+    assert bp['method'] == 'moving_average'
+    assert bp['moving_average']['n_points'] == 4096
+    assert bp['moving_average']['window_size'] == 256
+    assert migrated['preprocess']['normalize']['method'] == 'std'
+    assert migrated['preprocess']['block_sk']['enabled'] is True
+    assert migrated['preprocess']['preflag']['edges']['mode'] == 'gulp'
+    assert migrated['preprocess']['flagging']['sk']['n_sigma_upper'] == 7
+    assert migrated['preprocess']['flagging']['sk']['n_sigma_lower'] == 7
+    assert migrated['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 3, 'padding': 12}
+
+    with pytest.raises(ValueError, match='Unknown config section'):
+        merge_config({'bogus': {}})
+    with pytest.raises(ValueError, match='Unknown config key'):
+        merge_config({'dedoppler': {'unknown_opt': 1}})
+    with pytest.raises(ValueError, match='must be one of'):
+        merge_config({'preprocess': {'normalize': {'method': 'rms'}}})
+    with pytest.raises(ValueError, match='must be >='):
+        merge_config({'hitsearch': {'iterative_blanking': {'padding': -1}}})
+    with pytest.raises(ValueError, match='threshold'):
+        merge_config({'preprocess': {'blank_extrema': {'enabled': True}}})
+    with pytest.raises(ValueError, match='min_dd'):
+        merge_config({'dedoppler': {'max_dd': 1.0, 'min_dd': 2.0}})
+    with pytest.raises(ValueError, match='screening.rules'):
+        merge_config({'screening': {'enabled': True}})
+
+
+def test_resolve_runtime_config_fills_effective_defaults():
+    import numpy as np
+    from astropy import units as u
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+    from hyperseti.pipeline import resolve_runtime_config
+
+    def _arr(data):
+        md = {'frequency_start': 1500 * u.MHz, 'time_start': Time(60000.0, format='mjd'),
+              'time_step': 18.253611008 * u.s, 'frequency_step': 2.7939677238464355 * u.Hz,
+              'dims': ('time', 'beam_id', 'frequency')}
+        return from_metadata(np.asarray(data), md)
+
+    da = _arr(np.zeros((16, 1, 2**18), dtype='float32'))
+    cfg = merge_config({'dedoppler': {'max_dd': 2.0}, 'preprocess': {'block_sk': {'enabled': True}}})
+    full = resolve_runtime_config(cfg, da, gulp_size=2**16, n_overlap=512, nfpc=2**18)
+
+    assert cfg['dedoppler']['min_dd'] == 'auto'
+    assert cfg['preprocess']['normalize']['bandpass']['moving_median']['window_size'] == 'auto'
+    assert cfg['preprocess']['dc_spike']['enabled'] == 'auto'
+
+    assert full['observation']['nfpc'] == 2**18
+    assert full['preprocess']['dc_spike'] == {'enabled': True, 'n_chan': 'auto', 'padding': 2, 'n_avg': 4, 'dc_bin': 'auto'}
+    assert full['preprocess']['preflag']['edges'] == {'n_chan': 32, 'mode': 'coarse'}
+    bp = full['preprocess']['normalize']['bandpass']
+    assert bp['method'] == 'moving_median'
+    assert bp['moving_median']['window_size'] == 625
+    assert bp['moving_average']['window_size'] == 'auto'
+    assert full['preprocess']['normalize']['method'] == 'mad'
+    assert full['preprocess']['block_sk'] == {'enabled': True, 'n_chan_subband': 8192, 'n_dilate': 3, 'z_det': 5.0}
+    assert full['preprocess']['flagging'] == DEFAULT_CONFIG['preprocess']['flagging']
+    assert full['dedoppler']['min_dd'] == -2.0
+    assert isinstance(full['hitsearch']['min_fdistance'], int) and full['hitsearch']['min_fdistance'] > 0
+    assert full['pipeline']['gulp_size'] == 2**16
+    assert full['pipeline']['n_overlap'] == 512
+    assert full['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+
+    validate_config(full)
+    dumped = yaml.safe_dump(full, sort_keys=False)
+    reloaded = yaml.safe_load(dumped)
+    assert reloaded == full
+    assert merge_config(reloaded) == full
+
+    full_ns = resolve_runtime_config(cfg, da, gulp_size=2**16, n_overlap=0, nfpc=None)
+    assert full_ns['preprocess']['dc_spike']['enabled'] is False
+    assert full_ns['observation']['nfpc'] == 'auto'
+    da1 = _arr(np.zeros((1, 1, 2**12), dtype='float32'))
+    full_1 = resolve_runtime_config(cfg, da1, gulp_size=2**12, n_overlap=0, nfpc=None)
+    assert full_1['preprocess']['flagging']['enabled'] is False
 

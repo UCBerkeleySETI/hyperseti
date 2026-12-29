@@ -124,3 +124,9 @@ def test_pipeline_preflag_range_removes_signal(tmp_path):
         hits = hb.hit_table
     assert not (np.abs(hits['channel_idx'] - idx[0]) < 5).any()
     assert (np.abs(hits['channel_idx'] - idx[1]) < 5).any()
+
+
+def test_flag_csv_with_byte_order_mark(tmp_path):
+    path = tmp_path / 'bands.csv'
+    path.write_bytes(b'\xef\xbb\xbff_lo,f_hi,name\n1,2,a\n')
+    assert load_flag_file(path) == [{'f_lo': 1.0, 'f_hi': 2.0, 'name': 'a'}]

@@ -15,7 +15,7 @@ from hyperseti.viz import HitBrowser
 from hyperseti.viz.plotting import AUTO_FBIN_MAX_COLUMNS
 from hyperseti.viz import PlotAxes, imshow_dedopp, imshow_waterfall, overlay_hits, plot_event, plot_hits, plot_spectrum
 
-from .test_stage2_cpu import _make_hits_df, _make_synthetic_h5
+from ._helpers import _make_hits_df, _make_synthetic_h5
 
 FCH1, FOFF, TSAMP = 1420.0, -1e-6, 10.0
 
@@ -312,3 +312,242 @@ def test_overlay_show_extent():
     overlay_hits(hit, ax=ax, show_extent=True)
     band = ax.collections[-1].get_paths()[0].vertices
     assert np.isclose(band[:, 0].max() - band[:, 0].min(), 10 * abs(FOFF))
+
+
+def test_plotting_extents_pcolormesh_and_overlays(tmp_path):
+    from hyperseti.viz.plotting import _get_extent
+
+    h5_path = tmp_path / "plot_obs.h5"
+    _make_synthetic_h5(h5_path, foff=-1.5e-6)  # -1.5 Hz channels
+    hits = _make_hits_df(foff=-1.5e-6)
+
+    with hyperseti.load_data(h5_path) as ds:
+        # Sub-2 Hz channel spacing must not collapse via integer floor division
+        cut = ds.sel({"frequency": slice(100, 101)})
+        ex_x0, ex_x1, ex_y0, ex_y1 = _get_extent(cut, "frequency", "timestep")
+        assert np.isclose(abs(ex_x1 - ex_x0), 1.5)
+        assert (ex_y0, ex_y1) == (16.0, 0.0)
+
+        ex_c = _get_extent(cut, "channel", "time_elapsed")
+        # Pixels are centred on their channel: channel 100 spans [99.5, 100.5)
+        assert ex_c == (99.5, 100.5, 160.0, 0.0)
+
+        ex_mhz = _get_extent(ds, "frequency_mhz", "timestep")
+        assert np.isclose(ex_mhz[0], 1420.0)
+
+        with pytest.raises(ValueError):
+            _get_extent(ds, "bad_x", "timestep")
+        with pytest.raises(ValueError):
+            _get_extent(ds, "channel", "bad_y")
+
+        # Waterfall with ax=, percentile=, log=True, and drift-path overlay
+        fig, ax = plt.subplots()
+        ret_fig, ret_ax = imshow_waterfall(
+            ds, xaxis="frequency", yaxis="time_elapsed",
+            ax=ax, percentile=(1, 99), log=True,
+        )
+        assert ret_fig is fig and ret_ax is ax
+        overlay_hits(hits.iloc[0], ax=ax)
+        assert len(ax.lines) == 1
+        assert len(ax.collections) == 1
+        plt.close(fig)
+
+    # Stepped dedoppler array should trigger pcolormesh rendering cleanly
+    dr_stepped = np.array([-4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0])
+    dd_arr = DataArray(
+        np.ones((len(dr_stepped), 1, 64), dtype="float32"),
+        ("drift_rate", "beam_id", "frequency"),
+        {
+            "drift_rate": ArrayBasedDimensionScale("drift_rate", dr_stepped, "Hz/s"),
+            "beam_id": DimensionScale("beam_id", 0, 1, 1),
+            "frequency": DimensionScale("frequency", 1420.0, -1e-6, 64, "MHz"),
+        },
+        {"source": "STEPPED"},
+    )
+    fig, ax = plt.subplots()
+    imshow_dedopp(dd_arr, xaxis="frequency_mhz", yaxis="driftrate", ax=ax)
+    assert len(ax.collections) == 1  # QuadMesh from pcolormesh
+    overlay_hits(hits.iloc[:1], ax=ax)
+    assert len(ax.collections) == 2
+    plt.close(fig)
+
+    # Legacy pyplot colorbar workflow: imshow_dedopp(..., show_colorbar=False); plt.colorbar()
+    fig_cb = plt.figure()
+    plt.clf()
+    imshow_dedopp(dd_arr, xaxis="channel", yaxis="driftrate", show_colorbar=False)
+    cb = plt.colorbar()
+    assert cb is not None
+    plt.close(fig_cb)
+
+
+def test_plot_event_cadence(tmp_path):
+    arrays = []
+    scans = []
+    t0 = 60000.0
+    for idx, is_on in enumerate((True, False, True, False)):
+        p = tmp_path / f"scan_{idx}.h5"
+        _make_synthetic_h5(p, tstart=t0 + idx * (200.0 / 86400.0), source="TARGET" if is_on else "OFF")
+        ds = hyperseti.load_data(p)
+        arrays.append(ds)
+        hits = _make_hits_df().iloc[:1].copy() if is_on else _make_hits_df().iloc[0:0].copy()
+        scans.append(Scan.from_data_array(hits, ds, is_on=is_on))
+
+    events = pd.concat([
+        scans[0].hits.assign(event_id=0, scan_idx=0, filename=scans[0].filename),
+        scans[2].hits.assign(event_id=0, scan_idx=2, filename=scans[2].filename),
+    ], ignore_index=True)
+
+    try:
+        fig, axes = plot_event(events, scans, event_id=0, padding=32, data_arrays=arrays)
+        assert len(axes) == 4
+        assert "ON [0]" in axes[0].get_title(loc="left")
+        assert "OFF [1]" in axes[1].get_title(loc="left")
+        plt.close(fig)
+
+        # Also test loading via data_dir when data_arrays is not supplied
+        fig2, axes2 = plot_event(events, scans, event_id=0, padding=32, data_dir=tmp_path)
+        assert len(axes2) == 4
+        plt.close(fig2)
+    finally:
+        for ds in arrays:
+            ds.close()
+
+
+def test_new_plotting_diagnostics_and_single_hit_log_color(tmp_path):
+    from hyperseti.viz import (plot_cadence_diagnostics, plot_hit_summary, plot_screening_summary,
+                               plot_waterfall_and_dedopp)
+
+    hits = _make_hits_df()
+
+    # Regression: 1-hit table with log_color=True must not crash LogNorm
+    fig, ax = plot_hits(hits.iloc[:1], log_color=True)
+    assert len(ax.collections) == 1
+
+    # plot_hit_summary (full, 1-hit, and empty)
+    fig, axes = plot_hit_summary(hits, title="Test Dashboard")
+    assert axes.shape == (2, 2)
+    fig1, axes1 = plot_hit_summary(hits.iloc[:1])
+    assert axes1.shape == (2, 2)
+    fig0, axes0 = plot_hit_summary(hits.iloc[0:0])
+    assert axes0.shape == (2, 2)
+
+    # plot_screening_summary
+    fig_sc, (ax_bar, ax_scatter) = plot_screening_summary(hits, title="Screening")
+    assert len(ax_bar.patches) > 0 and len(ax_scatter.collections) >= 1
+
+    # plot_cadence_diagnostics
+    labeled = pd.DataFrame({
+        'f_start': [1420.1, 1420.2, 1420.3, 1420.4],
+        'drift_rate': [-0.3, 0.0, 0.2, -0.3],
+        'snr': [50.0, 30.0, 25.0, 48.0],
+        'ddsk': [0.4, 0.02, 5.0, 0.5],
+        'is_event': [True, False, False, True],
+        'is_rfi': [False, True, True, False],
+        'rfi_reason': ['', 'zero_drift', 'comb_rfi', ''],
+    })
+    fig_cd, (ax_fd, ax_prop) = plot_cadence_diagnostics(labeled, title="Cadence Diag")
+    assert len(ax_fd.collections) >= 2 and len(ax_prop.collections) >= 2
+
+    # plot_waterfall_and_dedopp
+    h5_path = tmp_path / "wf_dd.h5"
+    _make_synthetic_h5(h5_path)
+    with hyperseti.load_data(h5_path) as ds:
+        hb = HitBrowser(ds, hits)
+        wf, dd, ddsk = hb._dedoppler_stamp(hits.iloc[0], padding=32, kernel='ddsk')
+        fig_wd, axes_wd = plot_waterfall_and_dedopp(wf, dd, ddsk=ddsk, hits=hits.iloc[:1])
+        assert len(axes_wd) == 3
+
+        # plot_event with normalize=True + share_clim=True + overlay_all_hits=True + fbin=2
+        scans = [
+            Scan.from_data_array(hits.iloc[:1].copy(), ds, is_on=True),
+            Scan.from_data_array(hits.iloc[1:2].copy(), ds, is_on=False),
+        ]
+        events = hits.iloc[:1].assign(event_id=0, scan_idx=0)
+        fig_ev, axes_ev = hyperseti.plot_event(
+            events, scans, event_id=0, padding=32, data_arrays=[ds, ds],
+            normalize=True, share_clim=True, overlay_all_hits=True, fbin=2,
+        )
+        assert len(axes_ev) == 2
+
+
+def test_waterfall_overlay_passes_through_pixel_centres():
+    n_time, step = 8, 40
+    fch1, foff, tsamp = 1000.0, -2.0e-6, 10.0
+    data = np.random.default_rng(0).gamma(20, 5, (n_time, 1, 1024)).astype('float32')
+    scales = {
+        'time': TimeScale('time', 59000.0, tsamp, n_time, time_format='mjd'),
+        'beam_id': DimensionScale('beam_id', 0, 1, 1, units=''),
+        'frequency': DimensionScale('frequency', fch1, foff, 1024, units='MHz'),
+    }
+    ds = DataArray(data, ('time', 'beam_id', 'frequency'), scales, {'source': 'src'}, units='counts')
+    hits = pd.DataFrame({
+        'snr': [20.0], 'f_start': [fch1 + 300 * foff], 'drift_rate': [step * foff * 1e6 / tsamp],
+        'channel_idx': [300], 'gulp_channel_idx': [300], 'beam_idx': [0],
+        'extent_lower': [-2], 'extent_upper': [2],
+    })
+    _, ax = imshow_waterfall(ds, xaxis='channel', yaxis='timestep')
+    overlay_hits(hits, ax=ax, show_extent=True)
+    x, y = ax.lines[0].get_data()
+    rows = np.arange(n_time)
+    np.testing.assert_allclose(np.interp(rows + 0.5, y[:2], x[:2]), 300 + step * rows)
+    corners = ax.collections[-1].get_paths()[0].vertices[:4, 0]
+    np.testing.assert_allclose(corners, [x[0] - 2, x[0] + 2, x[1] + 2, x[1] - 2])
+
+
+def test_no_figure_left_open_on_bad_arguments():
+    from hyperseti.viz import plot_cadence_diagnostics
+
+    hits = pd.DataFrame({'snr': [20.0], 'f_start': [1000.0], 'drift_rate': [0.0],
+                         'channel_idx': [10], 'gulp_channel_idx': [10], 'beam_idx': [0]})
+    with pytest.raises(ValueError, match='missing required columns'):
+        plot_cadence_diagnostics(hits)
+    with pytest.raises(ValueError, match='plot arg'):
+        HitBrowser(_waterfall(n_chan=64), hits).view_hits(plot='bad')
+    assert plt.get_fignums() == []
+
+
+def test_plot_hit_summary_without_snr_column():
+    from hyperseti.viz import plot_hit_summary
+
+    hits = pd.DataFrame({'f_start': [1420.1, 1420.2], 'drift_rate': [0.1, -0.2]})
+    fig, _ = plot_hit_summary(hits)
+    plt.close(fig)
+
+
+def test_plotting_edge_cases():
+    from hyperseti.viz import plot_cadence_diagnostics, plot_screening_summary
+
+    def _wf(n_time=8, n_beam=1, n_chan=128, seed=0):
+        rng = np.random.default_rng(seed)
+        data = rng.normal(100.0, 5.0, size=(n_time, n_beam, n_chan)).astype('float32')
+        scales = {
+            'time': TimeScale('time', 60000.0, 10.0, n_time, time_format='mjd', time_delta_format='sec'),
+            'beam_id': DimensionScale('beam_id', 0, 1, n_beam, units=''),
+            'frequency': DimensionScale('frequency', 1420.0, -0.001, n_chan, units='MHz'),
+        }
+        return DataArray(data, ('time', 'beam_id', 'frequency'), scales, {'source': 'TEST'}, units='counts')
+
+    empty_scr = pd.DataFrame(columns=['f_start', 'drift_rate', 'screen_pass', 'screen_flags'])
+    fig, _ = plot_screening_summary(empty_scr, title='Empty Screen')
+    assert fig._suptitle is not None and fig._suptitle.get_text() == 'Empty Screen'
+    plt.close(fig)
+
+    fig, _ = plot_cadence_diagnostics(pd.DataFrame(), title='Empty Cadence')
+    assert fig._suptitle is not None and fig._suptitle.get_text() == 'Empty Cadence'
+    plt.close(fig)
+
+    with pytest.raises(ValueError):
+        plot_cadence_diagnostics(pd.DataFrame({'f_start': [1420.0], 'drift_rate': [0.1]}))
+
+    ds0 = _wf(n_time=8, n_beam=2, n_chan=128, seed=1)
+    ds1 = _wf(n_time=8, n_beam=2, n_chan=128, seed=2)
+    s0 = Scan.from_data_array(pd.DataFrame({'f_start': [1419.95], 'drift_rate': [0.0], 'snr': [30.0], 'beam_idx': [1]}), ds0, True)
+    s1 = Scan.from_data_array(pd.DataFrame(columns=['f_start', 'drift_rate', 'snr', 'beam_idx']), ds1, False)
+    ev = pd.DataFrame({'event_id': [0], 'scan_idx': [0], 'f_start': [1419.95], 'drift_rate': [0.0], 'snr': [30.0], 'beam_idx': [1]})
+    fig, axes = plot_event(ev, [s0, s1], data_arrays=[ds0, ds1], padding=16, share_clim=True,
+                           apply_transform=lambda x: x, overlay_all_hits=True)
+    assert len(axes) == 2
+    plt.close(fig)
+
+    fig, ax = plot_spectrum(ds0, figsize=(6, 3))
+    plt.close(fig)

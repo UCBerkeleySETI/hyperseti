@@ -233,6 +233,247 @@ def test_dedoppler_simple():
 
     assert np.max(xd_norm) > 50
 
+
+def test_dedoppler_tiling_sk_zero_and_edge_nvalid():
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+    from hyperseti.kernels.dedoppler import DedopplerMan
+
+    def _mk(data):
+        return from_metadata(cp.asarray(data), {
+            "frequency_start": 1000.0 * u.MHz,
+            "time_start": Time("2025-01-01T00:00:00"),
+            "time_step": 0.5 * u.s,
+            "frequency_step": 1.0 * u.Hz,
+            "dims": ("time", "beam_id", "frequency"),
+        })
+
+    T, B, F = 16, 1, 256
+    da_z = _mk(np.zeros((T, B, F), dtype="float32"))
+    mm = DedopplerMan()
+    mm.init(T, B, F, 5, kernel="ddsk")
+    dd, sk = mm.execute(da_z, cp.asarray([-2, -1, 0, 1, 2], dtype=cp.int32))
+    assert np.all(cp.asnumpy(dd) == 0.0)
+    assert np.all(np.isnan(cp.asnumpy(sk)))
+
+    da_1 = _mk(np.ones((T, B, F), dtype="float32"))
+    mm.init(T, B, F, 17, kernel="ddsk")
+    shifts = np.arange(-8, 9, dtype="int32")
+    _, sk1 = mm.execute(da_1, cp.asarray(shifts))
+    sk1_np = cp.asnumpy(sk1)
+    assert np.allclose(sk1_np[16, 0, -5:-1], 0.0, atol=1e-5)
+    assert np.isnan(sk1_np[16, 0, -1])
+
+
+def test_dedoppler_narrow_bounds_plan_and_attrs():
+    import pytest
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+    from hyperseti.processing.dedoppler import apply_boxcar_drift
+
+    da = from_metadata(cp.ones((16, 1, 256), dtype=cp.float32), {
+        "frequency_start": 1000.0 * u.MHz,
+        "time_start": Time("2025-01-01T00:00:00"),
+        "time_step": 1.0 * u.s,
+        "frequency_step": 1.0 * u.Hz,
+        "dims": ("time", "beam_id", "frequency"),
+    })
+    da.attrs["preprocess"] = {"level": cp.ones((1, 256), dtype=cp.float32)}
+
+    with pytest.raises(ValueError, match="no drift trials"):
+        dedoppler(da, max_dd=0.02, min_dd=0.01)
+
+    with pytest.raises(ValueError, match="Unknown dedoppler plan"):
+        dedoppler(da, max_dd=0.5, plan="full")
+
+    dd = dedoppler(da, max_dd=0.5, plan="optimal")
+    assert "preprocess" not in dd.attrs
+    dd = apply_boxcar_drift(dd)
+    assert dd.data.shape[2] == 256
+
+
+def test_matched_filter_keeps_unit_noise_and_commutes():
+    import pytest
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+    from hyperseti.utils.filter import apply_boxcar
+
+    def _arr(data):
+        return from_metadata(cp.asarray(data), {
+            'frequency_start': 1500 * u.MHz, 'time_start': Time(60000.0, format='mjd'),
+            'time_step': 1.0 * u.s, 'frequency_step': 1.0 * u.Hz, 'dims': ('time', 'beam_id', 'frequency'),
+        })
+
+    rng = np.random.default_rng(3)
+    T, F = 32, 8192
+    noise = rng.normal(0, 1, (T, 1, F)).astype('float32')
+    da = _arr(noise)
+    for B in (1, 4, 16):
+        out = dedoppler(da, max_dd=8.0, plan='optimal', boxcar_size=B, apply_smearing_corr=True)
+        d = cp.asnumpy(out.data)[:, 0, 64:-64]
+        assert np.std(d) == pytest.approx(1.0, abs=0.05), B
+        assert out.attrs['boxcar_size'] == B
+
+    B = 8
+    after = dedoppler(da, max_dd=4.0, plan='optimal', boxcar_size=B)
+    da_in = _arr(apply_boxcar(cp.asarray(noise), B, axis=2, mode='gaussian'))
+    before = dedoppler(da_in, max_dd=4.0, plan='optimal')
+    a, b = cp.asnumpy(after.data)[:, 0, 256:-256], cp.asnumpy(before.data)[:, 0, 256:-256]
+    assert np.allclose(a, b, atol=1e-3)
+
+
+def test_ddsk_gpu_includes_time_offset():
+    import pandas as pd
+    from hyperseti.core.data_array import DataArray
+    from hyperseti.core.dimension_scale import DimensionScale, TimeScale
+    from hyperseti.processing.hitsearch import hit_features
+    from hyperseti.processing.preprocess import normalize
+    from hyperseti.utils.gpu import to_numpy
+
+    rng = np.random.default_rng(42)
+    n_t, n_f = 16, 1024
+    t_drift = np.linspace(1.0, 3.0, n_t, dtype=np.float32)[:, None, None]
+    raw = (100.0 + rng.normal(0.0, 5.0, (n_t, 1, n_f))).astype(np.float32) * t_drift
+    raw[:, 0, 512] += 200.0
+    scales = {
+        'time': TimeScale('time', 59000.0, 18.253611, n_t, time_format='mjd', time_delta_format='sec'),
+        'beam_id': DimensionScale('beam_id', 0, 1, 1, units=''),
+        'frequency': DimensionScale('frequency', 1500.0, -2.7939677e-6, n_f, units='MHz'),
+    }
+    da = DataArray(cp.asarray(raw), ('time', 'beam_id', 'frequency'), scales, {'name': 'synth'}, units='counts')
+    normalize(da, bandpass='moving_median', bandpass_window=65, noise='mad')
+    assert np.max(np.abs(da.attrs['preprocess']['time_offset'])) > 0.5
+
+    dd, dd_sk = dedoppler(da, max_dd=0.0, kernel='ddsk')
+    hits = pd.DataFrame({
+        'gulp_channel_idx': [512],
+        'beam_idx': [0],
+        'drift_rate': [0.0],
+        'snr': [float(to_numpy(dd.data[0, 0, 512]))],
+        'boxcar_size': [1],
+    })
+    hit_features(hits, da)
+    ddsk_val = float(to_numpy(dd_sk.data[0, 0, 512]))
+    assert abs(ddsk_val - float(hits['hit_sk'].iloc[0])) < 1e-3
+
+
+def test_dedoppler_no_negative_zero_drift_rate():
+    from hyperseti.core.data_array import DataArray
+    from hyperseti.core.dimension_scale import DimensionScale, TimeScale
+
+    rng = np.random.default_rng(5)
+    raw = (100.0 + rng.normal(0.0, 5.0, (16, 1, 2048))).astype(np.float32)
+    scales = {
+        'time': TimeScale('time', 59000.0, 18.253611, 16, time_format='mjd', time_delta_format='sec'),
+        'beam_id': DimensionScale('beam_id', 0, 1, 1, units=''),
+        'frequency': DimensionScale('frequency', 1500.0, -2.7939677e-6, 2048, units='MHz'),
+    }
+    da = DataArray(cp.asarray(raw), ('time', 'beam_id', 'frequency'), scales, {'name': 'synth'}, units='counts')
+    dd = dedoppler(da, max_dd=2.0, kernel='dedoppler')
+    dr = np.asarray(dd.drift_rate)
+    zeros = dr[dr == 0.0]
+    assert len(zeros) == 1
+    assert not bool(np.signbit(zeros[0]))
+
+
+def _dd_make_da(data, df=2.79, dt=18.0, on_gpu=True):
+    from astropy.time import Time
+    from hyperseti.core.data_array import from_metadata
+
+    arr = cp.asarray(data, dtype='float32') if on_gpu else np.asarray(data, dtype='float32')
+    da = from_metadata(arr, {
+        'frequency_start': 1000.0 * u.MHz,
+        'time_start': Time('2025-01-01T00:00:00'),
+        'time_step': dt * u.s,
+        'frequency_step': df * u.Hz,
+        'dims': ('time', 'beam_id', 'frequency'),
+    })
+    da.attrs.update({'name': 'test', 'source': 'SYNTH'})
+    return da
+
+
+def test_bug04_dedoppler_edge_n_valid_and_cpu_stamp_parity():
+    from hyperseti.processing.dedoppler import dedoppler_cpu as _dedoppler_stamp_cpu
+    from hyperseti.processing.preprocess import normalize
+
+    T, F = 16, 256
+    data = np.zeros((T, 1, F), dtype='float32')
+    shift = -8
+    for t in range(T):
+        c = 4 - (abs(shift) * t + T // 2) // T
+        if 0 <= c < F:
+            data[t, 0, c] = 5.0
+    da = _dd_make_da(data, df=1.0, dt=1.0)
+    dd, sk = dedoppler(da, max_dd=1.0, plan='optimal', kernel='ddsk')
+    dd_np = cp.asnumpy(dd.data)
+    dr_idx = int(np.argmin(np.abs(np.asarray(dd.drift_rate) - (-0.5))))
+    n_val = sum(1 for t in range(T) if 4 - (8 * t + 8) // 16 >= 0)
+    assert n_val >= 8
+    assert np.isclose(dd_np[dr_idx, 0, 4], 5.0 * np.sqrt(n_val), rtol=1e-4)
+    assert dd_np[0, 0, 0] == 0.0
+
+    rng = np.random.default_rng(6)
+    n_acc = max(1, int(round(2.0 * 18.0 * 2.79)))
+    noise = (100.0 * (1.0 + rng.normal(0.0, 1.0, (16, 1, 256)) / np.sqrt(n_acc))).astype('float32')
+    noise[0:9, 0, 4] += 5.0
+    da_norm_gpu = normalize(_dd_make_da(noise.copy()))
+    dd_g, sk_g = dedoppler(da_norm_gpu, max_dd=1.0, plan='optimal', kernel='ddsk')
+    da_norm_cpu = _dd_make_da(cp.asnumpy(da_norm_gpu.data), on_gpu=False)
+    da_norm_cpu.attrs['preprocess'] = {
+        k: cp.asnumpy(v) if isinstance(v, cp.ndarray) else v
+        for k, v in da_norm_gpu.attrs['preprocess'].items()
+    }
+    dd_c, sk_c = _dedoppler_stamp_cpu(da_norm_cpu, max_dd=1.0, kernel='ddsk')
+    assert np.allclose(dd_c.data, cp.asnumpy(dd_g.data), atol=1e-4)
+    finite = np.isfinite(cp.asnumpy(sk_g.data))
+    assert np.allclose(sk_c.data[finite], cp.asnumpy(sk_g.data)[finite], rtol=1e-4, atol=1e-4)
+
+
+def test_bug08_dedoppler_simple_no_wraparound():
+    T, F = 16, 128
+    arr = np.zeros((T, 1, F), dtype='float32')
+    arr[:, 0, 1] = 10.0
+    for gpu in (False, True):
+        da = _dd_make_da(arr.copy(), df=1.0, dt=1.0, on_gpu=gpu)
+        out = dedoppler_simple(da, -0.5 * u.Hz / u.s)
+        res = cp.asnumpy(out.data) if gpu else out.data
+        assert np.all(res[:, 0, F - 16:] == 0.0)
+
+
+def test_bug09_ddsk_baseline_offset():
+    from hyperseti.pipeline import GulpPipeline
+
+    F = 2048
+    rng = np.random.default_rng(11)
+    n_acc = max(1, int(round(2.0 * 18.0 * 2.79)))
+    x = (100.0 * (1.0 + rng.normal(0.0, 1.0, (16, 1, F)) / np.sqrt(n_acc))).astype('float32')
+    x[:, 0, 1000] += 250.0
+    da = _dd_make_da(x)
+    cfg = {
+        'preprocess': {
+            'flagging': {'enabled': False},
+            'normalize': {
+                'enabled': True,
+                'bandpass': {'enabled': True, 'method': 'moving_average', 'moving_average': {'window_size': 128}},
+            },
+        },
+        'dedoppler': {'kernel': 'ddsk', 'max_dd': 0.5, 'apply_smearing_corr': False, 'plan': 'optimal'},
+        'hitsearch': {
+            'threshold': 15.0,
+            'boxcar_search': {'enabled': True, 'n_trials': 3},
+            'iterative_blanking': {'enabled': False},
+        },
+    }
+    pipe = GulpPipeline(da, cfg)
+    hits = pipe.run()
+    assert len(hits) >= 1
+    assert hits.iloc[0]['ddsk'] < 0.3
+    assert hits.iloc[0]['hit_sk'] < 0.3
+    sk_bg = cp.asnumpy(pipe.dedopp_sk.data)
+    mid_idx = sk_bg.shape[0] // 2
+    bg_vals = sk_bg[mid_idx, 0, 200:800]
+    assert 0.7 < float(np.nanmedian(bg_vals)) < 1.3
+
 if __name__ == "__main__":
     test_dedoppler()
     test_dedoppler_boxcar()

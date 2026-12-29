@@ -544,3 +544,37 @@ def test_multibeam_comb_isolation():
     assert len(b1) == 1
     assert int(b1.iloc[0]['comb_n_teeth']) == 1
     assert abs(float(b1.iloc[0]['channel_idx']) - c_b1) <= 15
+
+
+def test_comb_representative_survives_a_second_drift_cluster():
+    from hyperseti.processing.hitsearch import harvest_comb_teeth
+
+    rng = np.random.default_rng(1)
+    n_drift, n_chan, df_hz = 41, 65536, 2.7939677
+    teeth = np.round(500 + np.arange(170) * 1000.0 / df_hz).astype(int)
+    plane = rng.normal(0, 1, (n_drift, 1, n_chan)).astype('float32')
+    for didx, amp in ((18, 40), (19, 60), (20, 70), (21, 68), (22, 60), (23, 40)):
+        for offset in (-1, 0, 1):
+            plane[didx, 0, teeth + offset] += amp
+    meta = {'frequency_start': 1550.0 * u.MHz, 'frequency_step': -df_hz * u.Hz,
+            'time_start': Time(60000.0, format='mjd'), 'time_step': 18.25 * u.s,
+            'dims': ('time', 'beam_id', 'frequency')}
+    dedopp = from_metadata(plane, dict(meta))
+    dedopp.drift_rate = np.arange(n_drift) * 0.0102
+    data = from_metadata(rng.normal(0, 1, (16, 1, n_chan)).astype('float32'), dict(meta))
+
+    didx = np.array([19] * 4 + [20] * 4 + [21] * 3 + [22] * 4)
+    channel = teeth[5 + 9 * np.arange(len(didx))]
+    hits = pd.DataFrame({
+        'beam_idx': 0, 'driftrate_idx': didx, 'gulp_channel_idx': channel, 'snr': 60.0,
+        'f_start': 1550.0 - channel * df_hz / 1e6, 'drift_rate': didx * 0.0102,
+        'extent_lower': 2, 'extent_upper': 2,
+    })
+    hits.loc[7, 'snr'] = 100.0
+    result = harvest_comb_teeth(dedopp, data, hits)
+
+    assert result.n_combs == 1 and list(result.rep_updates) == [7]
+    assert result.rep_updates[7]['comb_n_teeth'] > 150
+    assert 7 not in result.suppressed_indices
+    assert len(result.suppressed_indices) == len(set(result.suppressed_indices))
+    assert list(hits.drop(index=result.suppressed_indices).index) == [7]

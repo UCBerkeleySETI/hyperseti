@@ -1,5 +1,8 @@
 """CPU-only compatibility tests for installing and running hyperseti without CuPy."""
 import importlib
+import pkgutil
+import sys
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
@@ -239,3 +242,119 @@ def test_convert_closes_hit_db(tmp_path):
     # File handle must already be closed so reopening in 'w' succeeds cleanly
     with HitDatabase(db_path, mode="w") as db:
         assert db.list_obs() == []
+
+
+def test_cpu_imports_without_cupy():
+    import hyperseti.io.hit_db
+    import hyperseti.utils.timing
+    import hyperseti.viz
+    from hyperseti.utils.gpu import require_cupy, to_numpy
+
+    assert hasattr(hyperseti, "__version__")
+    arr = np.arange(6, dtype="float32")
+    assert np.array_equal(to_numpy(arr), arr)
+    if not HAS_CUPY:
+        with pytest.raises(ImportError, match="CuPy is required"):
+            require_cupy("unit test")
+        with pytest.raises(ImportError, match="CuPy is required"):
+            _ = hyperseti.find_et
+
+
+def test_top_level_cpu_exports():
+    for sym in (
+        "DataArray", "from_metadata", "split_metadata", "load_data", "from_h5", "from_fil",
+        "HitBrowser", "HitDatabase", "imshow_waterfall", "imshow_dedopp",
+        "overlay_hits", "plot_event", "screen_hits", "describe_flags",
+        "find_events", "find_et_cadence",
+    ):
+        assert hasattr(hyperseti, sym), f"Missing top-level export: {sym}"
+
+
+def test_lazy_test_data_and_cadence_locator():
+    td = importlib.import_module("hyperseti.test_data")
+    assert Path(td.voyager_h5).exists()
+    with pytest.raises(AttributeError):
+        _ = td.nonexistent_attr_xyz
+
+
+def test_star_import_without_cupy():
+    import subprocess
+    code = ("import sys; sys.modules['cupy'] = None\n"
+            "from hyperseti import *\n"
+            "import hyperseti\n"
+            "assert not hyperseti.HAS_CUPY and 'find_et' not in hyperseti.__all__\n"
+            "assert 'find_et' in dir(hyperseti) and callable(load_config)\n")
+    res = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_all_lists_gpu_names_with_cupy():
+    assert ('find_et' in hyperseti.__all__) == hyperseti.HAS_CUPY
+
+
+def test_no_package_file_is_ignored():
+    """hatchling leaves ignored files out of the wheel, even tracked ones."""
+    import subprocess
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / '.git').exists():
+        pytest.skip('needs a git checkout')
+    tracked = subprocess.run(['git', 'ls-files', 'hyperseti'], cwd=repo, capture_output=True, text=True).stdout
+    ignored = subprocess.run(['git', 'check-ignore', '--no-index', '--stdin'], cwd=repo, input=tracked,
+                             capture_output=True, text=True).stdout
+    assert ignored == ''
+
+
+@pytest.mark.parametrize('order', [
+    'import hyperseti.pipeline, hyperseti; f = hyperseti.normalize',
+    'import hyperseti; f0 = hyperseti.normalize; import hyperseti.pipeline; f = hyperseti.normalize',
+])
+def test_normalize_attribute_in_fresh_interpreter(order):
+    import subprocess
+    code = (f"{order}\n"
+            "import types\n"
+            "from hyperseti.processing.preprocess import normalize\n"
+            "assert not isinstance(f, types.ModuleType), f\n"
+            "assert f is normalize\n")
+    subprocess.run([sys.executable, '-c', code], check=True)
+
+
+def test_public_names_are_not_submodules():
+    """A submodule named like a public function would replace it as an attribute once imported."""
+    submodules = {m.name for m in pkgutil.iter_modules(hyperseti.__path__)}
+    functions = {n for n, (_, attr) in {**hyperseti._LAZY, **hyperseti._GPU_ONLY}.items() if attr is not None}
+    assert not submodules & functions
+
+
+def test_other_package_attributes_unaffected():
+    importlib.import_module('hyperseti.injection')
+    assert isinstance(hyperseti.injection, type(sys))
+    hyperseti.some_user_attribute = 1
+    assert hyperseti.some_user_attribute == 1
+    del hyperseti.some_user_attribute
+
+
+def test_import_is_lazy():
+    import os
+    import subprocess
+
+    code = ("import sys, hyperseti; "
+            "print(int('sklearn' in sys.modules), int('matplotlib.pyplot' in sys.modules))")
+    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True,
+                         env={**os.environ, 'PYTHONPATH': os.path.dirname(os.path.dirname(__file__))})
+    assert out.stdout.split() == ['0', '0']
+    assert hyperseti.HitBrowser.__name__ == 'HitBrowser'
+    with pytest.raises(AttributeError):
+        hyperseti.not_a_name
+
+
+def test_timeme_preserves_metadata_and_return_value():
+    from hyperseti.utils.timing import timeme
+
+    @timeme
+    def sample_fn(x, y=2):
+        """Sample docstring."""
+        return x + y
+
+    assert sample_fn.__name__ == "sample_fn"
+    assert sample_fn.__doc__ == "Sample docstring."
+    assert sample_fn(3, y=4) == 7

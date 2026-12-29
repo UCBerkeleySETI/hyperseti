@@ -10,7 +10,6 @@ from hyperseti.utils.gpu import HAS_CUPY
 
 GPU_ONLY_MODULES = [
     "test_blanking.py",
-    "test_bugfixes_all_phases.py",
     "test_dedoppler.py",
     "test_dedoppler_plan.py",
     "test_dedoppler_rounding.py",
@@ -21,7 +20,6 @@ GPU_ONLY_MODULES = [
     "test_kernel_manager.py",
     "test_kurtosis.py",
     "test_multibeam.py",
-    "test_new_features.py",
     "test_normalize.py",
     "test_peak_kernel.py",
     "test_pipeline.py",

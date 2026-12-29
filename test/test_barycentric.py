@@ -130,3 +130,27 @@ def test_unavailable(no_network):
         barycentric_factor(_array(sky_coord=None), strict=True)
     with pytest.raises(BarycentricUnavailable, match='telescope'):
         barycentric_velocity(_array(sky_coord=sc, telescope_id=None))
+
+
+@pytest.mark.parametrize('value', ['6', ' 6 ', 6, 6.0, np.float64(6), np.int32(6), 'GBT'])
+def test_telescope_id_forms(value):
+    from hyperseti.observation.telescopes import telescope_id
+
+    assert telescope_id(value) == 6
+
+
+@pytest.mark.parametrize('value', [6.5, float('nan'), 'nowhere', ''])
+def test_telescope_id_rejects(value):
+    from hyperseti.observation.telescopes import telescope_id
+
+    with pytest.raises(ValueError, match='Unknown telescope'):
+        telescope_id(value)
+
+
+def test_barycentric_correction_with_numeric_string_telescope():
+    from hyperseti.injection import make_background
+
+    bg = make_background(n_chan=16, seed=0)
+    bg.attrs['sky_coord'] = SkyCoord('17h12m40s', '+12d24m13s')
+    factor = barycentric_factor(bg, telescope='6')
+    assert factor is not None and factor == barycentric_factor(bg, telescope='GBT')

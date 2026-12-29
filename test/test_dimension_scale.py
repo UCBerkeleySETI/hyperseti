@@ -150,6 +150,91 @@ def test_index():
     assert np.allclose(ds1.index(q), [0, 10, 21])
 
 
+def test_dimension_scale_slicing_indexing_and_math():
+    ds = DimensionScale("frequency", 100.0, 0.5, n_step=10, units="MHz")
+
+    # Non-divisible slice step
+    sub = ds[1:6:2]
+    assert len(sub) == 3
+    assert np.allclose(np.asarray(sub), [100.5, 101.5, 102.5])
+
+    # Negative indexing and exact upper bound
+    assert np.isclose(ds[-1], 104.5)
+    with pytest.raises(IndexError):
+        _ = ds[10]
+    with pytest.raises(IndexError):
+        _ = ds[-11]
+
+    # index() bounds and Quantity val2
+    with pytest.raises(ValueError):
+        ds.index(105.0)
+    with pytest.raises(ValueError):
+        ds.index(np.array([100.0, 105.0]))
+    i, j = ds.index(101.0 * u.MHz, 105.0 * u.MHz)
+    assert (i, j) == (2, 10)
+
+    # Scalar * and / scale both val_start and val_step
+    scaled = ds * 2
+    assert scaled.val_start == 200.0
+    assert scaled.val_step == 1.0
+    assert scaled.units == u.MHz
+
+    div_q = ds / (2.0 * u.s)
+    assert np.isclose(div_q.val_start, 50.0)
+    assert np.isclose(div_q.val_step, 0.25)
+    assert div_q.units == (u.MHz / u.s)
+
+    # Scale * scale returns Quantity array
+    prod = ds * ds
+    assert isinstance(prod, u.Quantity)
+    assert np.allclose(prod.to_value(u.MHz ** 2), np.asarray(ds) ** 2)
+
+
+def test_time_scale_bounds_and_slicing():
+    ts = TimeScale("time", 60000.0, 2.0, n_step=5, time_format="mjd", time_delta_format="sec")
+    assert ts[-1] == ts[4]
+    with pytest.raises(IndexError):
+        _ = ts[5]
+    sub = ts[0:5:2]
+    assert len(sub) == 3
+
+
+def test_array_based_dimension_scale():
+    from hyperseti.core.dimension_scale import ArrayBasedDimensionScale
+
+    vals = np.array([0.0, 1.0, 3.0, 7.0])
+    s = ArrayBasedDimensionScale("drift_rate", vals, units="Hz/s")
+    assert len(s) == 4
+    assert s.start == 0.0 * u.Hz / u.s
+    assert s[2] == 3.0
+    assert isinstance(s[1:3], ArrayBasedDimensionScale)
+    assert np.array_equal(np.asarray(s), vals)
+    assert np.allclose(s.generate(1, 3).value, [1.0, 3.0])
+
+    s_mhz = s.to("mHz/s")
+    assert np.allclose(np.asarray(s_mhz), vals * 1000.0)
+    assert s.index(3.0 * u.Hz / u.s) == 2
+    assert np.array_equal(s.index(np.array([0.0, 7.0])), [0, 3])
+    with pytest.raises(ValueError):
+        s.index(10.0)
+
+
+def test_dimension_scale_unit_adoption_and_guards():
+    from hyperseti.core.dimension_scale import ArrayBasedDimensionScale
+
+    scale = DimensionScale('freq', 100.0 * u.MHz, -0.001 * u.MHz, 16, units=None)
+    assert scale.units == u.MHz
+
+    zero_step = DimensionScale('bad', 0.0, 0.0, 8, units='Hz')
+    with pytest.raises(ValueError):
+        zero_step.index(0.0)
+
+    empty_arr = ArrayBasedDimensionScale('empty', np.array([], dtype='float64'), 'Hz')
+    assert len(empty_arr) == 0
+    with pytest.raises(ValueError):
+        _ = empty_arr.start
+
+
 if __name__ == "__main__":
     test_dimension_scale()
     test_time_scale()

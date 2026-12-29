@@ -132,3 +132,33 @@ def test_find_et_log_output_no_duplicates_and_yaml_channels(tmp_path, capsys):
     # File log has same line count as stdout (excluding the post-return @timeme line)
     non_timer_stdout = [ln for ln in stdout_lines if not ln.startswith("[hyperseti.timer]")]
     assert len(file_lines) == len(non_timer_stdout)
+
+
+def test_log_no_mutable_default_leak():
+    from hyperseti.utils.log import update_levels
+
+    set_log_level("warning")
+    update_levels("warning")
+
+
+def test_logger_registry_views():
+    from hyperseti.utils import log
+
+    logger = log.get_logger('hyperseti.test_registry_views')
+    assert 'hyperseti.test_registry_views' in log.logger_name_list
+    assert any(lgr is logger for lgr in log.logger_list)
+
+
+def test_log_level_case_insensitive_and_lazy_propagation():
+    import logbook
+    import pytest
+    from hyperseti.utils.log import get_logger
+
+    try:
+        set_log_level('warning')
+        lazy_log = get_logger('hyperseti._test_lazy_propagation')
+        assert lazy_log.level == logbook.WARNING
+        with pytest.raises(ValueError):
+            set_log_level('NOT_A_VALID_LEVEL')
+    finally:
+        set_log_level('info')

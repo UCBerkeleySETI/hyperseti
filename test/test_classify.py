@@ -317,3 +317,43 @@ def test_find_et_voyager_grouped_as_carrier_sidebands_and_identified():
     with find_et(voyager_h5, threshold=15.0, max_dd=4.0, verbose=False, classification=False) as hb_off:
         assert 'signal_class' not in hb_off.hit_table.columns
         assert 'rfi_source' not in hb_off.hit_table.columns
+
+
+@pytest.mark.parametrize('spacing_hz, expected', [(1000.0, 'GPS_L2C'), (50.0, 'GPS_L2C'), (300.0, 'GPS_L2C'),
+                                                  (333.0, ''), (425.0, ''), (575.0, '')])
+def test_harmonics_of_a_small_spacing_do_not_match_everything(spacing_hz, expected):
+    hits = pd.DataFrame([dict(f_start=1227.6, drift_rate=0.4, snr=50.0, hit_sk=1.0, signal_extent=10.0,
+                              comb_n_teeth=50, comb_spacing_hz=spacing_hz, comb_acf_r=0.5,
+                              comb_f_min=1227.0, comb_f_max=1228.0, comb_peak_cv=0.9)])
+    assert classify_hits(hits)['rfi_source'].iloc[0] == expected
+
+
+def test_directory_does_not_hide_bundled_catalog(tmp_path, monkeypatch):
+    (tmp_path / 'satellites').mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert load_catalog('satellites')[0]['name'] == 'satellites'
+
+
+def test_classify_csv_subcarrier_pipe_and_null_telescope(tmp_path):
+    csv_path = tmp_path / 'cat.csv'
+    csv_path.write_text(
+        'name,category,f_min_mhz,f_max_mhz,subcarrier_hz\n'
+        'TestSat,satellite,1419.0,1421.0,22500|45000\n'
+    )
+    loaded = load_catalog(str(csv_path))
+    assert loaded[0]['sources'][0]['subcarrier_hz'] == [22500.0, 45000.0]
+
+    hits = pd.DataFrame({
+        'f_start': [1420.0, 1420.0001],
+        'drift_rate': [0.0, 0.0],
+        'snr': [20.0, 20.0],
+        'telescope_id': [4, 4],     # Parkes (not GBT=6)
+    })
+    cat = {
+        'name': 'gbt_only',
+        'telescope': 'GBT',
+        'sources': [{'name': 'LocalRFI', 'category': 'local', 'f_min_mhz': 1419.0,
+                     'f_max_mhz': 1421.0, 'telescope': None}],
+    }
+    res = identify_rfi_sources(hits, catalogs=cat)
+    assert (res['rfi_source'] == '').all()

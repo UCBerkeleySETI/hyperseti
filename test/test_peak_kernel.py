@@ -144,6 +144,47 @@ def test_hitsearch():
     print(pf.info())
 
 
+def test_peak_finder_nms_and_nan_handling():
+    from hyperseti.kernels.peak_finder import filter_adjacent_hits
+
+    vals = cp.asarray([25.0, 20.0, 30.0], dtype=cp.float32)
+    f_idx = cp.asarray([7, 8, 16], dtype=cp.int32)
+    t_idx = cp.asarray([0, 0, 0], dtype=cp.int32)
+    hv, hf, ht = filter_adjacent_hits(vals, f_idx, t_idx, min_spacing=15.0)
+    assert cp.asnumpy(hf).tolist() == [16]
+    assert cp.asnumpy(hv).tolist() == [30.0]
+
+    hv_tie, hf_tie, _ = filter_adjacent_hits(
+        cp.asarray([20.0, 20.0], dtype=cp.float32),
+        cp.asarray([10, 15], dtype=cp.int32),
+        cp.asarray([0, 0], dtype=cp.int32),
+        min_spacing=10.0,
+    )
+    assert cp.asnumpy(hf_tie).tolist() == [10]
+
+    arr = np.zeros((4, 1, 16), dtype="float32")
+    arr[0, 0, 2] = np.nan
+    arr[2, 0, 2] = 42.0
+    arr[0, 0, 8] = np.nan
+    arr[1, 0, 10] = 17.0
+    pf = PeakFinderMan()
+    pf.init(N_chan=16, N_time=4, K=4)
+    assert "Grid:" in pf.info() and "None" not in pf.info()
+    mv, mf, mt = pf.find_peaks(cp.asarray(arr))
+    assert np.isclose(mv[0], 42.0) and mf[0] == 2 and mt[0] == 2
+    assert np.isclose(mv[2], 17.0) and mf[2] == 10 and mt[2] == 1
+
+
+def test_bug11_peak_finder_greedy_nms_chain():
+    from hyperseti.kernels.peak_finder import filter_adjacent_hits
+
+    vals = cp.asarray([15.0, 25.0, 40.0], dtype=cp.float32)
+    f = cp.asarray([10, 18, 26], dtype=cp.int32)
+    t = cp.asarray([0, 1, 2], dtype=cp.int32)
+    v_out, f_out, _ = filter_adjacent_hits(vals, f, t, min_spacing=10.0)
+    assert cp.asnumpy(f_out).tolist() == [10, 26]
+    assert cp.asnumpy(v_out).tolist() == [15.0, 40.0]
+
 
 if __name__ == "__main__":
      #test_peak_kernel()
