@@ -31,7 +31,7 @@ def test_non_kernel_modules_import_without_cupy():
         rel = py_file.relative_to(pkg_root.parent).with_suffix("")
         parts = rel.parts[:-1] if rel.parts[-1] == "__init__" else rel.parts
         mod = ".".join(parts)
-        if mod == "hyperseti" or mod.startswith("hyperseti.kernels") or mod in skip:
+        if mod == "hyperseti" or mod.startswith(("hyperseti.kernels", "hyperseti.mcp")) or mod in skip:
             continue
         modules.append(mod)
 

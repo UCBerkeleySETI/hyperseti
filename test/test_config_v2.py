@@ -504,18 +504,21 @@ def test_skill_docs_match_schemas_and_mcp():
             missing_cols.append(col)
     assert missing_cols == [], f"Missing hit columns in skills/hyperseti/references/hit-table.md: {missing_cols}"
 
-    # 3. Every @_tool registered in mcp_server.py appears in skills/hyperseti/SKILL.md
-    tree = ast.parse((repo_root / 'hyperseti' / 'mcp_server.py').read_text())
+    # 3. Every @_tool registered in hyperseti/mcp/ appears in skills/hyperseti/SKILL.md
+    mcp_files = sorted((repo_root / 'hyperseti' / 'mcp').glob('*.py'))
     tool_names = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for dec in node.decorator_list:
-                if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name) and dec.func.id == '_tool':
-                    name = node.name
-                    for kw in dec.keywords:
-                        if kw.arg == 'name' and isinstance(kw.value, ast.Constant):
-                            name = kw.value.value
-                    tool_names.append(name)
+    for mcp_file in mcp_files:
+        tree = ast.parse(mcp_file.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in node.decorator_list:
+                    if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Name) and dec.func.id == '_tool':
+                        name = node.name
+                        for kw in dec.keywords:
+                            if kw.arg == 'name' and isinstance(kw.value, ast.Constant):
+                                name = kw.value.value
+                        tool_names.append(name)
+    assert len(tool_names) >= 20
     skill_md = (skill_dir / 'SKILL.md').read_text()
     missing_tools = [t for t in tool_names if f"`{t}`" not in skill_md]
     assert missing_tools == [], f"Missing MCP tools in skills/hyperseti/SKILL.md: {missing_tools}"
