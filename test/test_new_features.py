@@ -298,10 +298,22 @@ def test_pipeline_adds_hit_columns():
     x = _noise(F=8192)
     x[:, 0, 4000] += 100
     d = _make_array(x, attrs={'nfpc': 4096, 'telescope_id': 6})
-    cfg = {'preprocess': {'normalize': True, 'dc_spike': True, 'blk_sk': {'n_chan_subband': 2048},
-                          'bandpass': 'moving_average', 'noise': 'mad'},
-           'dedoppler': {'kernel': 'dedoppler', 'max_dd': 1.0, 'apply_smearing_corr': False, 'plan': 'optimal'},
-           'hitsearch': {'threshold': 20}, 'pipeline': {'n_blank': 2, 'blank_hits': {'n_blank': 2, 'padding': 4}}}
+    cfg = {
+        'preprocess': {
+            'dc_spike': {'enabled': True},
+            'normalize': {
+                'enabled': True,
+                'method': 'mad',
+                'bandpass': {'enabled': True, 'method': 'moving_average'},
+            },
+            'block_sk': {'enabled': True, 'n_chan_subband': 2048},
+        },
+        'dedoppler': {'kernel': 'dedoppler', 'max_dd': 1.0, 'apply_smearing_corr': False, 'plan': 'optimal'},
+        'hitsearch': {
+            'threshold': 20,
+            'iterative_blanking': {'enabled': True, 'max_iter': 2, 'padding': 4},
+        },
+    }
     hits = GulpPipeline(d, cfg).run()
     assert len(hits) == 1
     for col in ('t_start', 't_end', 'duration', 'f_end', 'coarse_channel', 'coarse_channel_idx',

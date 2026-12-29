@@ -54,24 +54,22 @@ def test_hitsearch_plotting():
 
     config = {
         'preprocess': {
-            'sk_flag': False,
-            'normalize': True,
+            'flagging': {'enabled': False},
+            'normalize': {'enabled': True},
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 1.0,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': True,
         },
         'hitsearch': {
             'threshold': 5,
-            'min_fdistance': 100
+            'min_fdistance': 100,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
+            'iterative_blanking': {'enabled': True, 'max_iter': 2},
+            'merge_duplicates': True,
         },
-        'pipeline': {
-            'n_boxcar': 5,
-            'n_blank': 2,
-            'merge_boxcar_trials': True
-        }
     }
     pipeline = GulpPipeline(darray, config)
     hits = pipeline.run()

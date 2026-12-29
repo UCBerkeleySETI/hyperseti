@@ -152,17 +152,17 @@ def test_bug03_preprocess_mask_ordering_dc_and_coarse_edges():
 
     cfg = {
         'preprocess': {
-            'dc_spike': True,
-            'sk_flag': False,
-            'normalize': True,
-            'bandpass': 'moving_average',
-            'bandpass_window': 64,
-            'blank_edges': {'n_chan': 16, 'coarse_only': True},
-            'blk_sk': {'n_chan_subband': 128},
+            'preflag': {'enabled': True, 'edges': {'n_chan': 16, 'mode': 'coarse'}},
+            'dc_spike': {'enabled': True},
+            'flagging': {'enabled': False},
+            'normalize': {
+                'enabled': True,
+                'bandpass': {'enabled': True, 'method': 'moving_average', 'moving_average': {'window_size': 64}},
+            },
+            'block_sk': {'enabled': True, 'n_chan_subband': 128},
         },
         'dedoppler': {'max_dd': 1.0, 'plan': 'optimal', 'kernel': 'dedoppler'},
-        'hitsearch': {'threshold': 20.0},
-        'pipeline': {'n_blank': 1},
+        'hitsearch': {'threshold': 20.0, 'iterative_blanking': {'enabled': False}},
     }
     pipe = GulpPipeline(gulp2, cfg)
     pipe.run()
@@ -318,10 +318,19 @@ def test_bug09_ddsk_baseline_offset():
     x[:, 0, 1000] += 250.0  # steady narrowband tone -> SK ~ 0
     da = _make_da(x)
     cfg = {
-        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': 'moving_average', 'bandpass_window': 128},
+        'preprocess': {
+            'flagging': {'enabled': False},
+            'normalize': {
+                'enabled': True,
+                'bandpass': {'enabled': True, 'method': 'moving_average', 'moving_average': {'window_size': 128}},
+            },
+        },
         'dedoppler': {'kernel': 'ddsk', 'max_dd': 0.5, 'apply_smearing_corr': False, 'plan': 'optimal'},
-        'hitsearch': {'threshold': 15.0},
-        'pipeline': {'n_blank': 1, 'n_boxcar': 3},
+        'hitsearch': {
+            'threshold': 15.0,
+            'boxcar_search': {'enabled': True, 'n_trials': 3},
+            'iterative_blanking': {'enabled': False},
+        },
     }
     pipe = GulpPipeline(da, cfg)
     hits = pipe.run()
@@ -346,10 +355,15 @@ def test_bug10_merge_hits_physical_drift_stepped():
         x[t, 0, 502 + (8 * t + T // 2) // T] += 10.0
     da = _make_da(x, df=1.0, dt=1.0)
     cfg = {
-        'preprocess': {'normalize': False},
+        'preprocess': {'normalize': {'enabled': False}},
         'dedoppler': {'kernel': 'dedoppler', 'max_dd': 1.0, 'plan': 'stepped', 'apply_smearing_corr': False},
-        'hitsearch': {'threshold': 15.0, 'min_fdistance': 1},
-        'pipeline': {'n_blank': 1, 'n_boxcar': 1, 'merge_boxcar_trials': True},
+        'hitsearch': {
+            'threshold': 15.0,
+            'min_fdistance': 1,
+            'boxcar_search': {'enabled': False},
+            'iterative_blanking': {'enabled': False},
+            'merge_duplicates': True,
+        },
     }
     hits = GulpPipeline(da, cfg).run()
     assert len(hits) == 2
@@ -376,11 +390,20 @@ def test_bug12_blank_hits_blank_mask_updates_ddsk_and_n_valid():
         x[t, 0, 504 + t] += 150.0
     da = _make_da(x, df=1.0, dt=1.0)
     cfg = {
-        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': 'moving_average',
-                       'bandpass_window': 128, 'noise': 'std'},
+        'preprocess': {
+            'flagging': {'enabled': False},
+            'normalize': {
+                'enabled': True,
+                'method': 'std',
+                'bandpass': {'enabled': True, 'method': 'moving_average', 'moving_average': {'window_size': 128}},
+            },
+        },
         'dedoppler': {'kernel': 'ddsk', 'max_dd': 1.5, 'plan': 'optimal', 'apply_smearing_corr': False},
-        'hitsearch': {'threshold': 10.0, 'min_fdistance': 16},
-        'pipeline': {'n_blank': 2, 'blank_hits': {'n_blank': 2, 'padding': 2}},
+        'hitsearch': {
+            'threshold': 10.0,
+            'min_fdistance': 16,
+            'iterative_blanking': {'enabled': True, 'max_iter': 2, 'padding': 2},
+        },
     }
     hits = GulpPipeline(da, cfg).run()
     assert len(hits) >= 2

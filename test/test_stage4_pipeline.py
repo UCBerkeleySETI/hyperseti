@@ -233,11 +233,18 @@ def test_block_sk_zero_level_and_find_et_custom_log(tmp_path):
 
     log_path = tmp_path / "custom.log"
     cfg = {
-        "preprocess": {"normalize": True, "blank_edges": 4},
+        "preprocess": {
+            "preflag": {"enabled": True, "edges": {"n_chan": 4}},
+            "normalize": {"enabled": True},
+        },
         "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": True},
-        "hitsearch": {"threshold": 500.0, "min_fdistance": 16},
-        "pipeline": {"n_boxcar": 1, "blank_hits": False},
-        "screening": {"rules": "gbt_seticore2", "drop": False},
+        "hitsearch": {
+            "threshold": 500.0,
+            "min_fdistance": 16,
+            "boxcar_search": {"enabled": False},
+            "iterative_blanking": {"enabled": False},
+        },
+        "screening": {"enabled": True, "rules": "gbt_seticore2", "drop": False},
     }
     with find_et(str(h5_path), cfg, gulp_size=256, log_output=str(log_path)) as hb:
         assert len(hb) == 0
@@ -260,13 +267,19 @@ def test_blank_hits_uses_merged_peaks():
     data[:, 0, 620] += 40.0
     da = _make_array(data, df=1.0, dt=1.0, on_gpu=True)
     cfg = {
-        "preprocess": {"normalize": True, "bandpass": None, "sk_flag": False, "blank_edges": 0, "dc_spike": False},
+        "preprocess": {
+            "preflag": {"enabled": False},
+            "dc_spike": {"enabled": False},
+            "flagging": {"enabled": False},
+            "normalize": {"enabled": True, "bandpass": {"enabled": False}},
+        },
         "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": False},
-        "hitsearch": {"threshold": 10.0, "min_fdistance": 200},
-        "pipeline": {
-            "n_boxcar": 9,
-            "merge_boxcar_trials": True,
-            "blank_hits": {"n_blank": 3, "padding": 4},
+        "hitsearch": {
+            "threshold": 10.0,
+            "min_fdistance": 200,
+            "boxcar_search": {"enabled": True, "n_trials": 9},
+            "iterative_blanking": {"enabled": True, "max_iter": 3, "padding": 4},
+            "merge_duplicates": True,
         },
     }
     hits = GulpPipeline(da, cfg).run()

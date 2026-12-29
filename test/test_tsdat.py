@@ -36,23 +36,21 @@ def test_tsdat():
     t1 = time.time()
     config = {
         'preprocess': {
-            'sk_flag': True,
-            'normalize': True,
+            'flagging': {'enabled': True, 'method': 'sk'},
+            'normalize': {'enabled': True},
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 4.0,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': True,
         },
         'hitsearch': {
             'threshold': 20,
-            'min_fdistance': 100
+            'min_fdistance': 100,
+            'boxcar_search': {'enabled': False},
+            'merge_duplicates': True,
         },
-        'pipeline': {
-            'n_boxcar': 1,
-            'merge_boxcar_trials': True
-        }
     }
     
     dframe = find_et(voyager_h5, config, filename_out=PATH_HITS_CSV, gulp_size=2**18)

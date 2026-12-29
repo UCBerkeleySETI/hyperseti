@@ -28,13 +28,23 @@ def _zeros(n_chan=1024, n_beam=1):
 def _config(threshold=10.0, max_dd=0.5, n_boxcar=1):
     """Complete, explicit pipeline config so tests do not depend on defaults."""
     return {
-        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': None, 'poly_fit': 0,
-                       'noise': 'std', 'blank_edges': 0, 'blank_extrema': False, 'dc_spike': False,
-                       'blk_sk': False},
-        'dedoppler': {'kernel': 'dedoppler', 'max_dd': max_dd, 'min_dd': None,
+        'preprocess': {
+            'preflag': {'enabled': False},
+            'dc_spike': {'enabled': False},
+            'flagging': {'enabled': False},
+            'normalize': {'enabled': True, 'method': 'std', 'bandpass': {'enabled': False}},
+            'blank_extrema': {'enabled': False},
+            'block_sk': {'enabled': False},
+        },
+        'dedoppler': {'kernel': 'dedoppler', 'max_dd': max_dd, 'min_dd': 'auto',
                       'plan': 'optimal', 'apply_smearing_corr': False},
-        'hitsearch': {'threshold': threshold, 'min_fdistance': None},
-        'pipeline': {'n_boxcar': n_boxcar, 'n_blank': 1, 'merge_boxcar_trials': True},
+        'hitsearch': {
+            'threshold': threshold,
+            'min_fdistance': 'auto',
+            'boxcar_search': {'enabled': n_boxcar > 1, 'n_trials': n_boxcar},
+            'iterative_blanking': {'enabled': False},
+            'merge_duplicates': True,
+        },
     }
 
 

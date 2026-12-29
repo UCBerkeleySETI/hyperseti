@@ -82,28 +82,24 @@ def test_blank_hits():
 
     config = {
         'preprocess': {
-            'sk_flag': False,
-            'normalize': True,
-            'poly_fit': 5,
-        },
-        'sk_flag': {
-            'n_sigma': 5,
+            'flagging': {'enabled': False},
+            'normalize': {
+                'enabled': True,
+                'bandpass': {'enabled': True, 'method': 'poly', 'poly': {'order': 5}},
+            },
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 4.0,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': False
         },
-
         'hitsearch': {
             'threshold': 20,
-            'min_fdistance': 50
+            'min_fdistance': 50,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
+            'merge_duplicates': True,
         },
-        'pipeline': {
-            'n_boxcar': 5,
-            'merge_boxcar_trials': True
-        }
     }
     # Blank with GPU kernel
     pipeline = GulpPipeline(d, config)
