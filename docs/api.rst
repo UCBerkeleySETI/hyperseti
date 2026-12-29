@@ -171,7 +171,7 @@ Utilities
    :members:
 
 .. automodule:: hyperseti.utils.stats
-   :members: sk_offset, n_accumulations
+   :members: sk_offset, n_accumulations, compute_sk, resolve_sk_column, robust_stats
 
 .. automodule:: hyperseti.utils.masks
    :members:

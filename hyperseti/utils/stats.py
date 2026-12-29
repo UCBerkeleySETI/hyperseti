@@ -10,6 +10,7 @@ from .gpu import array_module
 
 if TYPE_CHECKING:
     import cupy as cp
+    import pandas as pd
 
     from ..core.data_array import DataArray
 
@@ -78,6 +79,54 @@ def n_accumulations(data_array: DataArray) -> int:
         tsamp = float(data_array.attrs['integration_time'].to('s').value) / data_array.attrs['n_integration']
     df = abs(float(data_array.frequency.step.to('Hz').value))
     return max(1, int(round(2.0 * tsamp * df)))
+
+
+def compute_sk(s1: np.ndarray | cp.ndarray, s2: np.ndarray | cp.ndarray,
+               n: int | float | np.ndarray | cp.ndarray, n_acc: int | float,
+               xp: ModuleType | None = None) -> np.ndarray | cp.ndarray:
+    """Nita & Gary (2010) spectral kurtosis from sums ``(s1, s2)``, sample count ``n``, and ``n_acc``.
+
+    Computes ``(n * n_acc + 1) / (n - 1) * (n * s2 / s1**2 - 1)`` and returns NaN where
+    ``n <= 1`` or ``s1 == 0``. Works on both NumPy and CuPy arrays.
+    """
+    if xp is None:
+        xp = array_module(s1)
+    n_arr = xp.asarray(n, dtype=xp.float64)
+    denom_n = xp.where(n_arr > 1.0, n_arr - 1.0, xp.nan)
+    denom_s = xp.where(s1 != 0.0, s1 * s1, xp.nan)
+    if xp is np:
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return (n_arr * float(n_acc) + 1.0) / denom_n * (n_arr * s2 / denom_s - 1.0)
+    return (n_arr * float(n_acc) + 1.0) / denom_n * (n_arr * s2 / denom_s - 1.0)
+
+
+def resolve_sk_column(df: pd.DataFrame, prefer: str = 'hit_sk',
+                      sk_col: str | None = 'auto',
+                      require_finite: bool = False) -> str | None:
+    """Resolve which spectral kurtosis column (``'hit_sk'`` or ``'ddsk'``) to use, or ``None``.
+
+    Args:
+        df (pd.DataFrame): Hit table to inspect.
+        prefer (str): Preferred column when ``sk_col == 'auto'`` (``'hit_sk'`` or ``'ddsk'``).
+        sk_col (str or None): ``'auto'`` to try preferred then fallback, an explicit column
+            name, or ``None`` to disable SK lookup.
+        require_finite (bool): If True, require at least one finite numeric value in the column.
+    """
+    if sk_col is None:
+        return None
+    if sk_col == 'auto':
+        candidates = ('hit_sk', 'ddsk') if prefer == 'hit_sk' else ('ddsk', 'hit_sk')
+    else:
+        candidates = (sk_col,)
+    for col in candidates:
+        if col in df.columns:
+            if not require_finite:
+                return col
+            import pandas as pd
+            vals = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
+            if np.isfinite(vals).any():
+                return col
+    return None
 
 
 def robust_stats(x: np.ndarray | cp.ndarray, noise: str) -> tuple:

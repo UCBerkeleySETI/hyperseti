@@ -30,6 +30,7 @@ import yaml
 
 from ...observation.telescopes import applies_mask, extract_tel_ids
 from ...utils.log import get_logger
+from ...utils.stats import resolve_sk_column
 
 logger = get_logger('hyperseti.classify')
 
@@ -422,12 +423,8 @@ def classify_signals(hits: pd.DataFrame) -> pd.DataFrame:
         if 'signal_extent' in out.columns
         else np.full(n, np.nan, dtype='float64')
     )
-    if 'hit_sk' in out.columns:
-        sk_arr = out['hit_sk'].to_numpy(dtype='float64')
-    elif 'ddsk' in out.columns:
-        sk_arr = out['ddsk'].to_numpy(dtype='float64')
-    else:
-        sk_arr = np.full(n, np.nan, dtype='float64')
+    sk_col = resolve_sk_column(out)
+    sk_arr = out[sk_col].to_numpy(dtype='float64') if sk_col is not None else np.full(n, np.nan, dtype='float64')
 
     sp_arr = (
         out['comb_spacing_hz'].to_numpy(dtype='float64')
@@ -575,12 +572,8 @@ def identify_rfi_sources(
     cls_arr = out['signal_class'].to_numpy()
     sp_arr = out['component_spacing_hz'].to_numpy(dtype='float64')
     dr_arr = out['drift_rate'].to_numpy(dtype='float64')
-    if 'hit_sk' in out.columns:
-        sk_arr = out['hit_sk'].to_numpy(dtype='float64')
-    elif 'ddsk' in out.columns:
-        sk_arr = out['ddsk'].to_numpy(dtype='float64')
-    else:
-        sk_arr = np.full(n, np.nan, dtype='float64')
+    sk_col = resolve_sk_column(out)
+    sk_arr = out[sk_col].to_numpy(dtype='float64') if sk_col is not None else np.full(n, np.nan, dtype='float64')
 
     # Flatten catalog entries with their effective telescope scope
     entries: list[tuple[dict, np.ndarray]] = []

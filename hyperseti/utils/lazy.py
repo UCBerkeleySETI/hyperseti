@@ -4,6 +4,8 @@ matplotlib.pyplot takes ~0.5 s to import, and a search (find_et, findET) does no
 it. LazyModule defers the import to first attribute access, so `import hyperseti` and the
 search path stay fast.
 """
+from __future__ import annotations
+
 import importlib
 
 

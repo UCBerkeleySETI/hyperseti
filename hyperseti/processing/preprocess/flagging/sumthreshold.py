@@ -34,6 +34,8 @@ from ....utils.log import get_logger
 from ....utils.stats import MAD_TO_STD
 
 if TYPE_CHECKING:
+    import cupy as cp
+
     from ....core.data_array import DataArray
 
 logger = get_logger('hyperseti.flagging.sumthreshold')
@@ -83,8 +85,9 @@ def _pass(z, mask, window: int, chi: float):
     return sumthreshold_pass_gpu(z, mask, window, chi)
 
 
-def sumthreshold_mask(z, mask=None, window_sizes: Sequence[int] = (1, 2, 4, 8, 16, 32),
-                      threshold: float = 6.0, rho: float = 1.5, axes: str = 'frequency'):
+def sumthreshold_mask(z: np.ndarray | cp.ndarray, mask: np.ndarray | cp.ndarray | None = None,
+                      window_sizes: Sequence[int] = (1, 2, 4, 8, 16, 32),
+                      threshold: float = 6.0, rho: float = 1.5, axes: str = 'frequency') -> np.ndarray | cp.ndarray:
     """SumThreshold flags of a 2D (time, channel) array in units of the noise.
 
     Args:
@@ -118,7 +121,7 @@ def sumthreshold_mask(z, mask=None, window_sizes: Sequence[int] = (1, 2, 4, 8, 1
 
 def sumthreshold(data_array: DataArray, axes: str = 'frequency', threshold: float = 6.0, rho: float = 1.5,
                  window_sizes: Sequence[int] = (1, 2, 4, 8, 16, 32), window_size: int | str = 'auto',
-                 max_frac_chan: float = 0.5):
+                 max_frac_chan: float = 0.5) -> np.ndarray | cp.ndarray:
     """SumThreshold channel flags (a ``preprocess.flagging`` method).
 
     For each beam, the residual ``data / bandpass - 1`` is taken from a moving-median

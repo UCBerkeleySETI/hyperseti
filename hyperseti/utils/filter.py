@@ -1,15 +1,4 @@
-""" Frequency-axis filters used in the search, as pure array functions
-
-Each function takes and returns a NumPy or CuPy array (same backend in and out) and has
-no other inputs, so it maps directly onto a block in another framework:
-
-* boxcar_filter(data, width, axis, norm): moving boxcar along one axis.
-* matched_filter_norm(boxcar_size, n_smear): the normalisation of the combined
-  signal-width and smearing boxcar used on dedoppler planes
-  (see hyperseti.processing.dedoppler.apply_matched_filter, which runs it as one CUDA kernel).
-
-apply_boxcar() is the older interface, kept for compatibility.
-"""
+"""Frequency-axis boxcar filters and matched-filter normalization helpers."""
 from __future__ import annotations
 
 import time
@@ -24,45 +13,6 @@ logger = get_logger('hyperseti.filter')
 
 if TYPE_CHECKING:
     import cupy as cp
-
-BOXCAR_NORMS = ('sum', 'mean', 'unit_noise')
-
-
-def boxcar_filter(data: np.ndarray | cp.ndarray, width: int, axis: int = -1,
-                  norm: str = 'unit_noise', mode: str = 'reflect') -> np.ndarray | cp.ndarray:
-    """ Moving boxcar of ``width`` samples along ``axis``.
-
-    Args:
-        data (np.ndarray or cp.ndarray): input array (not modified).
-        width (int): boxcar width in samples (1 returns the input unchanged).
-        axis (int): axis to filter along.
-        norm (str): 'sum' (moving sum), 'mean' (moving mean), or 'unit_noise' (moving sum
-            divided by sqrt(width), so white noise keeps unit variance and a signal
-            ``width`` samples wide gains sqrt(width) in S/N).
-        mode (str): edge handling, as scipy.ndimage ('reflect', 'constant', 'nearest', ...).
-
-    Returns:
-        np.ndarray or cp.ndarray: filtered array, same backend and shape as data.
-
-    Raises:
-        ValueError: if norm is not one of BOXCAR_NORMS, or width < 1.
-    """
-    if norm not in BOXCAR_NORMS:
-        raise ValueError(f"boxcar_filter: norm must be one of {BOXCAR_NORMS}, got {norm!r}")
-    width = int(width)
-    if width < 1:
-        raise ValueError(f"boxcar_filter: width must be >= 1, got {width}")
-    if width == 1:
-        return data
-    xp = array_module(data)
-    out_dtype = data.dtype if xp.issubdtype(data.dtype, xp.floating) else xp.float32
-    work = data.astype(out_dtype, copy=False)
-    out = uniform_filter1d_for(work)(work, size=width, axis=axis, mode=mode)
-    if norm == 'sum':
-        out = out * width
-    elif norm == 'unit_noise':
-        out = out * float(np.sqrt(width))
-    return out
 
 
 def boxcar_smear_sumsq(boxcar_size: int, n_smear: int | np.ndarray) -> np.ndarray:
@@ -90,36 +40,19 @@ def boxcar_smear_sumsq(boxcar_size: int, n_smear: int | np.ndarray) -> np.ndarra
     return ramp + lo * lo * (hi - lo + 1)
 
 
-def matched_filter_norm(boxcar_size: int, n_smear: int | np.ndarray) -> np.ndarray:
-    """ 1 / sqrt(sum of squared weights) of a boxcar_size boxcar convolved with an n_smear boxcar.
-
-    Multiplying the convolved moving sum by this keeps white noise at unit variance.
-
-    Args:
-        boxcar_size (int): signal-width boxcar, in channels.
-        n_smear (int or np.ndarray): smearing boxcar, in channels; scalar or one value per
-            drift trial.
-
-    Returns:
-        np.ndarray: normalisation factor (float64), same shape as n_smear.
-    """
-    return 1.0 / np.sqrt(boxcar_smear_sumsq(boxcar_size, n_smear))
-
-
 def apply_boxcar(data: np.ndarray | cp.ndarray, boxcar_size: int = 1, axis: int = 1,
                  mode: str = 'gaussian') -> np.ndarray | cp.ndarray:
-    """ Apply moving boxcar filter with zero-padded edge normalization.
+    """Apply moving boxcar filter with zero-padded edge normalization.
 
-    Unlike ``boxcar_filter``, the edges are zero-padded, and for ``'mean'`` and
-    ``'gaussian'`` each output sample is rescaled by the fraction of the window that
-    lies inside the array, so edge samples are not biased low.
+    Edges are zero-padded, and for ``'mean'`` and ``'gaussian'`` each output sample is
+    rescaled by the fraction of the window that lies inside the array, so edge samples
+    are not biased low.
 
     Args:
         data (np.ndarray or cp.ndarray): Data to apply boxcar to.
         boxcar_size (int): Size of boxcar filter, in samples (<= 1 returns data unchanged).
         axis (int): Axis along which to filter.
-        mode (str): 'sum', 'mean', or 'gaussian' (moving sum / sqrt(boxcar_size), as
-            boxcar_filter norm 'unit_noise').
+        mode (str): 'sum', 'mean', or 'gaussian' (moving sum / sqrt(boxcar_size)).
 
     Returns:
         np.ndarray or cp.ndarray: Data after boxcar filtering, same backend as the input.
@@ -164,4 +97,3 @@ def apply_boxcar(data: np.ndarray | cp.ndarray, boxcar_size: int = 1, axis: int 
     logger.debug(f"apply_boxcar: Filter time: {(t1-t0)*1e3:2.2f}ms")
 
     return data
-

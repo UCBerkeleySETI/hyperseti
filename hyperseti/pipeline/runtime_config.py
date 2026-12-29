@@ -9,7 +9,7 @@ from ..config import active_methods, config_warnings, drift_plan, is_auto, none_
 from ..core.data_array import DataArray
 from ..observation.coarse_channel import check_gulp_size, get_nfpc
 from ..processing.preprocess import NEEDS_TIME_STEPS
-from ..utils.drift import calc_ndrift
+from ..utils.drift import auto_min_fdistance
 from ..utils.log import get_stage_logger
 from .gulps import Gulp, _adjust_auto_gulp_size, auto_overlap, plan_gulps
 
@@ -81,9 +81,7 @@ def resolve_runtime_config(config: dict, ds: DataArray, gulp_size: int, n_overla
 
     hs = cfg.setdefault('hitsearch', {})
     if is_auto(hs.get('min_fdistance')):
-        min_dd_val = none_if_auto(dd.get('min_dd'))
-        dd_abs = max(abs(float(max_dd or 0.0)), abs(float(min_dd_val)) if min_dd_val is not None else 0.0)
-        hs['min_fdistance'] = int(np.ceil(1.25 * calc_ndrift(ds, dd_abs)))
+        hs['min_fdistance'] = auto_min_fdistance(ds, max_dd, none_if_auto(dd.get('min_dd')))
     else:
         hs['min_fdistance'] = int(hs['min_fdistance'])
 

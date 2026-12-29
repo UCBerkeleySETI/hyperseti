@@ -25,6 +25,7 @@ from ..core.data_array import DataArray
 from ..observation.coarse_channel import gulp_channel_offset
 from ..utils.gpu import to_numpy
 from ..utils.log import get_logger
+from ..utils.stats import resolve_sk_column
 from ..utils.stats import MAD_TO_STD
 
 logger = get_logger('hyperseti.plotting')
@@ -99,11 +100,8 @@ class PlotAxes:
     duration: float | None = None       # Observation length (s), waterfalls only
     drift_rates: np.ndarray | None = field(default=None, repr=False)  # Hz/s, dedoppler only
 
-    # Legacy dict-style access (code written against the old meta dict keeps working)
     def __getitem__(self, key: str):
-        """Return attribute ``key`` (``'f_mid_mhz'`` maps to ``f_ref_mhz``)."""
-        if key == 'f_mid_mhz':
-            return self.f_ref_mhz
+        """Return attribute ``key``."""
         return getattr(self, key)
 
     @property
@@ -1206,7 +1204,7 @@ def _plot_drift_histogram(ax: Axes, hits: pd.DataFrame) -> None:
 
 def _plot_sk_or_boxcar(ax: Axes, hits: pd.DataFrame) -> None:
     """Spectral kurtosis (hit_sk, else ddsk) vs S/N, or boxcar_size vs S/N without SK columns."""
-    y_col = next((col for col in ('hit_sk', 'ddsk', 'boxcar_size') if col in hits.columns), None)
+    y_col = resolve_sk_column(hits) or ('boxcar_size' if 'boxcar_size' in hits.columns else None)
     if y_col is None or 'snr' not in hits.columns:
         _note(ax, "No SK / boxcar columns")
         return
@@ -1379,7 +1377,7 @@ def plot_cadence_diagnostics(labeled_hits: pd.DataFrame | None, figsize: tuple[f
         ('event', 'limegreen', '*', 90, 0.95),
     ]
 
-    sk_col = 'ddsk' if 'ddsk' in df.columns else ('hit_sk' if 'hit_sk' in df.columns else None)
+    sk_col = resolve_sk_column(df)
     if sk_col is not None:
         y_prop = np.log1p(np.maximum(pd.to_numeric(df[sk_col], errors='coerce').to_numpy(dtype='float64'), 0.0))
         y_prop_label = f"log1p({sk_col})"

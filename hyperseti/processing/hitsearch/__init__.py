@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from .blanking import blank_hit, blank_hits, blank_hits_gpu
+from .blanking import blank_hits_gpu
 from .comb import COMB_COLUMNS, detect_comb_period, harvest_comb_teeth, init_comb_columns
 from .extent import get_signal_extents
 from .features import hit_features
@@ -13,6 +13,6 @@ from .merge import merge_hits
 from .search import create_empty_hits_table, hitsearch
 
 __all__ = [
-    'blank_hit', 'blank_hits', 'blank_hits_gpu', 'COMB_COLUMNS', 'detect_comb_period', 'harvest_comb_teeth',
+    'blank_hits_gpu', 'COMB_COLUMNS', 'detect_comb_period', 'harvest_comb_teeth',
     'init_comb_columns', 'get_signal_extents', 'hit_features', 'merge_hits', 'create_empty_hits_table', 'hitsearch',
 ]

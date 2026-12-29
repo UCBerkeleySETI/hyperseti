@@ -14,7 +14,7 @@ import pandas as pd
 from ...core.data_array import DataArray
 from ...utils.drift import drift_offsets, drift_to_shift
 from ...utils.gpu import array_module, to_numpy
-from ...utils.stats import n_accumulations, sk_offset
+from ...utils.stats import compute_sk, n_accumulations, sk_offset
 
 if TYPE_CHECKING:
     import cupy as cp
@@ -104,13 +104,7 @@ def hit_features(hits: pd.DataFrame, data_array: DataArray, mask: cp.ndarray | n
         n = on_band.sum(axis=1)
         s1 = x.sum(axis=1)
         s2 = (x * x).sum(axis=1)
-        denom_n = xp.where(n > 1, n - 1.0, xp.nan)
-        denom_s = xp.where(s1 != 0, s1 * s1, xp.nan)
-        if xp is np:
-            with np.errstate(divide='ignore', invalid='ignore'):
-                sk = (n * n_acc + 1.0) / denom_n * (n * s2 / denom_s - 1.0)
-        else:
-            sk = (n * n_acc + 1.0) / denom_n * (n * s2 / denom_s - 1.0)
+        sk = compute_sk(s1, s2, n, n_acc, xp=xp)
 
         # Stack per-hit outputs into one D2H transfer per batch
         n_pos = xp.maximum(n, 1)

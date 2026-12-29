@@ -1,5 +1,6 @@
 from hyperseti.io.hit_db import HitDatabase, generate_metadata, get_col_schema
-from hyperseti.io import from_h5, load_config
+from hyperseti.config import load_config
+from hyperseti.io import from_h5
 from hyperseti.viz import HitBrowser
 
 

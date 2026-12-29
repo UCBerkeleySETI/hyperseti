@@ -3,9 +3,9 @@ from hyperseti.kernels.dedoppler import DedopplerMan
 from hyperseti.utils.filter import apply_boxcar
 from hyperseti.processing.preprocess import normalize
 from hyperseti.processing.hitsearch import hitsearch, merge_hits
-from hyperseti.io import from_fil, from_metadata
+from hyperseti.io import from_fil
 from hyperseti.utils.log import set_log_level
-from hyperseti.core.data_array import split_metadata
+from hyperseti.core.data_array import from_metadata, split_metadata
 import cupy as cp
 
 from astropy import units as u

@@ -38,6 +38,8 @@ import numpy as np
 from ....utils.gpu import array_module
 
 if TYPE_CHECKING:
+    import cupy as cp
+
     from ....core.data_array import DataArray
 
 STATISTICS = ('sk', 'cv')
@@ -60,7 +62,8 @@ def genlags(radius: int, geofactor: float = 1.5) -> Iterator[int]:
         lag = max(int(geofactor * lag), lag + 1)
 
 
-def iqrm_mask(x, radius: int = 5, threshold: float = 3.0, ignorechans=None):
+def iqrm_mask(x: np.ndarray | cp.ndarray, radius: int = 5, threshold: float = 3.0,
+              ignorechans: np.ndarray | cp.ndarray | None = None) -> np.ndarray | cp.ndarray:
     """IQRM mask of a 1D per-channel statistic (CPU or GPU).
 
     Args:
@@ -113,7 +116,7 @@ def iqrm_mask(x, radius: int = 5, threshold: float = 3.0, ignorechans=None):
     return mask
 
 
-def channel_statistic(data_array: DataArray, statistic: str = 'sk'):
+def channel_statistic(data_array: DataArray, statistic: str = 'sk') -> np.ndarray | cp.ndarray:
     """Per-channel IQRM statistic, shape (N_beam, N_channel) on the data's backend.
 
     Args:
@@ -141,7 +144,8 @@ def channel_statistic(data_array: DataArray, statistic: str = 'sk'):
     raise ValueError(f"iqrm: statistic must be one of {list(STATISTICS)}, got {statistic!r}")
 
 
-def iqrm(data_array: DataArray, statistic: str = 'sk', radius: int | str = 'auto', threshold: float = 3.0):
+def iqrm(data_array: DataArray, statistic: str = 'sk', radius: int | str = 'auto',
+         threshold: float = 3.0) -> np.ndarray | cp.ndarray:
     """IQRM channel flags (a ``preprocess.flagging`` method).
 
     Args:

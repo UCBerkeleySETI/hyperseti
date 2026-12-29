@@ -47,7 +47,7 @@ from ...utils.drift import drift_offsets, drift_to_shift
 from .extent import get_signal_extents
 from ...utils.gpu import array_module, to_numpy
 from ...utils.log import get_logger
-from ...utils.stats import n_accumulations, sk_offset
+from ...utils.stats import compute_sk, n_accumulations, sk_offset
 
 logger = get_logger('hyperseti.comb')
 
@@ -569,12 +569,7 @@ def temporal_pack_gate(
                 x_raw = x_raw + t_off[int(beam_idx)][None, :]
         s1 = x_raw.sum(axis=1)
         s2 = (x_raw * x_raw).sum(axis=1)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            sk_vals = np.where(
-                s1 != 0.0,
-                (n_time * n_acc + 1.0) / (n_time - 1.0) * (n_time * s2 / (s1 * s1) - 1.0),
-                np.nan,
-            )
+        sk_vals = compute_sk(s1, s2, n_time, n_acc, xp=np)
 
     top_k = np.argsort(-np.asarray(row_snrs))[:min(50, n_pks)]
     finite_top_sk = sk_vals[top_k]

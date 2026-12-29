@@ -79,7 +79,7 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
               filter_spec: tuple[cp.ndarray, int] | None = None,
               refine_func: Callable[..., tuple[np.ndarray, ...]] | None = None,
               extent_func: Callable[..., tuple[np.ndarray, np.ndarray]] | None = None,
-              **kwargs) -> pd.DataFrame | None:
+              **kwargs) -> pd.DataFrame:
     """Search for hits using custom relative maxima kernel.
 
     Each beam is searched separately with ``PeakFinderMan.hitsearch``. The search
@@ -114,12 +114,11 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
         ``**kwargs``: Accepted for legacy compatibility (unexpected keys emit a warning).
 
     Returns:
-        pd.DataFrame | None: One row per hit, or ``None`` if no hits were found in any
-        beam.
+        pd.DataFrame: One row per hit, or an empty ``DataFrame`` (from
+        ``create_empty_hits_table``) if no hits were found in any beam.
     """
-    extra = {k for k in kwargs if k != 'merge_boxcar_trials'}
-    if extra:
-        logger.warning(f"hitsearch: ignoring unrecognized keyword argument(s): {sorted(extra)}")
+    if kwargs:
+        logger.warning(f"hitsearch: ignoring unrecognized keyword argument(s): {sorted(kwargs)}")
     cupy = require_cupy("hitsearch")
     from ...kernels.peak_finder import PeakFinderMan
     from ...kernels.signal_extent import SignalExtentMan
@@ -221,5 +220,5 @@ def hitsearch(dedopp_array: DataArray, threshold: float = 10, min_fdistance: int
             logger.debug(f"hitsearch: Peak find to dataframe: {(t1 - t0) * 1e3:2.2f}ms")
 
     if len(dfs) == 0:
-        return None
+        return create_empty_hits_table(sk_col=sk_data is not None)
     return pd.concat(dfs, ignore_index=True)

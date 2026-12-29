@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
-from ..config import is_auto, merge_config, none_if_auto
+from ..config import merge_config, none_if_auto
 from ..core.data_array import DataArray
 from ..io.load_data import load_data
 from ..observation.coarse_channel import get_nfpc, gulp_channel_offset
@@ -55,9 +55,6 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     ds_offset = gulp_channel_offset(ds)
     n_gulps_total = n_gulps_total or len(gulps)
     resolved_cfg = merge_config(config)
-    # If min_fdistance is still 'auto', GulpPipeline.__init__ mutates hitsearch['min_fdistance'],
-    # so only pass _config_resolved=True when min_fdistance is already concrete.
-    cfg_resolved = not is_auto(resolved_cfg.get('hitsearch', {}).get('min_fdistance', 'auto'))
 
     # A configured nfpc that the header does not give must reach the coarse-channel hit columns
     nfpc = none_if_auto(resolved_cfg['observation'].get('nfpc'))
@@ -86,7 +83,7 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
                 d_arr.attrs['nfpc'] = int(nfpc)     # a gulp has its own copy of attrs
 
             pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
-                                    _config_resolved=cfg_resolved)
+                                    _config_resolved=True)
             hits = pipeline.run()
             if len(hits) == 0:
                 continue

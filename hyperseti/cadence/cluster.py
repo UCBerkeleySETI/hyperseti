@@ -22,6 +22,7 @@ from scipy.spatial import cKDTree
 from scipy.special import bdtrc
 
 from ..utils.log import get_logger
+from ..utils.stats import resolve_sk_column
 logger = get_logger('hyperseti.cadence_cluster')
 
 if TYPE_CHECKING:
@@ -182,16 +183,8 @@ def _transform_sk(values: np.ndarray | Sequence[float]) -> np.ndarray:
 
 
 def _resolve_sk_column(df: pd.DataFrame, sk_col: str | None = 'auto') -> str | None:
-    """ Resolve which spectral kurtosis column ('ddsk' or 'hit_sk') to use, or None """
-    if sk_col is None:
-        return None
-    candidates = ('ddsk', 'hit_sk') if sk_col == 'auto' else (sk_col,)
-    for col in candidates:
-        if col in df.columns:
-            vals = pd.to_numeric(df[col], errors='coerce').to_numpy(dtype='float64')
-            if np.isfinite(vals).any():
-                return col
-    return None
+    """Resolve which spectral kurtosis column ('hit_sk' or 'ddsk') to use, or None."""
+    return resolve_sk_column(df, prefer='hit_sk', sk_col=sk_col, require_finite=True)
 
 
 def _extract_extra_features(df: pd.DataFrame,

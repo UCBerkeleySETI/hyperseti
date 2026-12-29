@@ -935,6 +935,7 @@ def inspect_file(path: str, max_dd: float = 10.0) -> dict[str, Any]:
     """
     from hyperseti.observation.coarse_channel import infer_nfpc
     from hyperseti.io import load_data
+    from hyperseti.utils.drift import calc_delta_dd
     p = _check_path(path)
     ds = load_data(p)
     try:
@@ -945,7 +946,8 @@ def inspect_file(path: str, max_dd: float = 10.0) -> dict[str, Any]:
         f_edges = sorted([fch1, fch1 + foff * (n_chan - 1)])
         foff_hz = foff * 1e6
         nfpc, nfpc_source = infer_nfpc(n_chan, foff_hz, tsamp, nfpc=ds.attrs.get('nfpc'))
-        drift_res = abs(foff_hz) / (tsamp * max(n_time - 1, 1))
+        _, delta_dd = calc_delta_dd(ds)
+        drift_res = abs(float(delta_dd))
         tel_id = ds.attrs.get('telescope_id')
 
         # Estimate dedoppler plane size (N_drift * gulp_size * 4 bytes) for planning gulp_size

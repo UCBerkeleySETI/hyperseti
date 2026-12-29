@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections.abc import Callable
 from inspect import signature
 from pathlib import Path
 from types import ModuleType
@@ -143,7 +144,7 @@ def array_module(arr: Any) -> ModuleType:
     return cp if is_cupy_array(arr) else np
 
 
-def uniform_filter1d_for(arr: Any):
+def uniform_filter1d_for(arr: Any) -> Callable[..., Any]:
     """Return ``uniform_filter1d`` (``cupyx.scipy.ndimage`` or ``scipy.ndimage``) for ``arr``.
 
     Args:

@@ -39,11 +39,15 @@ def test_screen_hits_empty_dataframe():
 
 
 def test_dedoppler_simple_signed_drift_cpu():
+    from hyperseti.utils.drift import drift_offsets, drift_to_shift
+
     n_t, n_f = 32, 256
     for drift in (0.5, -0.5):
         data = np.zeros((n_t, 1, n_f), dtype="float32")
+        shift = int(drift_to_shift(drift, n_t, 1.0, 1.0))
+        offsets = drift_offsets(shift, np.arange(n_t), n_t)
         for t in range(n_t):
-            data[t, 0, int(round(128 + drift * t))] = 10.0
+            data[t, 0, 128 + int(offsets[t])] = 10.0
         da = _make_array(data, df=1.0, dt=1.0, on_gpu=False)
         out = dedoppler_simple(da, drift * u.Hz / u.s)
         peak_sum = np.max(out.data.sum(axis=0))

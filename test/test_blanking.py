@@ -1,5 +1,5 @@
 from hyperseti.processing.preprocess import blank_edges, blank_extrema
-from hyperseti.processing.hitsearch import blank_hits, blank_hits_gpu
+from hyperseti.processing.hitsearch import blank_hits_gpu
 from hyperseti.kernels.blank_hits import BlankHitsMan
 from hyperseti.io import from_setigen
 from hyperseti.pipeline import GulpPipeline
@@ -105,21 +105,7 @@ def test_blank_hits():
             'merge_boxcar_trials': True
         }
     }
-    pipeline = GulpPipeline(d, config)
-    df = pipeline.run()
-    db = blank_hits(d, df)
-    print(df[['snr', 'channel_idx', 'gulp_channel_idx', 'drift_rate']])
-    db_data0 = cp.copy(db.data)
-    print(df.columns)
-
-    for idx in start_idxs:
-        assert db.data[0,0, idx] == 0
-    print("Hits blanked!")
-
-    # Try again with gpu kernel version 
-    d = generate_data_array_multihits()
-    d = d.sel({'frequency': slice(0, 2**12)}, space='gpu')
-
+    # Blank with GPU kernel
     pipeline = GulpPipeline(d, config)
     df = pipeline.run()
     print(df[['snr', 'channel_idx', 'gulp_channel_idx', 'drift_rate']])

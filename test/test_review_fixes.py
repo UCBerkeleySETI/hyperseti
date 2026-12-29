@@ -5,13 +5,11 @@ import pandas as pd
 import pytest
 from astropy import units as u
 
-from hyperseti.processing.hitsearch import blank_hit
+from hyperseti.config import resolve_config
 from hyperseti.core.data_array import DataArray, from_metadata
-from hyperseti.utils.drift import drift_offsets, drift_to_shift
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
 from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.viz import HitBrowser
-from hyperseti.io import resolve_config
 from hyperseti.io.hit_db import HitDatabase, generate_metadata
 from hyperseti.processing.preprocess import normalize
 
@@ -110,20 +108,6 @@ def test_normalize_rejects_unknown_noise():
     for bandpass in (None, 'poly', 'moving_average', 'moving_median'):
         with pytest.raises(ValueError, match='noise estimator'):
             normalize(darr, bandpass=bandpass, noise='rms')
-
-
-def test_cpu_blank_hit_matches_kernel_path():
-    n_time, tsamp, f_step = 16, 10.0, -1.0
-    darr = _darr(n_time=n_time, tsamp=tsamp, f_step=f_step)
-    # 0.4 channels per step: truncating per step (the old CPU path) lags the kernel's path
-    drate = 0.4 * f_step / tsamp
-    i0 = 100
-    f0 = (1.42e9 + i0 * f_step) * u.Hz
-    blank_hit(darr, f0, drate * u.Hz / u.s, padding=0)
-    shift = int(drift_to_shift(drate, n_time, tsamp, f_step))
-    expected = i0 + drift_offsets(shift, np.arange(n_time), n_time)
-    for t in range(n_time):
-        assert np.flatnonzero(darr.data[t, 0] == 0).tolist() == [expected[t]]
 
 
 @pytest.mark.skipif(not HAS_CUPY, reason='find_et needs CuPy')

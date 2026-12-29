@@ -110,7 +110,3 @@ def applies_mask(tel, tel_ids_arr: np.ndarray, tel_valid: np.ndarray, n: int) ->
     if not allowed:
         return np.zeros(n, dtype=bool)
     return tel_valid & np.isin(tel_ids_arr, allowed)
-
-
-_extract_tel_ids = extract_tel_ids
-_applies_mask = applies_mask

@@ -17,6 +17,7 @@ same way:
                             channelisation; otherwise 0)
     Full_number_of_hits     number of hits in the same coarse channel
 """
+from __future__ import annotations
 
 import sys
 import os

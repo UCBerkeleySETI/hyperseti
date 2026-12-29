@@ -219,7 +219,7 @@ def test_plot_meta_legacy_dict_access():
     fig, ax = imshow_waterfall(_waterfall(c0=100, n_chan=50), xaxis='frequency')
     meta = ax._hyperseti_plot_meta
     assert isinstance(meta, PlotAxes)
-    assert meta['c0'] == 100 and meta['n_chan'] == 50 and meta['f_mid_mhz'] == meta.f_ref_mhz
+    assert meta['c0'] == 100 and meta['n_chan'] == 50 and meta['f_ref_mhz'] == meta.f_ref_mhz
 
 
 def _cadence(tmp_path, fch1s=(1420.0, 1420.0, 1420.0, 1420.0)):

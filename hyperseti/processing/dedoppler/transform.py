@@ -13,7 +13,7 @@ from ...utils.drift import calc_delta_dd, drift_offsets, drift_to_shift
 from ...utils.filter import apply_boxcar
 from ...utils.gpu import array_module, require_cupy, to_numpy
 from ...utils.log import get_logger
-from ...utils.stats import n_accumulations, sk_offset
+from ...utils.stats import compute_sk as _compute_sk, n_accumulations, sk_offset
 from .plans import _drift_trials
 from .smearing import apply_matched_filter
 
@@ -219,10 +219,7 @@ def dedoppler_cpu(data_array: DataArray, max_dd: u.Quantity | float,
                 else:
                     s1_sk = s1
                     s2 = (vals * vals).sum(axis=0, dtype='float64')
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    sk_scale = np.where(n_valid > 1.0, (n_acc * n_valid + 1.0) / (n_valid - 1.0), np.nan)
-                    sk = sk_scale * (n_valid * (s2 / (s1_sk * s1_sk)) - 1.0)
-                dedopp_sk[d_idx, b] = np.where((n_valid > 1.0) & (s1_sk != 0), sk, np.nan).astype('float32')
+                dedopp_sk[d_idx, b] = _compute_sk(s1_sk, s2, n_valid, n_acc, xp=np).astype('float32')
 
     boxcar_val = max(1, int(boxcar_size or 1))
     if boxcar_val > 1:
@@ -257,10 +254,9 @@ def dedoppler_simple(data_array: DataArray, drift_rate: u.Quantity | float) -> D
 
     xp = array_module(data_array.data)
     out = xp.zeros_like(data_array.data)
+    offsets = drift_offsets(n_drift, np.arange(n_t), n_t)
     for ii in range(n_t):
-        # Exact physical offset at this timestep (not snapped to the drift grid)
-        n_roll = int(np.round(dr_val * ii * deltat / deltaf))
-        shift = -(n_roll - n_drift // 2)
+        shift = -(int(offsets[ii]) - n_drift // 2)
         if shift == 0:
             out[ii] = data_array.data[ii]
         elif abs(shift) < n_f:

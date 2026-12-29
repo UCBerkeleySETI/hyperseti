@@ -1,8 +1,15 @@
 """Channel mask helpers."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
-def pad_flags(mask, padding: int):
+import numpy as np
+
+if TYPE_CHECKING:
+    import cupy as cp
+
+
+def pad_flags(mask: np.ndarray | cp.ndarray, padding: int) -> np.ndarray | cp.ndarray:
     """Extend every flagged channel by ``padding`` channels on each side (along the last axis).
 
     Args:

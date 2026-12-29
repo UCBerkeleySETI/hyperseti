@@ -7,7 +7,6 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.processing.preprocess import blank_edges
-from hyperseti.processing.hitsearch import blank_hit, blank_hits
 from hyperseti.core.data_array import DataArray, from_metadata
 from hyperseti.core.dimension_scale import DimensionScale
 from hyperseti.utils.gpu import HAS_CUPY, cp
@@ -35,45 +34,6 @@ def test_blank_edges_zero_and_positive():
     assert np.all(da.data[..., :3] == 0.0)
     assert np.all(da.data[..., -3:] == 0.0)
     assert np.all(da.data[..., 3:-3] == 1.0)
-
-
-def test_blank_hit_cpu_edge_clamping_no_wraparound():
-    """Blanking near channel 0 must not wrap around via negative indexing."""
-    data = np.ones((8, 2, 32), dtype="float32")
-    da = _make_cpu_array(data, df=1.0, dt=1.0)
-    # Start at channel 1 (1000 MHz + 1 Hz), drift negatively off the left edge
-    blank_hit(da, 1000.0 * u.MHz + 1.0 * u.Hz, -0.5 * u.Hz / u.s, padding=2)
-    # The path (shift -4 over 7 steps, as in the GPU kernel) reaches channel -3 at the
-    # last step, so the +-2 channel window stops short of channel 0 there
-    assert np.all(da.data[:7, :, 0] == 0.0)
-    assert np.all(da.data[7, :, 0] == 1.0)
-    # High end of the band must remain completely untouched
-    assert np.all(da.data[:, :, 16:] == 1.0)
-
-
-def test_blank_hits_cpu_hz_axis_with_mhz_f_start():
-    """blank_hits must convert MHz f_start to the DataArray's frequency units (e.g. Hz)."""
-    data = np.ones((8, 1, 64), dtype="float32")
-    da = DataArray(
-        data,
-        ("time", "beam_id", "frequency"),
-        {
-            "time": DimensionScale("time", 60000.0, 1.0, 8, "s"),
-            "beam_id": DimensionScale("beam_id", 0, 1, 1),
-            "frequency": DimensionScale("frequency", 6095.214842353016e6, 2.7939677238464355, 64, "Hz"),
-        },
-        {"source": "SYNTH"},
-    )
-    assert str(da.frequency.units) == "Hz"
-    f_hit_mhz = (da.frequency[20] * da.frequency.units).to(u.MHz).value
-    df_hits = pd.DataFrame({
-        "f_start": [f_hit_mhz],
-        "drift_rate": [0.0],
-        "boxcar_size": [1],
-    })
-    blank_hits(da, df_hits, padding=1)
-    assert np.all(da.data[:, 0, 20] == 0.0)
-    assert np.all(da.data[:, 0, 40:] == 1.0)
 
 
 def test_timeme_preserves_metadata_and_return_value():

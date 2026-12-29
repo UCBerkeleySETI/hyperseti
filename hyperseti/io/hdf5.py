@@ -1,4 +1,6 @@
 """Read filterbank-style HDF5 files into a DataArray."""
+from __future__ import annotations
+
 import os
 
 from ..core.data_array import DataArray

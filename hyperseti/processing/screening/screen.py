@@ -39,6 +39,8 @@ screen_hits() adds:
     screen_flags (int32): bitmask of failed checks (see SCREEN_FLAGS)
     mb_n_beams, mb_snr_contrast: only when the rule set has a multibeam section
 """
+from __future__ import annotations
+
 import re
 import os
 import yaml
@@ -47,6 +49,7 @@ import pandas as pd
 
 from ...observation.telescopes import applies_mask, check_telescope, extract_tel_ids
 from ...utils.log import get_logger
+from ...utils.stats import resolve_sk_column
 logger = get_logger('hyperseti.screening')
 
 RULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rules')
@@ -404,7 +407,7 @@ def screen_hits(
 
     flags[params['reject']] |= SCREEN_FLAGS['region_reject']
     _check_limit('blk_sk', 'blk_sk_limit', 'blk_sk')
-    _check_limit('hit_sk', 'hit_sk_limit', 'hit_sk')
+    _check_limit(resolve_sk_column(hits) or 'hit_sk', 'hit_sk_limit', 'hit_sk')
     _check_limit('flag_frac', 'max_flag_frac', 'flag_frac', inclusive=False)
 
     has_bb_col = 'in_bb_segment' in hits.columns

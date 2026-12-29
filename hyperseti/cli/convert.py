@@ -5,6 +5,8 @@ Usage:
     hsconvert hits.hitdb --input obs.h5 --to hits --obs-id obs.h5 -o out.hits
     hsconvert hits.csv  --input obs.h5 --to stamps --padding 64 --normalized
 """
+from __future__ import annotations
+
 import os
 from argparse import ArgumentParser
 

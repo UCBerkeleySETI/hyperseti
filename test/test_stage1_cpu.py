@@ -15,7 +15,8 @@ from astropy.time import Time
 from hyperseti.core.data_array import DataArray, from_metadata, split_metadata
 from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionScale, TimeScale
 from hyperseti.utils.gpu import HAS_CUPY, require_cupy, to_numpy
-from hyperseti.io import from_fil, from_h5, load_config, load_data
+from hyperseti.config import load_config
+from hyperseti.io import from_fil, from_h5, load_data
 from hyperseti.io.hit_writers import write_dat
 from hyperseti.utils.log import set_log_level, update_levels
 from hyperseti.thirdparty import sigproc

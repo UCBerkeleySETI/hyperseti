@@ -17,7 +17,7 @@ from ..processing.hitsearch import (COMB_COLUMNS, blank_hits_gpu, create_empty_h
                                     hit_features, hitsearch, init_comb_columns, merge_hits)
 from ..processing.preprocess import (FLAGGING_METHODS, NEEDS_TIME_STEPS, blank_extrema, block_sk, edge_channel_mask,
                                      normalize, preflag_ranges, range_channel_mask, remove_dc_spike)
-from ..utils.drift import calc_delta_dd, calc_ndrift
+from ..utils.drift import auto_min_fdistance, calc_delta_dd
 from ..utils.gpu import cp, is_cupy_array, require_cupy, to_numpy
 from ..utils.log import get_stage_logger
 from ..utils.masks import pad_flags
@@ -95,13 +95,13 @@ class GulpPipeline(object):
         self.peaks = create_empty_hits_table(sk_col=_has_ddsk(self.config))
 
         min_fdistance = hs_conf.get('min_fdistance', 'auto')
-        max_dd = abs(float(dd_conf.get('max_dd', 0.0) or 0.0))
-        min_dd = none_if_auto(dd_conf.get('min_dd'))
-        dd_abs = max(max_dd, abs(float(min_dd)) if min_dd is not None else 0.0)
         if is_auto(min_fdistance):
-            min_fdistance = int(np.ceil(1.25 * calc_ndrift(data_array, dd_abs)))
-            hs_conf['min_fdistance'] = min_fdistance
-            log_hitsearch.debug(f"min_fdistance={min_fdistance} bins")
+            self._min_fdistance = auto_min_fdistance(
+                data_array, dd_conf.get('max_dd', 0.0), none_if_auto(dd_conf.get('min_dd'))
+            )
+            log_hitsearch.debug(f"min_fdistance={self._min_fdistance} bins")
+        else:
+            self._min_fdistance = int(min_fdistance)
 
         self.kernel_managers = kernel_managers if kernel_managers is not None else create_kernel_managers()
         if _uses_jetsum(self.config) and 'jetsum' not in self.kernel_managers:
@@ -325,7 +325,7 @@ class GulpPipeline(object):
 
     def _find_hits(self, precomputed_max: tuple[cp.ndarray, cp.ndarray] | None = None,
                    filter_spec: tuple[cp.ndarray, int] | None = None,
-                   best_trials: BestTrials | None = None) -> pd.DataFrame | None:
+                   best_trials: BestTrials | None = None) -> pd.DataFrame:
         """Hits above threshold in dedoppler space, without hit features.
 
         Searches ``self.dedopp``, or per-channel maxima computed beforehand: those of one
@@ -333,7 +333,7 @@ class GulpPipeline(object):
         all widths together (``best_trials``, from ``JetsumMan``).
 
         Returns:
-            pd.DataFrame | None: Hit table, or None if there are no hits.
+            pd.DataFrame: Hit table (empty DataFrame if there are no hits).
         """
         hs_conf = self.config['hitsearch']
         extra = {}
@@ -354,7 +354,7 @@ class GulpPipeline(object):
         return hitsearch(
             source,
             threshold=hs_conf.get('threshold', 10),
-            min_fdistance=hs_conf.get('min_fdistance', 100),
+            min_fdistance=self._min_fdistance,
             sk_data=sk_data,
             mm=self.kernel_managers['peak_find'],
             mm_extent=self.kernel_managers.get('signal_extent'),
@@ -368,7 +368,7 @@ class GulpPipeline(object):
 
         The features of all tables are computed together, because each computation has a fixed cost.
         """
-        tables = [t for t in tables if t is not None]
+        tables = [t for t in tables if t is not None and len(t) > 0]
         self._peaks_last_iter = None
         if not tables:
             return

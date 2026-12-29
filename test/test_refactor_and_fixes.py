@@ -21,7 +21,7 @@ from hyperseti.core.dimension_scale import ArrayBasedDimensionScale, DimensionSc
 from hyperseti.viz import HitBrowser
 from hyperseti.utils.log import get_logger, set_log_level
 from hyperseti.viz import plot_cadence_diagnostics, plot_event, plot_screening_summary, plot_spectrum
-from hyperseti.observation.telescopes import _extract_tel_ids
+from hyperseti.observation.telescopes import extract_tel_ids
 from hyperseti.processing.screening import load_rules, multibeam_coincidence, screen_hits
 
 
@@ -71,11 +71,6 @@ def test_config_overrides_and_yaml_validation(tmp_path):
     list_yml.write_text('- a\n- b\n')
     with pytest.raises(ValueError):
         load_config(list_yml)
-
-    # hyperseti.io re-exports the same objects
-    import hyperseti.io as hio
-    assert hio.load_config is load_config
-    assert hio.CONFIG_PRESETS is CONFIG_PRESETS
 
 
 def test_io_submodule_shadowing_prevented():
@@ -140,9 +135,9 @@ def test_screening_pathlike_negative_beams_and_warnings(tmp_path):
     rules = load_rules(Path(yml))
     assert rules['name'] == 'custom'
 
-    # _extract_tel_ids finds first valid ID past leading NaN/None
+    # extract_tel_ids finds first valid ID past leading NaN/None
     df_tel = pd.DataFrame({'telescope_id': [None, np.nan, 'GBT', 'Parkes']})
-    _, valid, first_tid = _extract_tel_ids(df_tel, None, len(df_tel))
+    _, valid, first_tid = extract_tel_ids(df_tel, None, len(df_tel))
     assert first_tid == 6
     assert bool(valid[2]) and not bool(valid[0])
 

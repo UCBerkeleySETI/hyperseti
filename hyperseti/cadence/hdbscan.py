@@ -7,6 +7,7 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
+from ..utils.drift import drift_denominator
 from ..utils.log import get_logger
 from .base import EventSearch, register_event_search
 from .combs import _CollapsedCombs
@@ -390,9 +391,10 @@ class HDBSCANEventSearch(EventSearch):
             h['scan_idx'] = idx
             h['filename'] = s.filename
             h['is_on'] = bool(s.is_on)
-            h['t_mid'] = s.tstart + 0.5 * s.duration / 86400.0
-            h['_t_mid_s'] = (s.tstart - t0_mjd) * 86400.0 + 0.5 * s.duration
-            h['f_mid'] = h['f_start'].to_numpy(dtype='float64') + 0.5 * h['drift_rate'].to_numpy(dtype='float64') * s.duration / 1e6
+            path_len = drift_denominator(s.n_time) * float(s.tsamp)
+            h['t_mid'] = s.tstart + 0.5 * path_len / 86400.0
+            h['_t_mid_s'] = (s.tstart - t0_mjd) * 86400.0 + 0.5 * path_len
+            h['f_mid'] = h['f_start'].to_numpy(dtype='float64') + 0.5 * h['drift_rate'].to_numpy(dtype='float64') * path_len / 1e6
             parts.append(h)
 
         if not parts:

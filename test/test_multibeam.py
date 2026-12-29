@@ -89,9 +89,11 @@ def test_hitsearch_finds_hits_in_all_beams():
     dd = dedoppler(_make_array(data), max_dd=1.0, plan='optimal')
 
     dd.data[:] = 0
+    empty = hitsearch(dd, threshold=20, min_fdistance=8)
+    assert isinstance(empty, pd.DataFrame) and len(empty) == 0
+
     dd.data[5, 1, 1000] = 50.0
     hits = hitsearch(dd, threshold=20, min_fdistance=8)
-    assert hits is not None
     assert hits[['beam_idx', 'gulp_channel_idx']].values.tolist() == [[1, 1000]]
 
     dd.data[3, 0, 3000] = 40.0

@@ -107,3 +107,9 @@ def calc_ndrift(data_array: DataArray, max_dd: u.Quantity | float) -> int:
     max_dd = max_dd.to('Hz/s').value if isinstance(max_dd, u.Quantity) else max_dd
     n_int = drift_denominator(data_array.shape[0])
     return int(np.ceil(np.abs(deltat * n_int * max_dd / deltaf)))
+
+
+def auto_min_fdistance(data_array: DataArray, max_dd: float, min_dd: float | None = None) -> int:
+    """Default minimum channel spacing between hits: ceil(1.25 * channels spanned at max |drift|)."""
+    dd_abs = max(abs(float(max_dd or 0.0)), abs(float(min_dd)) if min_dd is not None else 0.0)
+    return int(np.ceil(1.25 * calc_ndrift(data_array, dd_abs)))
