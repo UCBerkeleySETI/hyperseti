@@ -13,7 +13,7 @@ from ..core.data_array import DataArray
 from ..io.load_data import load_data
 from ..observation.coarse_channel import get_nfpc, gulp_channel_offset
 from ..processing.hitsearch import create_empty_hits_table
-from ..utils.gpu import cp, is_cupy_array, require_cupy
+from ..utils.gpu import PinnedHostBuffer, cp, get_transfer_stream, is_cupy_array, require_cupy
 from ..utils.log import get_logger, get_stage_logger, set_pipeline_log_level
 from ..utils.timing import attach_gpu_device
 from .gulp_pipeline import GulpPipeline, _has_ddsk, create_kernel_managers
@@ -23,12 +23,134 @@ proglog = get_logger('find_et')
 log_pipeline = get_stage_logger('find_et', 'pipeline')
 
 
+class _GulpPrefetcher:
+    """Context manager yielding GPU-resident gulp DataArrays with optional background I/O.
+
+    Chooses the fastest path automatically:
+    - GPU-resident ``ds``: zero-copy GPU slice.
+    - Backing store with ``stage_gpu``/``decode_gpu`` (e.g. bitshuffle+LZ4 HDF5): overlaps
+      three stages across 2 pinned host slots and a reusable per-device transfer stream:
+      ``GulpPipeline(i)`` on the default stream, H2D + GPU bitshuffle decode of ``i + 1``
+      on the transfer stream, and ``os.preadv`` staging of ``i + 2`` on the I/O thread.
+    - All other sources (``.fil``, uncompressed HDF5, NumPy): reads into host float32 in
+      a background thread and uploads with ``cp.asarray``.
+    """
+
+    def __init__(self, ds: DataArray, gulps: list[Gulp], gpu_id: int, prefetch: bool) -> None:
+        self._ds = ds
+        self._gulps = gulps
+        self._gpu_id = gpu_id
+        self._on_gpu = is_cupy_array(ds.data)
+        self._gpu_decode = (not self._on_gpu) and bool(getattr(ds.data, 'can_gpu_read', False))
+        self._use_pool = bool(prefetch and not self._on_gpu and len(gulps) > 1)
+        self._pool: ThreadPoolExecutor | None = None
+        self._decoder = None
+        self._xfer_stream = None
+        self._slots: list[PinnedHostBuffer] = []
+
+    def __enter__(self) -> _GulpPrefetcher:
+        if self._gpu_decode:
+            from ..kernels.bitshuffle import BitshuffleDecodeMan
+            self._decoder = BitshuffleDecodeMan()
+            self._xfer_stream = get_transfer_stream(self._gpu_id)
+            n_slots = 2 if self._use_pool else 1
+            self._slots = [PinnedHostBuffer(gpu_id=self._gpu_id) for _ in range(n_slots)]
+        if self._use_pool:
+            self._pool = ThreadPoolExecutor(max_workers=1)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._xfer_stream is not None:
+            self._xfer_stream.synchronize()
+            self._xfer_stream = None
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        for slot in self._slots:
+            slot.free()
+        self._slots.clear()
+        if self._decoder is not None:
+            self._decoder.free()
+            self._decoder = None
+
+    def _stage_gpu_gulp(self, idx: int):
+        g = self._gulps[idx]
+        slot_idx = idx % len(self._slots)
+        slices, new_scales, out_slice_info, out_parent_shape = self._ds._resolve_sel(
+            {'frequency': slice(g.start, g.stop)}
+        )
+        staged = self._ds.data.stage_gpu(slices, buf=self._slots[slot_idx])
+        if staged is None:
+            return None, _read_gulp(self._ds, g)
+        return staged, (new_scales, out_slice_info, out_parent_shape)
+
+    def _launch_decode(self, staged, meta):
+        if staged is None:
+            d_arr = meta
+            d_arr.data = cp.asarray(d_arr.data)
+            return d_arr, None, None
+        gpu_arr = self._ds.data.decode_gpu(
+            staged, decoder=self._decoder, check=False, stream=self._xfer_stream,
+        )
+        ev = cp.cuda.Event()
+        ev.record(self._xfer_stream)
+        return self._ds._wrap_sel(gpu_arr, *meta), ev, staged.source
+
+    def __iter__(self):
+        if not self._gulps:
+            return
+        if self._on_gpu:
+            for ii, gulp in enumerate(self._gulps):
+                yield ii, gulp, self._ds.sel({'frequency': slice(gulp.start, gulp.stop)}, space='gpu')
+            return
+
+        if self._gpu_decode:
+            pool = self._pool
+            n_gulps = len(self._gulps)
+            staged0, meta0 = self._stage_gpu_gulp(0)
+            pending_stage = pool.submit(self._stage_gpu_gulp, 1) if (pool and n_gulps > 1) else None
+            cur_darr, cur_ev, cur_src = self._launch_decode(staged0, meta0)
+
+            for ii, gulp in enumerate(self._gulps):
+                # Synchronize gulp ii's decode (normally already complete during GulpPipeline(ii - 1));
+                # this also guarantees slot (ii % n_slots) and decoder workspace are free for reuse.
+                if cur_ev is not None:
+                    cur_ev.synchronize()
+                    self._decoder.check_error(cur_src)
+                d_arr = cur_darr
+
+                if ii + 1 < n_gulps:
+                    staged_next, meta_next = (
+                        pending_stage.result() if pool else self._stage_gpu_gulp(ii + 1)
+                    )
+                    cur_darr, cur_ev, cur_src = self._launch_decode(staged_next, meta_next)
+                    if pool and ii + 2 < n_gulps:
+                        pending_stage = pool.submit(self._stage_gpu_gulp, ii + 2)
+                    else:
+                        pending_stage = None
+                else:
+                    cur_darr = cur_ev = cur_src = None
+
+                yield ii, gulp, d_arr
+            return
+
+        pool = self._pool
+        pending = pool.submit(_read_gulp, self._ds, self._gulps[0]) if pool else None
+        for ii, gulp in enumerate(self._gulps):
+            d_arr = pending.result() if pool else _read_gulp(self._ds, gulp)
+            if pool and ii + 1 < len(self._gulps):
+                pending = pool.submit(_read_gulp, self._ds, self._gulps[ii + 1])
+            d_arr.data = cp.asarray(d_arr.data)
+            yield ii, gulp, d_arr
+
+
 def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0, prefetch: bool = True,
                  gulp_offset: int = 0, n_gulps_total: int | None = None) -> list[pd.DataFrame]:
     """Run GulpPipeline over a list of gulps on one GPU, returning a list of hit DataFrames.
 
     With prefetch=True (and file- or host-memory-backed data), the next gulp is read from
-    disk in a background thread while the GPU searches the current one. Hits owned by a
+    disk in a background thread while the GPU searches the current one (using direct GPU
+    bitshuffle+LZ4 decoding when supported by the backing HDF5 file). Hits owned by a
     neighbouring gulp (see ``plan_gulps``) are dropped, and the rest get per-gulp
     normalisation columns.
 
@@ -60,44 +182,29 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     nfpc = none_if_auto(resolved_cfg['observation'].get('nfpc'))
     nfpc_from_config = nfpc is not None and nfpc != get_nfpc(ds)
 
-    on_gpu = is_cupy_array(ds.data)
-    pool = ThreadPoolExecutor(max_workers=1) if (prefetch and not on_gpu and len(gulps) > 1) else None
-
-    def _load(g: Gulp) -> DataArray:
-        """Select one gulp (on the GPU if ``ds`` is there, else read to host memory)."""
-        if on_gpu:
-            return ds.sel({'frequency': slice(g.start, g.stop)}, space='gpu')
-        return _read_gulp(ds, g)
-
     out = []
     try:
-        pending = pool.submit(_load, gulps[0]) if pool else None
-        for ii, gulp in enumerate(gulps):
-            gulp_idx = gulp_offset + ii + 1
-            log_pipeline.info(f"Gulp {gulp_idx}/{n_gulps_total}")
-            d_arr = pending.result() if pool else _load(gulp)
-            if pool and ii + 1 < len(gulps):
-                pending = pool.submit(_load, gulps[ii + 1])
-            d_arr.data = cp.asarray(d_arr.data)
-            if nfpc_from_config:
-                d_arr.attrs['nfpc'] = int(nfpc)     # a gulp has its own copy of attrs
+        with _GulpPrefetcher(ds, gulps, gpu_id=gpu_id, prefetch=prefetch) as prefetcher:
+            for ii, gulp, d_arr in prefetcher:
+                gulp_idx = gulp_offset + ii + 1
+                log_pipeline.info(f"Gulp {gulp_idx}/{n_gulps_total}")
+                if nfpc_from_config:
+                    d_arr.attrs['nfpc'] = int(nfpc)     # a gulp has its own copy of attrs
 
-            pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
-                                    _config_resolved=True)
-            hits = pipeline.run()
-            if len(hits) == 0:
-                continue
-            keep = _owned(hits, gulp, n_time, tsamp, foff_hz, channel_offset=ds_offset)
-            if not keep.all():
-                log_pipeline.debug(f"Gulp {gulp_idx} drops {int((~keep).sum())} hits owned by a neighbour")
-                hits = hits[keep].reset_index(drop=True)
-            if len(hits) > 0:
-                out.append(_annotate_gulp_hits(hits, d_arr, gulp_idx, gulp.stop - gulp.start))
+                pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
+                                        _config_resolved=True)
+                hits = pipeline.run()
+                if len(hits) == 0:
+                    continue
+                keep = _owned(hits, gulp, n_time, tsamp, foff_hz, channel_offset=ds_offset)
+                if not keep.all():
+                    log_pipeline.debug(f"Gulp {gulp_idx} drops {int((~keep).sum())} hits owned by a neighbour")
+                    hits = hits[keep].reset_index(drop=True)
+                if len(hits) > 0:
+                    out.append(_annotate_gulp_hits(hits, d_arr, gulp_idx, gulp.stop - gulp.start))
     finally:
         for km in kernel_managers.values():
             km.free()
-        if pool:
-            pool.shutdown(wait=True)
     return out
 
 

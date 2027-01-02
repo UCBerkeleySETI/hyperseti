@@ -184,3 +184,85 @@ def as_gpu_list(gpu_id: int | str | list[int] | tuple[int, ...] | None) -> list[
     if not gpus:
         raise ValueError("gpu_id must specify at least one GPU")
     return gpus
+
+
+_TRANSFER_STREAMS: dict[int, Any] = {}
+
+
+def get_transfer_stream(gpu_id: int | None = None):
+    """Return a reusable non-blocking CUDA stream for async H2D/decode on ``gpu_id``.
+
+    CuPy buckets free GPU memory blocks per stream, so reusing one transfer stream per
+    device avoids retaining per-stream memory pools across files.
+
+    Args:
+        gpu_id (int or None): CUDA device index, or ``None`` for the active device.
+
+    Returns:
+        cp.cuda.Stream: Reusable non-blocking stream on that device.
+    """
+    cupy = require_cupy("get_transfer_stream")
+    dev_id = cupy.cuda.Device().id if gpu_id is None else int(gpu_id)
+    stream = _TRANSFER_STREAMS.get(dev_id)
+    if stream is None:
+        with cupy.cuda.Device(dev_id):
+            stream = cupy.cuda.Stream(non_blocking=True)
+        _TRANSFER_STREAMS[dev_id] = stream
+    return stream
+
+
+class PinnedHostBuffer:
+    """Grow-on-demand page-locked host byte buffer (falls back to NumPy without CuPy).
+
+    Used to stage raw compressed bytes for asynchronous H2D copies without keeping
+    module-global buffer pools. Freeing is explicit via ``free()``.
+    """
+
+    def __init__(self, gpu_id: int | None = None) -> None:
+        """Create an empty host staging buffer.
+
+        Args:
+            gpu_id (int or None): CUDA device to bind when allocating pinned memory
+                (useful when growing from a background I/O thread). ``None`` uses the
+                caller's current CUDA device.
+        """
+        self._gpu_id = gpu_id
+        self._pinned = None
+        self._arr: np.ndarray = np.empty(0, dtype=np.uint8)
+
+    @property
+    def nbytes(self) -> int:
+        """Current allocated capacity in bytes."""
+        return int(self._arr.size)
+
+    def reserve(self, size: int) -> np.ndarray:
+        """Return a uint8 view of at least ``size`` bytes, growing if necessary.
+
+        Args:
+            size (int): Required number of bytes.
+
+        Returns:
+            np.ndarray: 1D uint8 array backed by pinned memory (or regular RAM if CuPy
+            is unavailable) with length ``>= size``.
+        """
+        size = int(size)
+        if size <= self._arr.size:
+            return self._arr
+        cap = int(size * 1.1) + 64
+        if HAS_CUPY:
+            if self._gpu_id is not None:
+                with cp.cuda.Device(self._gpu_id):
+                    mem = cp.cuda.alloc_pinned_memory(cap)
+            else:
+                mem = cp.cuda.alloc_pinned_memory(cap)
+            self._pinned = mem
+            self._arr = np.frombuffer(mem, dtype=np.uint8, count=cap)
+        else:
+            self._pinned = None
+            self._arr = np.empty(cap, dtype=np.uint8)
+        return self._arr
+
+    def free(self) -> None:
+        """Release the underlying pinned memory."""
+        self._arr = np.empty(0, dtype=np.uint8)
+        self._pinned = None

@@ -233,50 +233,23 @@ class DataArray(object):
             arr = np.array(arr, copy=True)
         return arr
 
-    def sel(self, sel: dict, space: str | None=None) -> DataArray:
-        """ Select subset of data using slices along specified dimension.
-        
-        Args:
-            sel (dict): Dictionary of {dim: slice(start, stop, stride)}. Dimensions not
-                listed are taken whole.
-            space (str or None): 'cpu' to return a NumPy array, 'gpu' a CuPy array; None
-                keeps whatever indexing the data returns.
-
-        Returns:
-            DataArray: the selection, with sliced scales, a copy of attrs, and slice_info /
-            parent_shape giving its position in the original (top-level) array.
-        
-        Example usage::
-
-            # Select every second sample along freq axis, from 0-1000
-            ds.sel({'frequency': slice(0, 1000, 2)})   
-            # select first 4096 freq channels for first 10 timesteps
-            d_h5.sel({'frequency': slice(0, 4096), 'time': slice(0, 10)})
-            
-        """
+    def _resolve_sel(self, sel: dict) -> tuple[tuple, dict, tuple, tuple]:
+        """Resolve a dimension selection dict to index slices, sliced scales, and parent slice info."""
         unknown = set(sel) - set(self.dims)
         if unknown:
             raise KeyError(f"Unknown dimension(s) {sorted(unknown)}; expected subset of {self.dims}")
         slices = []
         new_scales = {}
-        for idx, dim_id in enumerate(self.dims):
+        for dim_id in self.dims:
             sl = sel.get(dim_id, slice(None))
             slices.append(sl)
             new_scales[dim_id] = self.scales[dim_id][sl]
-        slices = tuple(slices)
-        data = self.data[slices]
-        logger.debug(f"sel data shape: {data.shape}")
-        if space == 'cpu':
-            data = to_numpy(data)
-        elif space == 'gpu':
-            data = as_gpu(data)
-        else:
-            pass
+        slices_t = tuple(slices)
 
         if self.slice_info is not None:
             parent_shape = self.parent_shape if self.parent_shape is not None else self.data.shape
             composed = []
-            for p_sl, c_sl, p_len in zip(self.slice_info, slices, parent_shape):
+            for p_sl, c_sl, p_len in zip(self.slice_info, slices_t, parent_shape):
                 p_start, p_stop, p_step = p_sl.indices(p_len)
                 c_len = len(range(p_start, p_stop, p_step))
                 c_start, c_stop, c_step = c_sl.indices(c_len)
@@ -291,13 +264,53 @@ class DataArray(object):
             out_slice_info = tuple(composed)
             out_parent_shape = parent_shape
         else:
-            out_slice_info = slices
+            out_slice_info = slices_t
             out_parent_shape = self.data.shape
 
+        return slices_t, new_scales, out_slice_info, out_parent_shape
+
+    def _wrap_sel(self, data: Any, new_scales: dict,
+                  out_slice_info: tuple, out_parent_shape: tuple) -> DataArray:
+        """Wrap already-materialised slice data with scales, attrs, and slice tracking."""
         out = DataArray(data, self.dims, new_scales, self.attrs.copy(), units=self.units,
                         slice_info=out_slice_info, parent_shape=out_parent_shape)
         out._filename = self._filename
         return out
+
+    def sel(self, sel: dict, space: str | None=None) -> DataArray:
+        """ Select subset of data using slices along specified dimension.
+        
+        Args:
+            sel (dict): Dictionary of {dim: slice(start, stop, stride)}. Dimensions not
+                listed are taken whole.
+            space (str or None): 'cpu' to return a NumPy array, 'gpu' a CuPy array; None
+                keeps whatever indexing the data returns. When ``space='gpu'`` and the
+                backing store implements ``read_gpu(slices)`` (e.g. HDF5 bitshuffle+LZ4),
+                the slice is read and decoded directly into GPU memory.
+
+        Returns:
+            DataArray: the selection, with sliced scales, a copy of attrs, and slice_info /
+            parent_shape giving its position in the original (top-level) array.
+        
+        Example usage::
+
+            # Select every second sample along freq axis, from 0-1000
+            ds.sel({'frequency': slice(0, 1000, 2)})   
+            # select first 4096 freq channels for first 10 timesteps
+            d_h5.sel({'frequency': slice(0, 4096), 'time': slice(0, 10)})
+            
+        """
+        slices, new_scales, out_slice_info, out_parent_shape = self._resolve_sel(sel)
+        if space == 'gpu' and hasattr(self.data, 'read_gpu'):
+            data = self.data.read_gpu(slices)
+        else:
+            data = self.data[slices]
+            if space == 'cpu':
+                data = to_numpy(data)
+            elif space == 'gpu':
+                data = as_gpu(data)
+        logger.debug(f"sel data shape: {data.shape}")
+        return self._wrap_sel(data, new_scales, out_slice_info, out_parent_shape)
 
     def sel_freq(self, f_lo_mhz: float, f_hi_mhz: float, space: str | None = None) -> DataArray:
         """Select a frequency sub-band in MHz (handles ascending or descending ``foff``).
@@ -447,14 +460,17 @@ class DataArray(object):
         return self
 
     def close(self) -> None:
-        """ Close the backing HDF5 file, if any
+        """ Close the backing HDF5 file and any associated reader resources, if any
 
         A memory-mapped file is not unmapped here, because arrays returned by sel() may
         still point to it; it is released when the last of them is deleted.
         """
+        close_data = getattr(self.data, 'close', None)
+        if callable(close_data):
+            close_data()
         try:
             # If file handler exists, call its close function
-            self.fh.close()  
+            self.fh.close()
         except AttributeError:
             pass
 
