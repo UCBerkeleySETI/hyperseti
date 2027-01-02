@@ -118,7 +118,7 @@ _SHORTHAND_OVERRIDES: dict[str, str] = {
     'blank_edges': 'preprocess.blank_edges',
     'blank_extrema': 'preprocess.blank_extrema',
     'n_boxcar': 'pipeline.n_boxcar',
-    'boxcar_search': 'hitsearch.boxcar_search',
+    'boxcar_search': 'dedoppler.boxcar_search',
     'n_blank': 'pipeline.n_blank',
     'iterative_blanking': 'hitsearch.iterative_blanking',
     'comb_blanking': 'hitsearch.comb_blanking',

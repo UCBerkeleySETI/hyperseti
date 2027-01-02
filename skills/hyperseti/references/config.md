@@ -31,7 +31,7 @@ accepted: `flagging: false`, `normalize: false`, `bandpass: moving_average` (und
 `flagging.sk.n_sigma` (sets both SK thresholds).
 
 Older keys (hyperseti 1.x, and 2.0 development builds: `sk_flag`, `preprocess.bandpass`,
-`noise_model`, `blank_edges`, `pipeline.n_boxcar`, `merge_boxcar_trials`,
+`noise_model`, `blank_edges`, `pipeline.n_boxcar`, `hitsearch.boxcar_search`, `merge_boxcar_trials`,
 `pipeline.iterative_blanking`, `output.barycentric`, `*.telescope`, `*.nfpc`, ...) still
 work with a `DeprecationWarning` that names the new key.
 
@@ -104,9 +104,10 @@ and `screening`; for other names it keeps the configured value. To set any other
 | `plan` | `auto` | Spacing of the drift trials. `hybrid` doubles it with the drift rate, and is the fastest with `jetsum`; `stepped` has about half as many trials, which saves time and memory with `ddsk` and `dedoppler`; `optimal` searches every step. `auto` means `hybrid` for `jetsum` and `stepped` for the other kernels |
 | `apply_smearing_corr` | true | Recover S/N lost to drift within one integration |
 | `smearing_width` | `next` | Kernels `ddsk` and `dedoppler`: channels summed for the correction, drift per integration rounded down plus one (`next`) or to the nearest (`nearest`) |
+| `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` sums the drift per integration, rounded down |
 | `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first (up to 25% faster sums, but up to 13 times more GPU memory) |
-| `jetsum.lorentzian.enabled`, `widths`, `width_tol` | false, [1, 3, 8, 20, 50, 120], 0.03 | Kernel `jetsum` only: Lorentzian matched-filter FWHM width trials for spectrally broadened signals (mutually exclusive with `hitsearch.boxcar_search`); `width_tol` picks the narrowest template within that S/N fraction of the best |
+| `jetsum.lorentzian.enabled`, `widths`, `width_tol` | false, [1, 3, 8, 20, 50, 120], 0.03 | Kernel `jetsum` only: Lorentzian matched-filter FWHM width trials for spectrally broadened signals (mutually exclusive with `boxcar_search`); `width_tol` picks the narrowest template within that S/N fraction of the best |
 
 ## hitsearch
 
@@ -115,7 +116,6 @@ and `screening`; for other names it keeps the configured value. To set any other
 | `threshold` | 20.0 | Minimum S/N |
 | `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means `ceil(1.25 × channels spanned at max_dd)` |
 | `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
-| `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
 | `comb_blanking.enabled`, `min_cluster_hits`, `drift_tol_steps`, `padding` | true, 4, 1, 3 | Detect same-drift frequency combs and dense multi-carrier RFI packs, blank all member teeth in one pass, and collapse each comb into one hit |
 | `comb_blanking.max_tooth_extent`, `max_blank_frac` | 48, 0.35 | Max half-width (channels) blanked per comb tooth; max fraction of gulp pixels blanked by comb blanking |
@@ -157,4 +157,4 @@ and `screening`; for other names it keeps the configured value. To set any other
 | `standard` | none |
 | `cadence` | `preprocess.block_sk.enabled: true`, `dedoppler.plan: optimal` |
 | `gbt` | as `cadence`, plus `screening: {enabled: true, rules: gbt_seticore2, drop: false}` |
-| `wideband` | `hitsearch.boxcar_search: {enabled: true, n_trials: 10}` |
+| `wideband` | `dedoppler.boxcar_search: {enabled: true, n_trials: 10}` |

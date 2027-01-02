@@ -44,11 +44,11 @@ def test_tsdat():
             'max_dd': 4.0,
             'min_dd': 'auto',
             'apply_smearing_corr': True,
+            'boxcar_search': {'enabled': False},
         },
         'hitsearch': {
             'threshold': 20,
             'min_fdistance': 100,
-            'boxcar_search': {'enabled': False},
             'merge_duplicates': True,
         },
     }

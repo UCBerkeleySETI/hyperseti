@@ -115,10 +115,14 @@ LEGACY_CASES = {
     # schema v1 (2.0.0 development) keys
     'preprocess.noise_model': ({'preprocess': {'noise_model': 'std'}}, 'preprocess.normalize.method', 'std'),
     'preprocess.blank_edges': ({'preprocess': {'blank_edges': 8}}, 'preprocess.preflag.edges.n_chan', 8),
-    'pipeline.n_boxcar': ({'pipeline': {'n_boxcar': 4}}, 'hitsearch.boxcar_search',
+    'pipeline.n_boxcar': ({'pipeline': {'n_boxcar': 4}}, 'dedoppler.boxcar_search',
                           {'enabled': True, 'n_trials': 4}),
-    'pipeline.n_boxcar=1': ({'pipeline': {'n_boxcar': 1}}, 'hitsearch.boxcar_search',
+    'pipeline.n_boxcar=1': ({'pipeline': {'n_boxcar': 1}}, 'dedoppler.boxcar_search',
                             {'enabled': False, 'n_trials': 10}),
+    'hitsearch.boxcar_search': ({'hitsearch': {'boxcar_search': {'n_trials': 4}}}, 'dedoppler.boxcar_search',
+                                {'enabled': True, 'n_trials': 4}),
+    'hitsearch.boxcar_search (bool)': ({'hitsearch': {'boxcar_search': True}}, 'dedoppler.boxcar_search',
+                                       {'enabled': True, 'n_trials': 10}),
     'pipeline.merge_boxcar_trials': ({'pipeline': {'merge_boxcar_trials': False}}, 'hitsearch.merge_duplicates', False),
     'pipeline.iterative_blanking': ({'pipeline': {'iterative_blanking': {'max_iter': 2}}},
                                     'hitsearch.iterative_blanking', {'enabled': True, 'max_iter': 2, 'padding': 8}),
@@ -176,6 +180,23 @@ def test_new_key_wins_over_legacy_key():
     assert cfg['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 5, 'padding': 3}
 
 
+def test_old_boxcar_search_path_in_set_values():
+    # A whole mapping enables the search; one option by dotted key does not, as at the new path
+    for sec in ('hitsearch', 'dedoppler'):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)
+            whole = resolve_config(None, set_values={f'{sec}.boxcar_search': {'n_trials': 3}})
+            option = resolve_config(None, set_values={f'{sec}.boxcar_search.n_trials': 3})
+            both = resolve_config(None, set_values={f'{sec}.boxcar_search.n_trials': 3,
+                                                    f'{sec}.boxcar_search.enabled': True})
+            off = resolve_config('wideband', set_values={f'{sec}.boxcar_search.enabled': False})
+        assert whole['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 3}
+        assert option['dedoppler']['boxcar_search'] == {'enabled': False, 'n_trials': 3}
+        assert both['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 3}
+        assert off['dedoppler']['boxcar_search'] == {'enabled': False, 'n_trials': 10}
+        assert all('boxcar_search' not in c['hitsearch'] for c in (whole, option, both, off))
+
+
 def test_conflicting_observation_copies_raise():
     with pytest.raises(ValueError, match="Conflicting values for 'observation.nfpc'"):
         migrate_config({'preprocess': {'dc_spike': {'nfpc': 1024}, 'blank_edges': {'nfpc': 2048}}}, warn=False)
@@ -190,11 +211,11 @@ def test_conflicting_observation_copies_raise():
 def test_v2_shorthands():
     cfg = merge_config({'preprocess': {'flagging': {'sk': {'n_sigma': 6}}, 'normalize': {'bandpass': 'poly'},
                                        'preflag': {'edges': 0}},
-                        'hitsearch': {'boxcar_search': True}, 'output': {'stamps': True}})
+                        'dedoppler': {'boxcar_search': True}, 'output': {'stamps': True}})
     assert cfg['preprocess']['flagging']['sk']['n_sigma_upper'] == 6 == cfg['preprocess']['flagging']['sk']['n_sigma_lower']
     assert cfg['preprocess']['normalize']['bandpass']['method'] == 'poly'
     assert cfg['preprocess']['preflag']['edges']['n_chan'] == 0
-    assert cfg['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
+    assert cfg['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
     assert cfg['output']['stamps']['enabled'] is True
     # Stamp options alone do not switch stamps on; method null switches the bandpass off
     assert merge_config({'output': {'stamps': {'padding': 8}}})['output']['stamps']['enabled'] is False
@@ -210,7 +231,7 @@ def test_flat_overrides_reach_v2_paths():
     from hyperseti.config import default_config
     cfg = default_config('standard', n_boxcar=4, noise_model='std', sk_flag=False, blank_edges=16,
                          n_blank=1, merge_boxcar_trials=False, rest_frame='topocentric', stamps=True)
-    assert cfg['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 4}
+    assert cfg['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 4}
     assert cfg['preprocess']['normalize']['method'] == 'std'
     assert cfg['preprocess']['flagging']['enabled'] is False
     assert cfg['preprocess']['preflag']['edges']['n_chan'] == 16
@@ -218,7 +239,7 @@ def test_flat_overrides_reach_v2_paths():
     assert cfg['hitsearch']['merge_duplicates'] is False
     assert cfg['output']['rest_frame'] == 'topocentric' and cfg['output']['stamps']['enabled'] is True
     # n_boxcar=1 switches the wideband boxcar search off
-    assert default_config('wideband', n_boxcar=1)['hitsearch']['boxcar_search']['enabled'] is False
+    assert default_config('wideband', n_boxcar=1)['dedoppler']['boxcar_search']['enabled'] is False
     # bandpass / poly_fit: window options go to the block of the current moving method
     bp = default_config('standard', bandpass={'method': 'moving_average', 'n_points': 500})['preprocess']['normalize']['bandpass']
     assert bp['method'] == 'moving_average' and bp['moving_average']['n_points'] == 500
@@ -403,8 +424,8 @@ def test_config_warnings():
     assert any("'preprocess.flagging' is set but only used" in m for m in msgs)
     assert any('block_sk' in m and 'skipped' in m for m in msgs)
 
-    msgs = config_warnings(merge_config({'hitsearch': {'boxcar_search': {'enabled': False, 'n_trials': 4}}}))
-    assert msgs == ["'hitsearch.boxcar_search' is disabled, so 'n_trials' has no effect"]
+    msgs = config_warnings(merge_config({'dedoppler': {'boxcar_search': {'enabled': False, 'n_trials': 4}}}))
+    assert msgs == ["'dedoppler.boxcar_search' is disabled, so 'n_trials' has no effect"]
 
     msgs = config_warnings(merge_config({'screening': 'gbt_seticore2', 'dedoppler': {'kernel': 'dedoppler'}}))
     assert any('blk_sk_limit' in m for m in msgs) and not any('hit_sk_limit' in m for m in msgs)
@@ -547,7 +568,7 @@ def test_default_and_resolve_config(tmp_path):
     assert cfg['hitsearch']['threshold'] == 12.0
     assert cfg['hitsearch']['iterative_blanking']['enabled'] is True
     assert cfg['hitsearch']['iterative_blanking']['max_iter'] == 2
-    assert cfg['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
+    assert cfg['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 10}
     assert cfg['screening'] == {
         'enabled': True, 'rules': 'gbt_seticore2', 'drop': False, 'reject_nan': True,
     }
@@ -592,7 +613,7 @@ def test_normalize_method_shorthand():
 
 
 @pytest.mark.parametrize('conf', [
-    {'hitsearch': {'boxcar_search': 4}},
+    {'dedoppler': {'boxcar_search': 4}},
     {'hitsearch': {'iterative_blanking': 8}},
     {'preprocess': {'normalize': 'sdt'}},
     {'preprocess': {'flagging': 3}},
@@ -634,9 +655,9 @@ def test_set_values_and_mappings_that_enable_a_step():
     be = resolve_config(None, set_values={'preprocess.blank_extrema.threshold': 50})['preprocess']['blank_extrema']
     assert be['enabled'] is True
     assert resolve_config(None, set_values={'screening.rules': 'multibeam'})['screening']['enabled'] is True
-    assert resolve_config(None, set_values={'hitsearch.boxcar_search': {'n_trials': 3}}
-                          )['hitsearch']['boxcar_search'] == {'enabled': True, 'n_trials': 3}
-    assert merge_config({'hitsearch': {'boxcar_search': {'n_trials': 3}}})['hitsearch']['boxcar_search']['enabled'] is True
+    assert resolve_config(None, set_values={'dedoppler.boxcar_search': {'n_trials': 3}}
+                          )['dedoppler']['boxcar_search'] == {'enabled': True, 'n_trials': 3}
+    assert merge_config({'dedoppler': {'boxcar_search': {'n_trials': 3}}})['dedoppler']['boxcar_search']['enabled'] is True
 
 
 def test_invalid_ranges_type_is_reported_with_other_errors():

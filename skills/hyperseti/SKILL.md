@@ -79,7 +79,7 @@ For every option, its default, and what it does, read `references/config.md`.
   transmitters reach a few Hz/s at L-band; 4–10 Hz/s is usual. GPU memory and run time
   grow with it.
 - `threshold`: S/N cut. 20 is the default; 10 finds more signals and more RFI.
-- `n_boxcar` > 1 (`hitsearch.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
+- `n_boxcar` > 1 (`dedoppler.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
   channels). The smearing correction (on by default) already recovers the S/N of fast
   drifters, so only use boxcars for signals that are intrinsically wide.
 - Out of GPU memory: lower `gulp_size` (a power of 2, for example `2**18`) or `max_dd`, or use `kernel: jetsum`. Fewer boxcar widths do not help.

@@ -283,11 +283,10 @@ def flow_summary(cfg: dict) -> list[str]:
     smear = ', smearing corr' if dd.get('apply_smearing_corr') else ''
     lw = lorentzian_widths(cfg)
     lor = f', lorentzian ×{len(lw)}' if lw is not None else ''
-    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {drift_plan(cfg)}{smear}{lor})")
+    bs = dd.get('boxcar_search', {})
+    box = f", boxcar ×{bs['n_trials']}" if bs.get('enabled') and bs.get('n_trials', 1) > 1 else ''
+    steps.append(f"dedoppler({dd.get('kernel')}, {rng} Hz/s, {drift_plan(cfg)}{smear}{box}{lor})")
     hs_parts = [f"S/N ≥ {hs.get('threshold')}"]
-    bs = hs.get('boxcar_search', {})
-    if bs.get('enabled') and bs.get('n_trials', 1) > 1:
-        hs_parts.append(f"boxcar ×{bs['n_trials']}")
     ib = hs.get('iterative_blanking', {})
     if ib.get('enabled'):
         hs_parts.append(f"blanking ×{ib.get('max_iter')}")

@@ -115,6 +115,10 @@ DEFAULT_CONFIG: dict = {
         'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
         'smearing_width': 'next',        # Channels summed for it: 'next' or 'nearest' (not used by 'jetsum')
+        'boxcar_search': {
+            'enabled': False,            # Mostly superseded by apply_smearing_corr
+            'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
+        },
         'jetsum': {                      # Used by kernel 'jetsum' only
             'smearing': 'exact',         # 'exact' or 'boxcar' (channels crossed, rounded down)
             'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
@@ -129,10 +133,6 @@ DEFAULT_CONFIG: dict = {
         'threshold': 20.0,
         'min_fdistance': 'auto',         # Channels ('auto': 1.25 * channels spanned at max_dd)
         'merge_duplicates': True,
-        'boxcar_search': {
-            'enabled': False,            # Mostly superseded by apply_smearing_corr
-            'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
-        },
         'iterative_blanking': {
             'enabled': True,
             'max_iter': 4,
@@ -195,7 +195,7 @@ PRESET_CHANGES: dict[str, dict] = {
     },
     # Signals wider than a channel: boxcar trials up to 512 channels
     'wideband': {
-        'hitsearch': {'boxcar_search': {'enabled': True, 'n_trials': 10}},
+        'dedoppler': {'boxcar_search': {'enabled': True, 'n_trials': 10}},
     },
 }
 

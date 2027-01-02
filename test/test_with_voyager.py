@@ -36,12 +36,12 @@ def test_with_voyager():
                 'max_dd': 5.0,
                 'min_dd': 'auto',
                 'apply_smearing_corr': False,
+                'boxcar_search': {'enabled': True, 'n_trials': 10},
                 'plan': 'stepped'
             },
             'hitsearch': {
                 'threshold': 100,
                 'min_fdistance': 'auto',
-                'boxcar_search': {'enabled': True, 'n_trials': 10},
                 'merge_duplicates': True,
             },
         }
@@ -110,7 +110,7 @@ def test_with_voyager():
 
         # Print memory managers
         config['dedoppler']['apply_smearing_corr'] = True
-        config['hitsearch']['boxcar_search'] = {'enabled': False}
+        config['dedoppler']['boxcar_search'] = {'enabled': False}
         logger = get_logger('find_et', 'debug')
         hit_browser = find_et(voyager_h5, config, 
                         gulp_size=2**18,  # Note: intentionally smaller than 2**20 to test slice offset

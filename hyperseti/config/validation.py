@@ -178,15 +178,15 @@ def validate_config(config: dict, strict: bool = True, schema: dict | None = Non
         errors.append(f"'dedoppler.min_dd' ({min_dd}) must be <= 'dedoppler.max_dd' ({max_dd})")
 
     hs = config.get('hitsearch', {}) if isinstance(config.get('hitsearch'), dict) else {}
-    bs = hs.get('boxcar_search', {}) if isinstance(hs.get('boxcar_search'), dict) else {}
+    bs = dd.get('boxcar_search', {}) if isinstance(dd.get('boxcar_search'), dict) else {}
     js = dd.get('jetsum', {}) if isinstance(dd.get('jetsum'), dict) else {}
     ls = js.get('lorentzian', {}) if isinstance(js.get('lorentzian'), dict) else {}
     if (dd.get('kernel') == 'jetsum' and bs.get('enabled') is True and _is_int(bs.get('n_trials'))
             and bs['n_trials'] > JETSUM_MAX_BOXCARS):
-        errors.append(f"'hitsearch.boxcar_search.n_trials' ({bs['n_trials']}) must be <= {JETSUM_MAX_BOXCARS} "
+        errors.append(f"'dedoppler.boxcar_search.n_trials' ({bs['n_trials']}) must be <= {JETSUM_MAX_BOXCARS} "
                       f"(boxcars of up to {2**(JETSUM_MAX_BOXCARS - 1)} channels) with 'dedoppler.kernel: jetsum'")
     if dd.get('kernel') == 'jetsum' and ls.get('enabled') is True and bs.get('enabled') is True:
-        errors.append("'dedoppler.jetsum.lorentzian' and 'hitsearch.boxcar_search' cannot both be enabled")
+        errors.append("'dedoppler.jetsum.lorentzian' and 'dedoppler.boxcar_search' cannot both be enabled")
     ls_widths = ls.get('widths')
     if isinstance(ls_widths, list):
         if len(ls_widths) == 0:

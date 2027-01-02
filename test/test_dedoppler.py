@@ -457,10 +457,10 @@ def test_bug09_ddsk_baseline_offset():
                 'bandpass': {'enabled': True, 'method': 'moving_average', 'moving_average': {'window_size': 128}},
             },
         },
-        'dedoppler': {'kernel': 'ddsk', 'max_dd': 0.5, 'apply_smearing_corr': False, 'plan': 'optimal'},
+        'dedoppler': {'kernel': 'ddsk', 'max_dd': 0.5, 'apply_smearing_corr': False, 'plan': 'optimal',
+                      'boxcar_search': {'enabled': True, 'n_trials': 3}},
         'hitsearch': {
             'threshold': 15.0,
-            'boxcar_search': {'enabled': True, 'n_trials': 3},
             'iterative_blanking': {'enabled': False},
         },
     }

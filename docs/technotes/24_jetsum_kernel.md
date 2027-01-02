@@ -181,7 +181,6 @@ For example, this configuration searches widths of 1 to 32 channels:
 ```yaml
 dedoppler:
   kernel: jetsum
-hitsearch:
   boxcar_search:
     enabled: true
     n_trials: 6

@@ -271,6 +271,7 @@ class GulpPipeline(object):
         """
         dd_conf = dict(self.config.get('dedoppler', {}))
         dd_conf.pop('jetsum', None)         # options of the jetsum search, not of dedoppler()
+        dd_conf.pop('boxcar_search', None)  # the widths are applied by filter_dedoppler()
         dd_conf['plan'] = drift_plan(self.config)       # before the kernel changes: 'auto' depends on it
         if dd_conf.get('kernel') == 'jetsum':
             dd_conf['kernel'] = 'ddsk'
@@ -401,7 +402,7 @@ class GulpPipeline(object):
         Preprocesses the gulp, then for each blanking iteration
         (``hitsearch.iterative_blanking``) runs the dedoppler once and filters and searches
         it for each boxcar width (1 only, or 1, 2, 4, ..., ``2**(n_trials - 1)`` with
-        ``hitsearch.boxcar_search``), merges duplicate hits, and blanks the new hits
+        ``dedoppler.boxcar_search``), merges duplicate hits, and blanks the new hits
         before the next iteration. Stops early when an iteration finds no new hits.
 
         Returns:

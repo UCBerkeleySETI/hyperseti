@@ -92,12 +92,12 @@ def test_blank_hits():
             'kernel': 'ddsk',
             'max_dd': 4.0,
             'min_dd': 'auto',
-            'apply_smearing_corr': False
+            'apply_smearing_corr': False,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
         },
         'hitsearch': {
             'threshold': 20,
             'min_fdistance': 50,
-            'boxcar_search': {'enabled': True, 'n_trials': 5},
             'merge_duplicates': True,
         },
     }

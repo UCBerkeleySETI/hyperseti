@@ -123,7 +123,7 @@ def find_et(filename: str | os.PathLike | DataArray | stg.Frame,
         threshold (float): Override for the S/N threshold.
         plan (str): Override for the dedoppler plan ('hybrid', 'stepped' or 'optimal').
         n_boxcar (int): Override for the number of boxcar trials (1 switches
-            ``hitsearch.boxcar_search`` off).
+            ``dedoppler.boxcar_search`` off).
         screening (str, dict or None): Screening rules to apply (a rule-set name, or a
             dict with ``rules`` and optional ``drop``), or ``None`` to switch screening
             off. Left out, the value in pipeline_config is kept. ``None`` for max_dd,

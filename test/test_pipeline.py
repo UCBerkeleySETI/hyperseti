@@ -28,12 +28,12 @@ config = {
         'max_dd': 4.0,
         'min_dd': 'auto',
         'apply_smearing_corr': False,
+        'boxcar_search': {'enabled': True, 'n_trials': 9},
         'plan': 'stepped',
         },
     'hitsearch': {
         'threshold': 20,
         'min_fdistance': 500,
-        'boxcar_search': {'enabled': True, 'n_trials': 9},
         'iterative_blanking': {'enabled': True, 'max_iter': 2},
         'merge_duplicates': True,
     },
@@ -52,7 +52,7 @@ def test_pipeline():
     print("--- boxcar_search disabled ---")
     config['dedoppler']['plan']   = 'stepped'
     config['dedoppler']['apply_smearing_corr'] = False
-    config['hitsearch']['boxcar_search'] = {'enabled': False}
+    config['dedoppler']['boxcar_search'] = {'enabled': False}
     hits_et = find_et(voyager_h5, config, gulp_size=2**20)
     print(hits_et)
 
@@ -63,7 +63,7 @@ def test_pipeline():
 
 def test_pipeline_to_db():
     try:
-        config['hitsearch']['boxcar_search'] = {'enabled': False}
+        config['dedoppler']['boxcar_search'] = {'enabled': False}
         hits_et = find_et(voyager_h5, 
                             config, 
                             gulp_size=2**20,
@@ -186,11 +186,11 @@ def test_bug10_merge_hits_physical_drift_stepped():
     da = _synth_da(x, df=1.0, dt=1.0)
     cfg = {
         'preprocess': {'normalize': {'enabled': False}},
-        'dedoppler': {'kernel': 'dedoppler', 'max_dd': 1.0, 'plan': 'stepped', 'apply_smearing_corr': False},
+        'dedoppler': {'kernel': 'dedoppler', 'max_dd': 1.0, 'plan': 'stepped', 'apply_smearing_corr': False,
+                      'boxcar_search': {'enabled': False}},
         'hitsearch': {
             'threshold': 15.0,
             'min_fdistance': 1,
-            'boxcar_search': {'enabled': False},
             'iterative_blanking': {'enabled': False},
             'merge_duplicates': True,
         },

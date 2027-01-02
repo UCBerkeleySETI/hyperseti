@@ -110,9 +110,9 @@ def test_config_warns_about_unused_options():
 
 def test_config_limits_boxcars():
     boxcars = {'boxcar_search': {'enabled': True, 'n_trials': 12}}
-    merge_config({'dedoppler': {'kernel': 'ddsk'}, 'hitsearch': boxcars})      # fine for the other kernels
+    merge_config({'dedoppler': {'kernel': 'ddsk', **boxcars}})      # fine for the other kernels
     with pytest.raises(ValueError, match='n_trials'):
-        merge_config({'dedoppler': {'kernel': 'jetsum'}, 'hitsearch': boxcars})
+        merge_config({'dedoppler': {'kernel': 'jetsum', **boxcars}})
 
 
 def test_missing_package(monkeypatch):
@@ -430,10 +430,7 @@ def test_lorentzian_config_validation():
 
     # Mutually exclusive with boxcar_search when kernel == 'jetsum'
     with pytest.raises(ValueError, match="cannot both be enabled"):
-        merge_config({
-            'dedoppler': {'kernel': 'jetsum', 'jetsum': {'lorentzian': True}},
-            'hitsearch': {'boxcar_search': True},
-        })
+        merge_config({'dedoppler': {'kernel': 'jetsum', 'boxcar_search': True, 'jetsum': {'lorentzian': True}}})
 
     # Invalid widths and width_tol
     with pytest.raises(ValueError, match="widths"):

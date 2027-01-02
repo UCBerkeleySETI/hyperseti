@@ -43,7 +43,7 @@ def _hits(data, cfg, **kw):
 GOLDEN_PAIRS = {
     'wideband': (
         {'pipeline': {'n_boxcar': 10}},
-        {'hitsearch': {'boxcar_search': {'enabled': True, 'n_trials': 10}}},
+        {'dedoppler': {'boxcar_search': {'enabled': True, 'n_trials': 10}}},
     ),
     'poly_std': (
         {'preprocess': {'bandpass': {'method': 'poly', 'poly_order': 5}, 'noise_model': 'std'}},
@@ -65,8 +65,12 @@ GOLDEN_PAIRS = {
          'pipeline': {'n_blank': 2, 'n_boxcar': 4, 'merge_boxcar_trials': False}},
         {'preprocess': {'normalize': {'bandpass': {'method': 'moving_average',
                                                    'moving_average': {'n_points': 5000, 'n_iter': 2}}}},
-         'hitsearch': {'iterative_blanking': {'max_iter': 2}, 'merge_duplicates': False,
-                       'boxcar_search': {'enabled': True, 'n_trials': 4}}},
+         'dedoppler': {'boxcar_search': {'enabled': True, 'n_trials': 4}},
+         'hitsearch': {'iterative_blanking': {'max_iter': 2}, 'merge_duplicates': False}},
+    ),
+    'boxcar_search_in_hitsearch': (         # where early schema v2 had it
+        {'hitsearch': {'boxcar_search': {'enabled': True, 'n_trials': 4}}},
+        {'dedoppler': {'boxcar_search': {'enabled': True, 'n_trials': 4}}},
     ),
 }
 
