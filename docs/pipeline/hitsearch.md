@@ -50,11 +50,10 @@ recovers those hits.
 
 A signal that is wider than one channel has a lower S/N in any single channel. Boxcar trials recover that
 S/N by summing adjacent channels. With `config['dedoppler']['boxcar_search'] = {'enabled': True,
-'n_trials': N}`, the pipeline runs the dedoppler once per gulp, then filters the dedoppler plane and runs
-hitsearch for boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, so extra widths cost a filter pass each
-rather than a dedoppler. The filtered sums are scaled so the noise level, and therefore the threshold, stays
-the same. The [jetsum kernel](dedoppler.md#jetsum-kernel) searches all the widths together instead, which is
-faster when there are many of them.
+'n_trials': N}`, the search evaluates boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, scaled so the noise
+level and threshold stay the same. The default [jetsum kernel](dedoppler.md#jetsum-kernel) evaluates all
+widths together in a single ESAM pass without storing a dedoppler plane; the brute-force `ddsk` and
+`dedoppler` kernels run dedoppler once per gulp and filter the dedoppler plane once per width.
 
 The boxcar search is off by default, and the `wideband` preset turns it on with 10 trials. It is now mostly
 superseded by the [smearing correction](dedoppler.md#boxcar-trials-and-the-smearing-correction), which

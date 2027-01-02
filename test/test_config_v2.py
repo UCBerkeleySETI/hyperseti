@@ -427,6 +427,16 @@ def test_config_warnings():
     msgs = config_warnings(merge_config({'dedoppler': {'boxcar_search': {'enabled': False, 'n_trials': 4}}}))
     assert msgs == ["'dedoppler.boxcar_search' is disabled, so 'n_trials' has no effect"]
 
+    assert config_warnings(merge_config({'preprocess': {'normalize': {'method': 'std'}}})) == []
+    assert config_warnings(merge_config({'preprocess': {'normalize': {'noise_cap': 1.5}}})) == []
+    for bad_norm in (
+        {'method': 'std', 'noise_cap': 1.5},
+        {'noise_cap': 1.5, 'bandpass': {'method': 'poly'}},
+        {'noise_cap': None, 'bandpass': {'enabled': False}},
+    ):
+        msgs = config_warnings(merge_config({'preprocess': {'normalize': bad_norm}}))
+        assert any('noise_cap' in m for m in msgs), (bad_norm, msgs)
+
     msgs = config_warnings(merge_config({'screening': 'gbt_seticore2', 'dedoppler': {'kernel': 'dedoppler'}}))
     assert any('blk_sk_limit' in m for m in msgs) and not any('hit_sk_limit' in m for m in msgs)
 

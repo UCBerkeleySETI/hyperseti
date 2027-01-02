@@ -214,9 +214,10 @@ def group_components(
 
     Within each beam, links:
 
-    * **Cross-gulp comb segments** (``comb_n_teeth > 1``, or a comb hit and an adjacent
-      same-drift residual hit within ``comb_gap_mhz``) sharing drift rate within
-      ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and compatible ``comb_spacing_hz``.
+    * **Cross-gulp comb segments** (``comb_n_teeth > 1`` within ``comb_gap_mhz``)
+      sharing drift rate within ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and
+      compatible ``comb_spacing_hz``. Surviving single hits (``comb_n_teeth == 1``)
+      are never merged into a comb component so exempted signals remain separate.
     * **Sparse multi-tone signals** (``comb_n_teeth == 1``) sharing drift rate within
       ``drift_tol`` and separated by at most ``sparse_gap_khz`` kHz (such as a carrier
       with ±22.5 kHz telemetry sidebands or M-FSK tones).

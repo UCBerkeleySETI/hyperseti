@@ -157,8 +157,8 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         DataArray: the same data_array, normalized in place.
 
     Raises:
-        ValueError: for an unknown bandpass method or noise estimator, or a mask of
-            the wrong shape.
+        ValueError: for an unknown bandpass method or noise estimator, an invalid
+            noise_cap, or a mask of the wrong shape.
     """
     logger.debug(f"normalize: poly_fit={poly_fit}, bandpass={bandpass}, noise={noise}")
     if bandpass not in (None, 'poly', *_LOCAL_BANDPASS_METHODS):
@@ -167,6 +167,8 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         )
     if noise not in ('std', 'mad'):
         raise ValueError(f"Unknown noise estimator '{noise}': use 'std' or 'mad'")
+    if noise_cap is not None and (isinstance(noise_cap, bool) or not np.isfinite(noise_cap) or noise_cap < 1):
+        raise ValueError(f"noise_cap must be a finite number >= 1 or None, got {noise_cap!r}")
     t0 = time.time()
 
     xp = array_module(data_array.data)

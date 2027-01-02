@@ -643,3 +643,10 @@ def test_noise_cap_leaves_uniform_noise_alone(n_acc, factor, n_time):
         d.time.val_step, d.frequency.val_step = factor * n_acc / 2, 1.0
         out.append(cp.asnumpy(normalize(d, bandpass='moving_median', noise='mad', noise_cap=noise_cap).data))
     np.testing.assert_array_equal(*out)
+
+
+@pytest.mark.parametrize('bad', [0, 0.0, 0.5, -1.0, float('nan'), float('inf'), True])
+def test_noise_cap_rejects_invalid_values(bad):
+    d = create_data_array(np.ones((4, 1, 64), dtype='float32'))
+    with pytest.raises(ValueError, match='noise_cap'):
+        normalize(d, bandpass='moving_median', noise='mad', noise_cap=bad)

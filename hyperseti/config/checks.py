@@ -83,6 +83,14 @@ def config_warnings(config: dict, schema: dict | None = None, defaults: dict | N
         if pp.get('block_sk', {}).get('enabled'):
             out.append("'preprocess.block_sk' is enabled but needs 'preprocess.normalize.enabled: true'; "
                        "it will be skipped")
+    elif isinstance(norm, dict):
+        bp = norm.get('bandpass') or {}
+        if (norm.get('noise_cap') != dpp.get('normalize', {}).get('noise_cap')
+                and (norm.get('method', 'mad') != 'mad'
+                     or not bp.get('enabled', True)
+                     or bp.get('method') not in ('moving_median', 'moving_average'))):
+            out.append("'preprocess.normalize.noise_cap' is changed but only used when "
+                       "'preprocess.normalize.method' is 'mad' with a moving bandpass")
     for sec, spec in schema['sections'].items():
         _disabled_step_warnings(config.get(sec, {}), defaults.get(sec, {}), spec, f"{sec}.", out)
 

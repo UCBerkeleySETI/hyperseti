@@ -10,10 +10,10 @@ changes or explaining code behaviour. To call it as a set of tools, use the MCP 
 hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
 radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:
 preprocess (edge preflags, DC spike, SK flagging, bandpass flattening, and normalization),
-dedoppler (ESAM `jetsum` kernel by default, or brute-force `ddsk` / `dedoppler`), peak finding
-(optional boxcar or Lorentzian width trials, iterative blanking, comb blanking), then
-signal classification, optional RFI screening, and cadence (ON/OFF) event search. The config
-sections follow the same order.
+dedoppler (ESAM `jetsum` kernel by default, or brute-force `ddsk` / `dedoppler`, with
+optional boxcar or Lorentzian width trials), peak finding (iterative blanking, comb
+blanking), then signal classification, optional RFI screening, and cadence (ON/OFF)
+event search. The config sections follow the same order.
 
 ## Environments
 

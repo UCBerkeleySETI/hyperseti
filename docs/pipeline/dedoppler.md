@@ -408,7 +408,7 @@ It is designed for the `jetsum` kernel. With `exact` smearing, `jetsum` builds t
 sample (about 0.3 Hz/s in the same data) from short pieces that neighbouring trials share, so it needs fewer sums for
 more trials. The pieces follow a track less closely than its own `exact` mask does, which costs about 1% of the
 S/N on average. Slower trials keep their own masks, as do all trials with `smearing: boxcar` or without the smearing
-correction. Sharing needs a `jetsum` newer than 0.5.0. With an older one, the search works but is slower than it could be, and
+correction. Sharing needs `jetsum` 0.6.0 or later. With an older one, the search works but is slower than it could be, and
 logs a warning.
 
 The other kernels sum every trial separately, so the extra trials cost them time and memory, and their default is the
