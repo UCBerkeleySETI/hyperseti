@@ -21,13 +21,14 @@ All notable changes to `hyperseti` are documented in this file.
 | `hyperseti.coarse_channel`: `telescope_id`, `TELESCOPE_IDS` | `hyperseti.observation.telescopes` |
 | `hyperseti.screening`: `check_telescope` | `hyperseti.observation.telescopes` |
 | `hyperseti.dedoppler`: `drift_offsets`, `drift_to_shift`, `drift_denominator`, `calc_delta_dd`, `calc_ndrift` | `hyperseti.utils.drift` |
-| `hyperseti.hits`: `get_signal_extent`, `get_signal_extents` | `hyperseti.utils.extent` |
+| `hyperseti.hits`: `get_signal_extent` | `hyperseti.utils.extent` |
+| `hyperseti.hits`: `get_signal_extents` | `hyperseti.processing.hitsearch` (`hyperseti.processing.hitsearch.extent`) |
 | `hyperseti.rfi`: `sk_offset`, `n_accumulations` | `hyperseti.utils.stats` |
 | `hyperseti.normalize`: `MAD_TO_STD` | `hyperseti.utils.stats` |
 | `hyperseti.flagging`: `pad_flags` | `hyperseti.utils.masks` |
 | `hyperseti.normalize` | `hyperseti.processing.preprocess` |
 | `hyperseti.blanking`: `blank_edges`, `edge_channel_mask`, `remove_dc_spike`, `blank_extrema` | `hyperseti.processing.preprocess` |
-| `hyperseti.blanking`: `blank_hit`, `blank_hits`, `blank_hits_gpu` | `hyperseti.processing.hitsearch` |
+| `hyperseti.blanking`: `blank_hits_gpu` | `hyperseti.processing.hitsearch` (`blank_hit` and `blank_hits` removed) |
 | `hyperseti.preflag` | `hyperseti.processing.preprocess` |
 | `hyperseti.flagging` | `hyperseti.processing.preprocess.flagging` |
 | `hyperseti.kurtosis` | `hyperseti.processing.preprocess.flagging.kurtosis` |
@@ -45,13 +46,16 @@ All notable changes to `hyperseti` are documented in this file.
 | `hyperseti.cadence_cluster` | `hyperseti.cadence.cluster` |
 | `hyperseti.plotting`, `hyperseti.hit_browser` | `hyperseti.viz` |
 | `hyperseti.findET`, `hyperseti.tsdat`, `hyperseti.convert`, `hyperseti.check_config` | `hyperseti.cli.findET`, `hyperseti.cli.tsdat`, `hyperseti.cli.convert`, `hyperseti.cli.check_config` |
-| `hyperseti.io.load_config` (module) | `hyperseti.config`; `from hyperseti.io import load_config` still works |
+| `hyperseti.io.hit_db`: `cmd_convert` (`hyperseti_convert_hitdb`) | `hyperseti.cli.convert_hitdb` |
+| `hyperseti.io.load_config` (module and `hyperseti.io` config re-exports) | `hyperseti.config` |
+| `hyperseti.mcp_server` (internals) | `hyperseti.mcp` (`hyperseti.mcp_server` retained as a facade) |
 | `hyperseti.singletons` | `hyperseti.utils.log` |
 
 - `hyperseti.config`: split into a subpackage (`defaults`, `schema`, `validation`, `migration`, `overrides`, `resolve`, `values`, `checks`). Public names are still imported from `hyperseti.config`. The schema file moved from `hyperseti/config_schema.yml` to `hyperseti/config/config_schema.yml`.
 - `hyperseti.processing`: the processing steps, one subpackage per section of the config (`preprocess`, `dedoppler`, `hitsearch`, `classification`, `screening`, `output`). The bundled YAML files moved with their code: `flags/` to `processing/preprocess/`, `rules/` to `processing/screening/` and `catalogs/` to `processing/classification/`. They are still used by name.
 - `hyperseti.pipeline` and `hyperseti.cadence`: split into subpackages. Public names are still imported from `hyperseti.pipeline` and `hyperseti.cadence`.
-- Command-line tools: moved to `hyperseti.cli`. The commands keep their names, but an existing editable install must be reinstalled, because its scripts point at the old modules.
+- Command-line tools: moved to `hyperseti.cli` (including `hyperseti_convert_hitdb` in `hyperseti.cli.convert_hitdb`). The commands keep their names, but an existing editable install must be reinstalled, because its scripts point at the old modules.
+- Breaking API and helper cleanups: `hitsearch()` now returns an empty `pandas.DataFrame` (via `create_empty_hits_table()`) instead of `None` on zero hits; `cadence/hdbscan.py` scan midpoints (`t_mid`, `f_mid`) now use `0.5 * (n_time - 1) * tsamp` via `drift_denominator()`; removed unused/legacy helpers without shims (`utils/filter.py::boxcar_filter` and `matched_filter_norm`, `blank_hit`/`blank_hits`, legacy `hyperseti.io` config re-exports, silent `merge_boxcar_trials` kwarg swallow, `PlotAxes['f_mid_mhz']`, and private telescope aliases).
 
 ### Comb blanking: members of a pack must belong to it
 
