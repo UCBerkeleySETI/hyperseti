@@ -13,7 +13,8 @@ import pandas as pd
 # The pipeline and output modules are imported in the functions, so that importing cadence stays light
 from ..config import check_config_files, on_off_configs
 from ..utils.log import get_logger
-from .base import EventSearch, find_events, get_event_search
+from .base import EventSearch, get_event_search
+from .data_check import search_events
 from .result import CadenceResult
 from .scan import Scan, parse_cadence
 
@@ -25,6 +26,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
                 method_kwargs: dict | None = None, off_threshold: float | None = None,
                 gpu_id: int | str | list[int] = 0, filename_out: str | None = None,
                 events_out: str | None = None, overwrite_obs: bool | None = None,
+                data_check: bool | dict | None = None, rejected_out: str | None = None,
                 **find_et_kwargs) -> tuple[pd.DataFrame, list[Scan]]:
     """Search every scan of a cadence (in parallel across GPUs), then find events.
 
@@ -33,7 +35,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
         pipeline_config (dict, str or None): search options for every scan: a dict, preset
             name or YAML path (missing keys take the defaults; None is the cadence preset).
         pattern (str or list): cadence pattern, e.g. 'ABACAD' (ON = first letter).
-        method (str): event search method ('seticore' or 'hdbscan').
+        method (str): event search method ('seticore', 'hdbscan' or 'track').
         method_kwargs (dict): options for the event search method.
         off_threshold (float): hitsearch threshold for OFF scans (default: same as ON).
         gpu_id (int, list or str): GPU(s), as find_et_batch.
@@ -42,6 +44,10 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
         events_out (str): optional CSV file for the events table.
         overwrite_obs (bool): replace an observation already in ``filename_out``. None
             means ``output.hit_database.overwrite_obs`` of the config (default True).
+        data_check (bool, dict or None): measure each event in the OFF scans' data and reject it
+            if it is there too (see check_events). A dict sets that function's options. None:
+            on for ``'track'``, off for the other methods.
+        rejected_out (str): optional CSV file for the events that the data check rejected.
         **find_et_kwargs: passed to find_et. Config overrides (threshold, max_dd, set_values, ...)
             apply to every scan, except that off_threshold sets the threshold of OFF scans.
 
@@ -61,6 +67,7 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
     if find_et_kwargs.get('on_error', 'raise') != 'raise':
         raise ValueError("run_cadence needs the hits of every scan: on_error must be 'raise'")
     filenames = [os.fspath(f) for f in filenames]
+    event_search = get_event_search(method, **(method_kwargs or {}))   # find mistakes before searching
     on_flags = parse_cadence(pattern, len(filenames))
     config, off_config, find_et_kwargs = on_off_configs(pipeline_config, off_threshold, find_et_kwargs)
     check_config_files(config)
@@ -84,9 +91,11 @@ def run_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | str 
             scans.append(Scan.from_data_array(hits[fn], ds, is_on))
         finally:
             ds.close()
-    events = find_events(scans, method=method, **(method_kwargs or {}))
+    events, rejected = search_events(scans, method=event_search, data_check=data_check)
     if events_out is not None:
         events.to_csv(events_out, index=False)
+    if rejected_out is not None:
+        rejected.to_csv(rejected_out, index=False)
     return events, scans
 
 
@@ -94,6 +103,7 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
                     pattern: str | Sequence[bool] = 'ABACAD', off_threshold: float | None = None,
                     method: str | EventSearch = 'seticore', method_kwargs: dict | None = None,
                     db_out: str | None = None, overwrite_obs: bool = True,
+                    data_check: bool | dict | None = None,
                     **find_et_kwargs) -> CadenceResult:
     """Run ``find_et`` on every scan of a cadence, then search for events.
 
@@ -104,11 +114,15 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
         pattern (str or list): Cadence pattern, e.g. ``'ABACAD'`` (ON = first letter), or bools.
         off_threshold (float): Hitsearch threshold for OFF scans. A lower threshold than
             the ON scans' makes the OFF veto stricter (seticore2 uses 5). Default: same as ON.
-        method (str or EventSearch): Event search method (``'seticore'`` or ``'hdbscan'``).
+        method (str or EventSearch): Event search method (``'seticore'``, ``'hdbscan'`` or ``'track'``).
         method_kwargs (dict): Arguments for the event search method.
         db_out (str, optional): Optional ``.hitdb`` path to persist all scans' hit tables. Other
             observations already in the database are kept.
         overwrite_obs (bool): Replace a scan already in ``db_out``.
+        data_check (bool, dict or None): measure each event in the OFF scans' data and reject it
+            if it is there too (see check_events). A dict sets that function's options. None:
+            on for ``'track'``, off for the other methods.
+            Rejected events are kept in the result's ``rejected_events``.
         **find_et_kwargs: Passed to ``find_et`` (``gulp_size``, ``gpu_id``, ``verbose``, ...). Config
             overrides (``threshold``, ``max_dd``, ``set_values``, ...) apply to every scan, except
             that ``off_threshold`` sets the threshold of OFF scans.
@@ -155,9 +169,10 @@ def find_et_cadence(filenames: list[str | os.PathLike], pipeline_config: dict | 
             if callable(close):
                 close()
 
-    events = find_events(scans, method=event_search)
+    events, rejected = search_events(scans, method=event_search, data_check=data_check)
     result = CadenceResult(events=events, scans=scans, pattern=pattern, method=method,
-                           config=resolved_config if resolved_config is not None else on_config)
+                           config=resolved_config if resolved_config is not None else on_config,
+                           rejected_events=rejected)
     if db_out is not None:
         result.to_db(db_out, mode='a', overwrite=overwrite_obs)
     return result

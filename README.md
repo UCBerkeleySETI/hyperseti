@@ -34,8 +34,8 @@ dictionary or YAML file:
   known-carrier catalogue matching (`classify_hits`);
 * screening: optional telescope-specific interference rules, including the `gbt_seticore2` rules
   for the Green Bank Telescope and `multibeam` coincidence checks;
-* cadence search: matching hits across ON and OFF scans to find events, with both `seticore` and
-  `hdbscan` methods.
+* cadence search: matching hits across ON and OFF scans to find events, with the `seticore`,
+  `hdbscan` and `track` methods.
 
 Hits can be written as CSV, a hyperseti hit database (`.hitdb`, a Hive-partitioned directory of
 Parquet files that pandas, DuckDB, or Polars can also read directly), a turboSETI `.dat` file, a

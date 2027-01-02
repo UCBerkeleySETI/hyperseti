@@ -71,7 +71,7 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`, `bitshuffle.py` for GPU HDF5 decompression), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
 | `hyperseti/viz/` | `hit_browser.py` (`HitBrowser`), `plotting.py` facade, `_axes.py`, `spectra.py`, and `summary.py` (work on CPU) |
-| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
+| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `track.py`, `data_check.py` (`check_events`: events against the OFF data), `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
 | `hyperseti/cli/` | Command-line tools: `findET.py`, `convert.py` (`hsconvert`), `tsdat.py`, `check_config.py`, `convert_hitdb.py` |
 | `hyperseti/mcp/`, `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`; `mcp_server.py` is the facade) |
 | `docs/` | Sphinx + MyST docs; `docs/usage/` is the user guide |

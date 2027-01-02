@@ -7,10 +7,11 @@ for example in an `ABACAD` sequence. A genuine celestial signal localized to the
 scans along a coherent frequency-drift trajectory, whereas RFI entering telescope sidelobes or local electronics
 typically appears in the OFF scans as well, or shares RFI-like spectral and kinematic signatures across the band.
 
-Hyperseti provides two cadence filtering algorithms, seticore-style trajectory matching and HDBSCAN midpoint
-clustering with comb and property filtering. Both operate on the hit tables that `find_et` produces for all the
-scans in a cadence. The [cadence (ON-OFF) search notebook](../usage/cadence.ipynb) shows how to use them and
-gives full parameter tables.
+Hyperseti provides three cadence filtering algorithms: seticore-style trajectory matching, HDBSCAN midpoint
+clustering with comb and property filtering, and direct track matching with a check against the OFF data. All
+three operate on the hit tables that `find_et` produces for the scans of a cadence;
+[Choosing between methods](#choosing-between-methods) compares them. The
+[cadence (ON-OFF) search notebook](../usage/cadence.ipynb) shows how to use them and gives full parameter tables.
 
 ## Spatial and kinematic assumptions
 
@@ -24,7 +25,7 @@ Before comparing hits across scans, `check_cadence` verifies that every scan sha
 2. Stationary (zero-drift) tones are signals with zero frequency drift relative to the observer. They are almost
    always terrestrial or instrumental RFI, such as local oscillator leakage or unshifted carriers, because
    Earth's rotation gives distant sky targets a nonzero Doppler acceleration, and therefore a nonzero drift rate.
-   Both cadence methods drop zero-drift ON hits by default (`remove_zero_drift=True`).
+   All three methods drop zero-drift ON hits by default (`remove_zero_drift=True`).
 
 ## Seticore trajectory matching and interval veto
 
@@ -311,19 +312,190 @@ The clean ON tracks that remain are output as events if they span at least `min_
 (and, when `min_on_scans >= 2`, belong to an HDBSCAN cluster). Each event keeps the highest-S/N hit per
 `(event_id, scan_idx)`.
 
+## Track matching and the data check
+
+The `'track'` method (`TrackEventSearch`) is a cadence filter for bands crowded with interference. Like the track
+clustering of `'hdbscan'`, it compares hits by frequency along the track, drift rate, and spectral kurtosis (SK), so
+a signal that shares a frequency with RFI survives if its drift rate or kurtosis differs. It compares hits directly
+instead of clustering them, and a second step, the 'data check', then looks for each event in the data of the OFF
+scans. In the crowded band [tested below](#performance-in-a-crowded-band), `'track'` finds 59% of added signals, and
+the other two methods find 13% each.
+
+The other methods lose signals there for different reasons. The OFF window of `'seticore'` covers every channel that
+the signal drifts through during the cadence, and a crowded band nearly always has an unrelated OFF hit or comb tooth
+in that window. `'hdbscan'` loses most of its signals in Stage 3, because in a large population of RFI some tracks
+resemble any given signal in drift rate and kurtosis.
+
+```mermaid
+flowchart TD
+    t_hits(["<b>ON & OFF scan hit tables</b><br/>check_cadence: matching foff & tsamp"])
+    t_link["<b>1. Link ON hits</b><br/>closest match in frequency along the track, ḟ and log1p(SK)"]
+    t_on{"Match in<br/>every ON scan?"}
+    t_drop["<b>Drop track</b><br/>missing from an ON scan"]
+    t_off{"<b>2. OFF hit or comb tooth</b><br/>that matches the track?"}
+    t_veto["<b>Reject track</b><br/>OFF-hit veto"]
+    t_data{"<b>3. Data check</b><br/>signal on the same path<br/>in any OFF scan's data?"}
+    t_rej["<b>Reject event</b><br/>kept in rejected_events"]
+    t_keep(["<b>Accept event</b><br/>one row per ON scan"])
+
+    t_hits --> t_link --> t_on
+    t_on -->|"No"| t_drop
+    t_on -->|"Yes"| t_off
+    t_off -->|"Yes"| t_veto
+    t_off -->|"No"| t_data
+    t_data -->|"Yes"| t_rej
+    t_data -->|"No"| t_keep
+
+    classDef io fill:#f5ebe0,stroke:#834b26,stroke-width:1.5px,color:#332e31
+    classDef stage fill:#fdf6ec,stroke:#a55a27,stroke-width:1.5px,color:#332e31
+    classDef decision fill:#fef3dc,stroke:#c27829,stroke-width:1.5px,color:#332e31
+    classDef veto fill:#fdecea,stroke:#b84233,stroke-width:1.5px,color:#6e1f16
+    classDef accept fill:#eaf5ee,stroke:#2e7d4f,stroke-width:1.5px,color:#1b4d31
+
+    class t_hits io
+    class t_link stage
+    class t_on,t_off,t_data decision
+    class t_drop,t_veto,t_rej veto
+    class t_keep accept
+```
+
+### Distance between two hits
+
+The method assumes that a signal is present in every ON scan, and that its drift rate changes no faster than the
+Earth's rotation allows. Each hit is represented by its frequency $f$ at the middle of its scan, its drift rate
+$\dot f$, and its kurtosis. For two hits $i$ and $j$ separated by a time $\Delta t$, the distance is
+
+$$
+d_{ij}^2 = \left(\frac{(f_j - f_i) - \tfrac{1}{2}(\dot f_i + \dot f_j)\,\Delta t}{\sigma_f}\right)^2
+         + \left(\frac{\dot f_j - \dot f_i}{\sigma_{\dot f}}\right)^2
+         + \left(\frac{\log(1 + \mathrm{SK}_j) - \log(1 + \mathrm{SK}_i)}{\sigma_{\mathrm{SK}}}\right)^2,
+$$
+
+where the scales are
+
+$$
+\sigma_f = \sqrt{\text{freq\_tol\_hz}^2 + (\tfrac{1}{4}\,\text{drift\_tol}\,\Delta t)^2}, \qquad
+\sigma_{\dot f} = \sqrt{\text{drift\_tol}^2 + (\text{accel\_tol}\,\Delta t)^2},
+$$
+
+and $\sigma_{\mathrm{SK}}$ is `sk_link_tol` between two ON hits and `sk_tol` between an ON hit and an OFF hit. Two hits
+match if $d_{ij} \le \text{max\_distance}$, which is 1.5 by default. The frequency term is zero for any constant
+change of drift rate, as [shown above](#stage-1-midpoint-frequency-track-clustering).
+
+The defaults follow from the resolution of the data: `freq_tol_hz` is five channels, and `drift_tol` is two drift
+steps. `accel_tol` is the largest change of drift rate that the Earth's rotation causes at the observing frequency,
+$\omega^3 R_\oplus f / c$, where $\omega$ is the Earth's angular speed and $R_\oplus$ its radius. A transmitter on a
+spacecraft in orbit can change its drift rate faster, so increase `accel_tol` to search for one.
+
+For example, a GBT L-band cadence with 2.79 Hz channels and 16 integrations of 18.25 s has a drift step of 0.010 Hz/s,
+which gives `freq_tol_hz` = 14 Hz and `drift_tol` = 0.020 Hz/s. An OFF hit in the next scan, exactly on the path of an
+ON track, then rejects it only if the two drift rates differ by less than about 0.03 Hz/s. With equal drift rates, an
+OFF hit with an SK of 2 rejects a track with an SK of 1 ($d$ = 0.8), but one with an SK of 4 does not ($d$ = 1.8).
+
+### Matching
+
+`match_tracks` finds the events in four steps:
+
+1. It starts a track at each hit of the first ON scan. In each later ON scan, the track takes the hit closest to its
+   previous one, and a track without a match is dropped. The kurtosis tolerance is loose here (`sk_link_tol` = 3),
+   because scintillation, for example, can change the kurtosis of a real signal from scan to scan.
+2. It rejects a track if an OFF hit matches any of the track's ON hits. The kurtosis tolerance is tighter here
+   (`sk_tol` = 0.5), so an OFF hit at the same frequency but with a different drift rate or kurtosis does not reject
+   the track.
+3. It rejects a track that lies on a tooth of an OFF comb that comb blanking reduced to one hit, if the drift rates
+   also match. The kurtosis of the missing teeth is unknown and is not compared.
+4. It keeps the strongest of any tracks that share a hit, because they are one signal.
+
+Hits are sorted by frequency, and each is compared only with those near its predicted frequency. The time taken
+therefore grows with the number of hits and not with its square: 290 000 hits take about 0.1 s.
+
+### The data check
+
+A hit table does not list all the interference in a scan. Some is below the search threshold, and some is hidden by
+stronger signals nearby. In crowded bands most of the tracks that survive matching are interference of this kind:
+without added signals, 58 survive in the cadence tested below. `check_events` therefore measures each event in the
+data of every OFF scan, along the path through its ON hits. The path is a cubic between two ON scans, and a straight
+line before the first and after the last.
+
+The 'strength' of a path is the median over time of its S/N in each integration, multiplied by
+$\sqrt{N_{\text{time}}}$, where $N_{\text{time}}$ is the number of integrations. For a steady signal it is close to the
+S/N of a hit. Unlike a sum, the median hardly changes when bright interference crosses the path, because the crossing
+affects only a few integrations. The check takes the highest strength within `search_channels` (3) of the path and one
+drift step of its slope, and searches further from the path in scans that are further from an ON hit.
+
+An event is rejected if its strength in any OFF scan is at least `min_strength` (5) and also at least `max_ratio` (0.5)
+of its median strength in the ON scans. The second condition allows a very bright source to leak into the OFF
+pointings. An event passes if its path lies outside the band of every OFF scan, because there is then nothing to
+measure; its `ref_strength` is NaN.
+
+The check reads the data files, whereas event search methods use only hit tables, so it is a separate step.
+`find_et_cadence`, `run_cadence`, and `CadenceResult.find_events` run it by default for `'track'`, and with
+`data_check=True` for the other methods; the plain `find_events` function never does. If the data files are missing,
+the default check is skipped with a warning, and `data_check=True` raises an error.
+
+### Performance in a crowded band
+
+We tested the methods on one six-scan GBT L-band cadence with heavy interference, at a threshold of 10 and drift rates
+up to 4 Hz/s. We added two sets of ON-only signals, with an S/N of 15 or 30, to six crowded coarse channels: 479 steady
+tones spread over the band, and 459 signals that cross interference or run beside it. The table gives the percentage of
+each set that every method reports as events; the 1σ counting uncertainty is at most 2.3 percentage points.
+
+| Method | Steady tones | Signals on interference |
+|---|---|---|
+| Hit in all three ON scans | 64% | 23% |
+| `seticore` | 13% | 0% |
+| `hdbscan` | 13% | 4% |
+| `hdbscan`, `enable_property_clustering=False` | 46% | 18% |
+| `track`, `data_check=False` | 62% | 19% |
+| `track` | 59% | 15% |
+
+The first row is the most that any method could find, because all of them work from the hit tables. `'track'` comes
+close to this limit, so most of the remaining losses are in the hit search and not in the cadence filter.
+
+To estimate the rate of false events, we swapped the ON and OFF scans of the same cadence, without added tones, so that
+every event is false. Matching alone gives 68 events, and the data check leaves 3. The 18 other ways of splitting the
+six scans into two sets of three give a median of 5 false events and a maximum of 89. In the correct order, the
+cadence has no events.
+
+### Limitations
+
+- All the results above come from one cadence, which we also used to choose the default options. Expect different
+  numbers in other bands, and look at the events by eye.
+- A signal must have a hit in every ON scan. One that switches off, or scintillates below the threshold in one scan, is
+  lost; `'hdbscan'` can allow for this with `min_on_scans`.
+- The data check rejects almost every signal that runs close beside steady interference at the same drift rate, even if
+  its kurtosis is different. Of the signals added 10–30 Hz (4–11 channels) from interference, matching alone finds 7%, and
+  1% remain after the check. Rejected events are kept in `CadenceResult.rejected_events`, or the `findET --rejected-out`
+  file, for this reason.
+- A signal whose frequency jumps between scans is not one track. The sidebands of Voyager 1, which jump by about 320 Hz
+  during the test cadence, are missed, and only its carrier is an event.
+
+### Other beams as references
+
+`match_tracks` compares target `View`s, which must all see a signal, with reference `View`s, which must not. In a
+cadence the targets are the ON scans and the references the OFF scans, but the same comparison applies to beams that
+observe at the same time. If you set `beam_leakage`, `TrackEventSearch` also uses the other beams of each ON scan as
+references, and the data check measures them too. A matching hit in another beam rejects an event only if its S/N is
+above that fraction of the event's S/N, because a bright source leaks into neighbouring beams. No OFF scans are needed,
+so `pattern='A'` searches a single observation. We have tested this with synthetic data only.
+
 ## Choosing between methods
 
-The table below compares the two methods.
+`'seticore'` reproduces a published algorithm and is the default. Use `'track'` in bands with heavy interference, or when
+a signal may cross interference. Use `'hdbscan'` to label every hit with the reason it was rejected, or to allow a signal
+to be missing from an ON scan. The table below compares the three methods.
 
-| Aspect | `seticore` | `hdbscan` |
-|---|---|---|
-| Trajectory comparison | Forward extrapolation from the first ON scan to scan start times | Symmetric pairwise comparison at time midpoints |
-| Accelerating signals ($\ddot{f} \neq 0$) | Needs larger `drift_tol` / `wiggle_on` | Zero midpoint bias for constant $\ddot{f}$ |
-| Crossing OFF hits (different drift / SK) | Vetoes ON track if drift paths overlap in channel window | Separated into distinct tracks; no false veto |
-| Multi-beam isolation | Isolates ON matches and OFF vetoes per `beam_idx` | Labels each `beam_idx` separately |
-| Spectral kurtosis & extra features | Not used | Used in track clustering, combs, and property clustering |
-| Non-local RFI (combs, property clusters) | Not detected | Vetoed via Stage 2 combs and Stage 3 property HDBSCAN |
-| Hit-level diagnostics | Returns surviving event rows only | `label_hits()` annotates every hit with cluster, comb, and `rfi_reason` |
+| Aspect | `seticore` | `hdbscan` | `track` |
+|---|---|---|---|
+| Trajectory comparison | Forward extrapolation from the first ON scan to scan start times | Symmetric pairwise comparison at time midpoints | From each ON scan to the next, at time midpoints |
+| Accelerating signals ($\ddot{f} \neq 0$) | Needs larger `drift_tol` / `wiggle_on` | Zero midpoint bias for constant $\ddot{f}$ | As `hdbscan`, and allows for the Earth's rotation by default |
+| Crossing OFF hits (different drift / SK) | Vetoes ON track if drift paths overlap in channel window | Separated into distinct tracks; no false veto | Kept |
+| Multi-beam isolation | Isolates ON matches and OFF vetoes per `beam_idx` | Labels each `beam_idx` separately | Separate, or compared with other beams (`beam_leakage`) |
+| Spectral kurtosis & extra features | Not used | Used in track clustering, combs, and property clustering | SK only, between ON hits and for the OFF veto |
+| Non-local RFI (combs, property clusters) | Not detected | Vetoed via Stage 2 combs and Stage 3 property HDBSCAN | Not detected |
+| Interference without an OFF hit | Not detected (available with `data_check=True`) | Not detected (available with `data_check=True`) | Rejected by the data check |
+| Signals missing from an ON scan | Rejected | Allowed with `min_on_scans` | Rejected |
+| Hit-level diagnostics | Returns surviving event rows only | `label_hits()` annotates every hit with cluster, comb, and `rfi_reason` | Event rows, and `rejected_events` from the data check |
 
 Step-by-step usage examples and configuration tables are in the [cadence (ON-OFF) search](../usage/cadence.ipynb)
 and [hit screening](../usage/screening.ipynb) notebooks.

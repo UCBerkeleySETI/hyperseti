@@ -430,31 +430,35 @@ async def find_cadence_events(data_paths: list[str], db_path: str | None = None,
                               obs_ids: list[str] | None = None,
                               hits_paths: list[str] | None = None,
                               pattern: str = 'ABACAD',
-                              method: Literal['seticore', 'hdbscan'] = 'seticore',
+                              method: Literal['seticore', 'hdbscan', 'track'] = 'seticore',
                               method_kwargs: dict[str, Any] | None = None,
+                              data_check: bool | None = None,
                               events_out: str | None = None, overwrite: bool = False,
                               max_events: int = 20) -> dict[str, Any]:
     """Run ON/OFF cadence event search on existing hit tables or a hit database (CPU only, no GPU).
 
-    Use this to compare cadence methods ('seticore' vs 'hdbscan') or tune method_kwargs
+    Use this to compare cadence methods ('seticore', 'hdbscan', 'track') or tune method_kwargs
     without re-running the GPU dedoppler search.
 
     Args:
-        data_paths: Spectrometer .h5 or .fil files in observing order (headers only are read).
+        data_paths: Spectrometer .h5 or .fil files in observing order (only headers are
+            read, unless the data check is on).
         db_path: Hit database holding the scans' hit tables (mutually exclusive with hits_paths).
         obs_ids: Observation IDs in db_path matching data_paths (default: basenames of data_paths).
         hits_paths: Per-scan .csv hit tables matching data_paths (mutually exclusive with db_path).
         pattern: Cadence pattern, one letter per file; files with the first letter are ON scans.
-        method: Event search: 'seticore' or 'hdbscan'.
+        method: Event search: 'seticore', 'hdbscan' or 'track'.
         method_kwargs: Optional keyword arguments for the chosen event search class.
+        data_check: Measure each event in the OFF scans' data and reject it if it is there too
+            (default: on for 'track' only).
         events_out: Optional .csv path to save all found events (useful for plot_event).
         overwrite: Replace an existing events_out file.
         max_events: Maximum number of event rows to return.
 
     Returns:
-        n_events, event rows, per-scan hit counts, and events_out.
+        n_events, event rows, per-scan hit counts, n_rejected_by_data_check, and events_out.
     """
-    from hyperseti.cadence import Scan, find_events, parse_cadence
+    from hyperseti.cadence import Scan, parse_cadence, search_events
     from hyperseti.io import HitDatabase, load_data
 
     if (db_path is None) == (hits_paths is None):
@@ -493,8 +497,8 @@ async def find_cadence_events(data_paths: list[str], db_path: str | None = None,
                 'n_hits': len(table),
             })
 
-        events = find_events(scans, method=method, **(method_kwargs or {}))
-        return {'method': method, 'scans': scan_rows, **_event_result(events, max_events, ev_out)}
+        events, rejected = search_events(scans, method=method, method_kwargs=method_kwargs, data_check=data_check)
+        return {'method': method, 'scans': scan_rows, **_event_result(events, max_events, ev_out, rejected)}
 
     return await anyio.to_thread.run_sync(_run)
 
@@ -502,8 +506,9 @@ async def find_cadence_events(data_paths: list[str], db_path: str | None = None,
 @_tool(annotations=_WRITES)
 async def search_cadence(paths: list[str], preset: str = 'cadence', config_path: str | None = None,
                          pattern: str = 'ABACAD',
-                         method: Literal['seticore', 'hdbscan'] = 'seticore',
+                         method: Literal['seticore', 'hdbscan', 'track'] = 'seticore',
                          method_kwargs: dict[str, Any] | None = None,
+                         data_check: bool | None = None,
                          off_threshold: float | None = None,
                          overrides: dict[str, Any] | None = None, set_values: dict[str, Any] | None = None,
                          db_out: str | None = None, events_out: str | None = None,
@@ -516,8 +521,11 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', config_path:
         preset: Config preset; 'cadence' or 'gbt' (adds Green Bank RFI screening).
         config_path: Optional YAML config (replaces the preset).
         pattern: Cadence pattern, one letter per file; files with the first letter are ON scans.
-        method: Event search: 'seticore' (per-hit ON/OFF windows) or 'hdbscan' (clustering).
+        method: Event search: 'seticore' (per-hit ON/OFF windows), 'hdbscan' (clustering) or 'track'
+            (matching on frequency, drift and kurtosis; best in heavy interference).
         method_kwargs: Optional keyword arguments for the chosen event search class.
+        data_check: Measure each event in the OFF scans' data and reject it if it is there too
+            (default: on for 'track' only).
         off_threshold: Optional lower S/N threshold for OFF scans to veto weak RFI.
         overrides: Flat config overrides, e.g. {"max_dd": 4.0}.
         set_values: Any config option by dotted key, e.g. {"hitsearch.threshold": 15}.
@@ -528,7 +536,7 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', config_path:
         gpu_id: GPU to use.
 
     Returns:
-        A per-scan summary, n_events, the event rows, db_out, events_out, and elapsed_s.
+        A per-scan summary, n_events, the event rows, n_rejected_by_data_check, db_out, events_out, and elapsed_s.
     """
     _require_gpu()
     files = [str(_check_path(p)) for p in paths]
@@ -544,13 +552,13 @@ async def search_cadence(paths: list[str], preset: str = 'cadence', config_path:
         t0 = time.perf_counter()
         with _gpu_session(gpu_id):
             res = hyperseti.find_et_cadence(files, config, pattern=pattern, method=method,
-                                            method_kwargs=method_kwargs,
+                                            method_kwargs=method_kwargs, data_check=data_check,
                                             off_threshold=off_threshold,
                                             db_out=str(out) if out else None, overwrite_obs=overwrite,
                                             gpu_id=gpu_id, verbose=False)
         return {
             'scans': json.loads(res.summary().to_json(orient='records', double_precision=10)),
-            **_event_result(res.events, max_events, ev_out),
+            **_event_result(res.events, max_events, ev_out, res.rejected_events),
             'db_out': str(out) if out else None,
             'elapsed_s': round(time.perf_counter() - t0, 2),
         }

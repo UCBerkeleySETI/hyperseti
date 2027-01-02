@@ -46,8 +46,8 @@ quantify the prevalence of intelligent life within the Universe.
    * **Parquet hit databases, cadences & AI agent support:** Hive-partitioned ``.hitdb`` Parquet
      directories (~10× faster queries, readable by pandas, DuckDB, and Polars), per-hit
      ``.stamps.h5`` cutouts, injection-recovery tools, upgraded ``HitBrowser`` and CPU-only
-     workflows without CuPy, ``HDBSCANEventSearch`` cadence clustering, plus the ``hyperseti-mcp``
-     MCP server and Agent Skill.
+     workflows without CuPy, ``HDBSCANEventSearch`` cadence clustering, ``TrackEventSearch`` cadence
+     matching for crowded bands, plus the ``hyperseti-mcp`` MCP server and Agent Skill.
 
    See the `Changelog <https://github.com/UCBerkeleySETI/hyperseti/blob/master/CHANGELOG.md>`_ for
    full details, or get started with the :doc:`quickstart <usage/quickstart>` and

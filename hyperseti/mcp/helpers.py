@@ -393,8 +393,9 @@ async def _run_plot(render: Callable[[], Image | dict[str, Any]]) -> Image | dic
     return await anyio.to_thread.run_sync(_locked)
 
 
-def _event_result(events: pd.DataFrame, max_events: int, events_out: Path | None) -> dict[str, Any]:
-    """Save a cadence events table (if asked to) and return its size and first rows."""
+def _event_result(events: pd.DataFrame, max_events: int, events_out: Path | None,
+                  rejected: pd.DataFrame) -> dict[str, Any]:
+    """Save a cadence events table (if asked to) and return its size, first rows and number rejected by the data check."""
     if events_out is not None:
         events.to_csv(events_out, index=False)
     cols = [c for c in ['event_id', 'scan_idx', 'filename', *DEFAULT_HIT_COLUMNS[1:]] if c in events.columns]
@@ -402,4 +403,5 @@ def _event_result(events: pd.DataFrame, max_events: int, events_out: Path | None
         'n_events': int(events['event_id'].nunique()) if len(events) else 0,
         'events': _records(events, cols, limit=max_events) if len(events) else [],
         'events_out': str(events_out) if events_out else None,
+        'n_rejected_by_data_check': int(rejected['event_id'].nunique()) if len(rejected) else 0,
     }

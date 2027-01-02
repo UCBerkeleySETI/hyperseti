@@ -133,8 +133,12 @@ res.view_event(0)
 ```
 
 On CPU, if each scan already has a hit table, build `hyperseti.Scan` objects and call
-`hyperseti.find_events(scans, method='seticore')` (or `'hdbscan'`). See
+`hyperseti.find_events(scans, method='seticore')` (or `'hdbscan'`, `'track'`). See
 `examples/cadence_search.py`.
+
+In bands with heavy interference use `method='track'`, which finds far more real signals there. Run it through
+`find_et_cadence` or `CadenceResult.find_events`, which also check each event against the OFF scans' data
+(`data_check`); `find_events` does not, and then most of its events are interference.
 
 ## Convert outputs (CPU)
 

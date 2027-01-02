@@ -46,6 +46,7 @@ _LAZY = {
     'CadenceResult': ('.cadence', 'CadenceResult'),
     'SeticoreEventSearch': ('.cadence', 'SeticoreEventSearch'),
     'HDBSCANEventSearch': ('.cadence', 'HDBSCANEventSearch'),
+    'TrackEventSearch': ('.cadence', 'TrackEventSearch'),
     'DEFAULT_CONFIG': ('.config', 'DEFAULT_CONFIG'),
     'merge_config': ('.config', 'merge_config'),
     'detect_comb_period': ('.processing.hitsearch', 'detect_comb_period'),
