@@ -7,7 +7,7 @@ input data file (or its DataArray), which is also used to cut out the filterbank
 What each format holds that a hyperseti hit table does not:
     .dat:  SEFD and SEFD_freq (always written as 0, as turboSETI/seticore/bliss do),
            Corrected_Frequency (barycentric, computed from the source position, telescope
-           and observation midpoint by hyperseti.barycentric; equal to the uncorrected
+           and observation midpoint by hyperseti.observation.barycentric; equal to the uncorrected
            value if those are unknown), Full_number_of_hits (hits per coarse channel).
     .hits: the raw filterbank data around each hit (Filterbank.data), copied from the
            input file; incoherentPower (sum over beams of the power along the hit's
@@ -28,11 +28,11 @@ import pandas as pd
 
 from astropy import units as u
 
-from ..data_array import DataArray
-from ..coarse_channel import get_nfpc
-from ..dedoppler import drift_offsets, drift_to_shift
-from ..gpu import to_numpy
-from ..log import get_logger
+from ..core.data_array import DataArray
+from ..observation.coarse_channel import get_nfpc
+from ..utils.drift import drift_offsets, drift_to_shift
+from ..utils.gpu import to_numpy
+from ..utils.log import get_logger
 from ._atomic import atomic_write
 
 logger = get_logger('hyperseti.io.hit_writers')
@@ -123,7 +123,7 @@ def path_shift(hits: pd.DataFrame, n_time: int, tsamp: float, foff_mhz: float) -
     """ Total channel shift of each hit's drift path between its first and last time steps
 
     Taken from f_end - f_start when the table has f_end (the frequency on the path at the
-    last time step), else from drift_rate with dedoppler.drift_to_shift(). Positive shifts
+    last time step), else from drift_rate with utils.drift.drift_to_shift(). Positive shifts
     move to higher channel index (in the direction of foff).
 
     Args:
@@ -203,7 +203,7 @@ def signal_frequency_range(hits: pd.DataFrame, n_time: int, tsamp: float,
 
 def _resolve_rest_frame(rest_frame: str | None, barycentric: bool) -> str:
     """``rest_frame`` if given, else the frame the legacy ``barycentric`` flag selects."""
-    from ..barycentric import check_rest_frame
+    from ..observation.barycentric import check_rest_frame
     return check_rest_frame(rest_frame if rest_frame is not None
                             else ('barycentric' if barycentric else 'topocentric'))
 
@@ -216,7 +216,7 @@ def add_rest_frame_args(parser) -> None:
     Args:
         parser (argparse.ArgumentParser): parser to extend.
     """
-    from ..barycentric import REST_FRAMES
+    from ..observation.barycentric import REST_FRAMES
     parser.add_argument('--rest-frame', '--restframe', dest='rest_frame', choices=REST_FRAMES,
                         default='barycentric',
                         help=".dat: frame of Corrected_Frequency (default: barycentric; "
@@ -233,7 +233,7 @@ def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool
     Args:
         f_topo (np.ndarray): topocentric frequencies, in MHz.
         ds (DataArray): input data, for the source position, telescope and observation
-            midpoint (see hyperseti.barycentric.barycentric_velocity).
+            midpoint (see hyperseti.observation.barycentric.barycentric_velocity).
         barycentric (bool): legacy switch, used when ``rest_frame`` is None: True means
             'barycentric', False 'topocentric'.
         telescope (str, int or None): telescope name or sigproc ID, overriding the file's
@@ -250,7 +250,7 @@ def dat_corrected_frequency(f_topo: np.ndarray, ds: DataArray, barycentric: bool
     frame = _resolve_rest_frame(rest_frame, barycentric)
     if frame == 'topocentric':
         return np.asarray(f_topo, dtype='float64'), False
-    from ..barycentric import rest_frame_velocity, rest_frame_frequency, BarycentricUnavailable
+    from ..observation.barycentric import rest_frame_velocity, rest_frame_frequency, BarycentricUnavailable
     try:
         v = rest_frame_velocity(ds, frame, telescope=telescope)
     except BarycentricUnavailable as e:
@@ -269,7 +269,7 @@ DAT_COLUMNS = ["Top_Hit_#", "Drift_Rate", "SNR", "Uncorrected_Frequency", "Corre
 def write_dat_header(fh: IO[str], file_id: str, source_name: str, tstart: float, ra_str: str, dec_str: str,
                      tsamp: float, foff_mhz: float, max_drift_rate: float, obs_length: float,
                      extra_columns: bool = False) -> None:
-    """ Write the turboSETI .dat header (shared with hyperseti.tsdat)
+    """ Write the turboSETI .dat header (shared with hyperseti.cli.tsdat)
 
     Args:
         fh (IO[str]): open text file to write to.
@@ -343,7 +343,7 @@ def write_dat(hits: pd.DataFrame, filename: str | os.PathLike, data: DataArray |
     Notes:
         Uncorrected_Frequency is the frequency at the first timestep (f_start).
         Corrected_Frequency is f_start / (1 + v_corr / c), with v_corr from
-        hyperseti.barycentric.rest_frame_velocity at the observation midpoint.
+        hyperseti.observation.barycentric.rest_frame_velocity at the observation midpoint.
         freq_start / freq_end are the lowest / highest channel-centre frequency the signal
         occupies: the drift path plus extent_lower / extent_upper (signal_frequency_range).
         Index is the channel index within the coarse channel.

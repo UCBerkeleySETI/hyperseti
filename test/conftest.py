@@ -6,11 +6,10 @@ of the suite (hit tables, I/O, plotting, cadence logic, config) runs on the CPU.
 """
 import pytest
 
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.utils.gpu import HAS_CUPY
 
 GPU_ONLY_MODULES = [
     "test_blanking.py",
-    "test_bugfixes_all_phases.py",
     "test_dedoppler.py",
     "test_dedoppler_plan.py",
     "test_dedoppler_rounding.py",
@@ -21,7 +20,6 @@ GPU_ONLY_MODULES = [
     "test_kernel_manager.py",
     "test_kurtosis.py",
     "test_multibeam.py",
-    "test_new_features.py",
     "test_normalize.py",
     "test_peak_kernel.py",
     "test_pipeline.py",
@@ -39,7 +37,7 @@ collect_ignore = [] if HAS_CUPY else GPU_ONLY_MODULES
 @pytest.fixture(autouse=True)
 def restore_log_levels():
     """Undo log level changes, so that a test never depends on which tests ran before it."""
-    from hyperseti import log
+    from hyperseti.utils import log
 
     state = {name: getattr(log, name) for name in ('_default_level', '_level_explicitly_set', '_debug_names')}
     levels = {logger: logger.level for logger in log._loggers.values()}

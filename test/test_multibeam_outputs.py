@@ -11,13 +11,12 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
-from hyperseti.dedoppler import drift_offsets
-from hyperseti.barycentric import barycentric_velocity, barycentric_frequency
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.drift import drift_offsets
+from hyperseti.observation.barycentric import barycentric_velocity, barycentric_frequency
 from hyperseti.io.hit_writers import (write_dat, incoherent_power, signal_frequency_range,
                                       signal_channel_range, path_shift)
-from hyperseti.screening import (screen_hits, describe_flags, multibeam_coincidence, SCREEN_FLAGS,
-                                 load_rules)
+from hyperseti.processing.screening import screen_hits, describe_flags, multibeam_coincidence, SCREEN_FLAGS, load_rules
 
 N_T, DT, DF = 16, 1.0, 1000.0          # time steps, s, Hz
 F0 = 1400.0                            # MHz
@@ -109,7 +108,7 @@ def test_write_dat_uncorrected_with_one_warning(tmp_path, sky_coord, tel):
 
 
 def test_tsdat_reuses_write_dat(tmp_path):
-    from hyperseti.tsdat import cmd_tool
+    from hyperseti.cli.tsdat import cmd_tool
     h5_path = tmp_path / 'obs.h5'
     with h5py.File(h5_path, 'w') as h5:
         ds = h5.create_dataset('data', data=np.zeros((N_T, 1, 512), dtype='float32'))

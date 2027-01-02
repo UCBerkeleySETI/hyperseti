@@ -56,19 +56,21 @@ There are two supported ways to get a working environment. Both use the repo's o
 | Path | What it holds |
 |---|---|
 | `hyperseti/__init__.py` | Public API. Most names load lazily (PEP 562); GPU-only names are in `_GPU_ONLY` |
-| `hyperseti/pipeline.py` | `find_et()` (main entry point), `GulpPipeline`, gulp planning, output writing |
-| `hyperseti/config.py`, `config_schema.yml` | `DEFAULT_CONFIG` (the `standard` preset), `PRESET_CHANGES`, validation, migrations (`migrate_config`), `config_warnings` |
-| `hyperseti/dedoppler.py`, `hits.py`, `normalize.py`, `kurtosis.py`, `blanking.py` | Search stages |
-| `hyperseti/flagging/` | `FLAGGING_METHODS` registry for `preprocess.flagging.method` (`sk`, `iqrm`, `sumthreshold`), `pad_flags` |
-| `hyperseti/preflag.py`, `flags/*.yaml` | Preflag frequency ranges and flag files (bundled `gbt_known_rfi`) |
-| `hyperseti/barycentric.py` | Rest frames (`REST_FRAMES`, `rest_frame_velocity`, `add_rest_frame` for the `f_corrected` column) |
+| `hyperseti/pipeline/` | Which steps run, on what data and GPU: `search.py` (`find_et()`, the main entry point), `runtime_config.py`, `gulps.py` (gulp planning), `workers.py` (`search_gulps`), `gulp_pipeline.py` (`GulpPipeline`), `survey.py` (`find_et_batch`). Import from `hyperseti.pipeline` |
+| `hyperseti/config/` | `config_schema.yml`, `defaults.py` (`DEFAULT_CONFIG`, the `standard` preset, and `PRESET_CHANGES`), `validation.py`, `migration.py` (`migrate_config`), `overrides.py`, `resolve.py` (`resolve_config`), `checks.py` (`config_warnings`), `values.py` (`is_auto`). Import from `hyperseti.config` |
+| `hyperseti/processing/` | The processing steps, one subpackage per config section. Import from the subpackage, e.g. `from hyperseti.processing.dedoppler import dedoppler` |
+| `hyperseti/processing/preprocess/` | One module per step: `preflag.py` (with `flags/*.yaml`), `dc_spike.py`, `flagging/` (`FLAGGING_METHODS` registry: `sk`, `iqrm`, `sumthreshold`), `normalize.py` and `bandpass.py`, `blank_extrema.py`, `block_sk.py` |
+| `hyperseti/processing/dedoppler/` | `transform.py` (`dedoppler`), `plans.py`, `smearing.py`, `jetsum.py` (adapter for the default kernel; GPU only) |
+| `hyperseti/processing/hitsearch/` | `search.py` (`hitsearch`), `merge.py`, `features.py`, `blanking.py`, `comb.py` |
+| `hyperseti/processing/classification/`, `screening/`, `output/` | `classify.py` with `catalogs/*.yaml`, `screen.py` with `rules/*.yaml`, `write.py` (`write_hit_output`) |
+| `hyperseti/core/` | `DataArray` and its dimension scales |
+| `hyperseti/observation/` | Telescope IDs (`telescopes.py`), coarse channels (`coarse_channel.py`), rest frames (`barycentric.py`: `REST_FRAMES`, `add_rest_frame` for the `f_corrected` column) |
+| `hyperseti/utils/` | Shared helpers: `gpu.py`, `log.py`, `lazy.py`, `timing.py`, `filter.py`, `drift.py` (the drift-path definition), `extent.py`, `stats.py`, `masks.py` |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
 | `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
-| `hyperseti/hit_browser.py`, `plotting.py` | `HitBrowser` and plots (work on CPU) |
-| `hyperseti/screening.py`, `rules/*.yaml` | Rule-based RFI screening |
-| `hyperseti/cadence.py`, `cadence_cluster.py` | ON/OFF cadence event search (seticore-style and HDBSCAN) |
-| `hyperseti/survey.py` | Multi-file searches (`find_et_batch`, `run_cadence`) |
-| `hyperseti/findET.py`, `convert.py`, `tsdat.py`, `check_config.py` | CLI tools |
+| `hyperseti/viz/` | `hit_browser.py` (`HitBrowser`) and `plotting.py` (work on CPU) |
+| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
+| `hyperseti/cli/` | Command-line tools: `findET.py`, `convert.py` (`hsconvert`), `tsdat.py`, `check_config.py` |
 | `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`) |
 | `docs/` | Sphinx + MyST docs; `docs/usage/` is the user guide |
 
@@ -78,12 +80,16 @@ There are two supported ways to get a working environment. Both use the repo's o
   types imported under `TYPE_CHECKING`.
 - Google-style docstrings (`Args:`, `Returns:`, `Raises:`) with types in parentheses.
   Sphinx uses napoleon with Google style only.
-- Logging uses logbook through `hyperseti.log.get_logger('hyperseti.<module>')`. Do not
+- Logging uses logbook through `hyperseti.utils.log.get_logger('hyperseti.<module>')`. Do not
   use `print` in library code. The default handler writes to `stdout`.
-- Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.gpu`
-  (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/`.
-- Config changes need three edits that agree: `DEFAULT_CONFIG` in `config.py`, the field
-  in `config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
+- `hyperseti/utils/`, `core/`, `observation/` and `config/` must not import `processing/` or the pipeline at
+  module level, and `processing/` must not import the pipeline.
+  Logger names are fixed strings (`'hyperseti.<module>'`), so they do not change when a file moves.
+- Keep the CPU-only surface free of CuPy imports. Import `cupy` through `hyperseti.utils.gpu`
+  (`HAS_CUPY`, `require_cupy`, `array_module`) rather than directly, except in `kernels/` and
+  `processing/dedoppler/jetsum.py`.
+- Config changes need three edits that agree: `DEFAULT_CONFIG` in `config/defaults.py`, the field
+  in `config/config_schema.yml` (type, default, description), and the `docs/usage/config.ipynb`
   notebook (`schema_defaults() == DEFAULT_CONFIG` is tested). Unknown keys are always validation
   errors. Renaming or moving a key also needs a `Move` in `LEGACY_MOVES` (or a custom step
   in `migrate_config`), so old YAML files and configs stored in hit databases still load

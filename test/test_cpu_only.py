@@ -1,5 +1,8 @@
 """CPU-only compatibility tests for installing and running hyperseti without CuPy."""
 import importlib
+import pkgutil
+import sys
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,56 +10,162 @@ from astropy import units as u
 from astropy.time import Time
 
 import hyperseti
-from hyperseti.convert import load_hit_table
-from hyperseti.data_array import from_metadata
-from hyperseti.filter import apply_boxcar
-from hyperseti.findET import cmd_tool as findet_cmd_tool
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.cli.convert import load_hit_table
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.filter import apply_boxcar
+from hyperseti.cli.findET import cmd_tool as findet_cmd_tool
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
-from hyperseti.normalize import normalize
+from hyperseti.processing.preprocess import normalize
 from hyperseti.pipeline import find_et
 
 
 def test_non_kernel_modules_import_without_cupy():
-    modules = [
-        "hyperseti",
-        "hyperseti.blanking",
-        "hyperseti.cadence",
-        "hyperseti.cadence_cluster",
-        "hyperseti.coarse_channel",
-        "hyperseti.convert",
-        "hyperseti.data_array",
-        "hyperseti.dedoppler",
-        "hyperseti.dimension_scale",
-        "hyperseti.filter",
-        "hyperseti.findET",
-        "hyperseti.gpu",
-        "hyperseti.hit_browser",
-        "hyperseti.hits",
-        "hyperseti.io",
-        "hyperseti.io.filterbank",
-        "hyperseti.io.hdf5",
-        "hyperseti.io.hit_db",
-        "hyperseti.io.hit_db_schema",
-        "hyperseti.io.hit_writers",
-        "hyperseti.io.load_config",
-        "hyperseti.io.load_data",
-        "hyperseti.io.setigen",
-        "hyperseti.kurtosis",
-        "hyperseti.log",
-        "hyperseti.normalize",
-        "hyperseti.pipeline",
-        "hyperseti.plotting",
-        "hyperseti.rfi",
-        "hyperseti.screening",
-        "hyperseti.singletons",
-        "hyperseti.tsdat",
-        "hyperseti.utils",
-        "hyperseti.version",
-    ]
+    from pathlib import Path
+
+    pkg_root = Path(hyperseti.__file__).resolve().parent
+    skip = {
+        "hyperseti.processing.dedoppler.jetsum",
+        "hyperseti.mcp_server",
+        "hyperseti.test_data",
+    }
+    modules = ["hyperseti"]
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel = py_file.relative_to(pkg_root.parent).with_suffix("")
+        parts = rel.parts[:-1] if rel.parts[-1] == "__init__" else rel.parts
+        mod = ".".join(parts)
+        if mod == "hyperseti" or mod.startswith(("hyperseti.kernels", "hyperseti.mcp")) or mod in skip:
+            continue
+        modules.append(mod)
+
+    assert len(modules) >= 50
     for mod in modules:
         imported = importlib.import_module(mod)
         assert imported is not None
+
+
+def test_layered_import_dag_and_cupy_boundary():
+    """Enforce package layering rules and the CuPy import boundary via static AST inspection."""
+    import ast
+    from pathlib import Path
+
+    pkg_root = Path(hyperseti.__file__).resolve().parent
+
+    def _resolve_import(mod_parts: tuple[str, ...], node: ast.AST) -> list[str]:
+        targets: list[str] = []
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                base = mod_parts[:-node.level] if node.level <= len(mod_parts) else ()
+                prefix = ".".join((*base, node.module)) if node.module else ".".join(base)
+            else:
+                prefix = node.module or ""
+            if prefix:
+                targets.append(prefix)
+                for alias in node.names:
+                    targets.append(f"{prefix}.{alias.name}")
+        return targets
+
+    def _is_type_checking_if(node: ast.AST) -> bool:
+        if not isinstance(node, ast.If):
+            return False
+        test = node.test
+        return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+            isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+        )
+
+    def _top_level_imports(tree: ast.Module) -> list[ast.AST]:
+        out: list[ast.AST] = []
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                out.append(stmt)
+            elif isinstance(stmt, ast.If) and not _is_type_checking_if(stmt):
+                for sub in (*stmt.body, *stmt.orelse):
+                    if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        out.append(sub)
+            elif isinstance(stmt, ast.Try):
+                for sub in (*stmt.body, *stmt.orelse, *stmt.finalbody):
+                    if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        out.append(sub)
+                for h in stmt.handlers:
+                    for sub in h.body:
+                        if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                            out.append(sub)
+        return out
+
+    def _runtime_nodes(node: ast.AST):
+        if _is_type_checking_if(node):
+            return
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from _runtime_nodes(child)
+
+    forbidden_top_level = {
+        "utils": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "core": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "observation": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "config": {"kernels", "processing", "pipeline", "cadence", "viz", "cli"},
+        "io": {"processing", "pipeline", "cadence", "viz", "cli"},
+        "processing": {"pipeline", "cadence", "viz", "cli"},
+    }
+    cupy_allowed = {
+        "hyperseti.utils.gpu",
+        "hyperseti.processing.dedoppler.jetsum",
+    }
+
+    layer_violations: list[str] = []
+    cupy_violations: list[str] = []
+    private_import_violations: list[str] = []
+
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        rel_parts = py_file.relative_to(pkg_root.parent).with_suffix("").parts
+        is_init = rel_parts[-1] == "__init__"
+        mod_parts = rel_parts[:-1] if is_init else rel_parts
+        # For relative import resolution, package context is the directory of the file
+        pkg_parts = rel_parts[:-1]
+        mod_name = ".".join(mod_parts)
+        layer = mod_parts[1] if len(mod_parts) > 1 else ""
+        tree = ast.parse(py_file.read_text(), filename=str(py_file))
+
+        # 1. Top-level layered DAG check
+        banned = forbidden_top_level.get(layer, set())
+        if banned:
+            for stmt in _top_level_imports(tree):
+                for target in _resolve_import(pkg_parts + ("_",), stmt):
+                    tparts = target.split(".")
+                    if len(tparts) >= 2 and tparts[0] == "hyperseti" and tparts[1] in banned:
+                        layer_violations.append(f"{mod_name}:{stmt.lineno} -> {target}")
+
+        # 2. Direct runtime `cupy` import boundary
+        is_cupy_allowed = mod_name in cupy_allowed or mod_name.startswith("hyperseti.kernels")
+        if not is_cupy_allowed:
+            for node in _runtime_nodes(tree):
+                if isinstance(node, ast.Import):
+                    if any(a.name == "cupy" or a.name.startswith("cupy.") for a in node.names):
+                        cupy_violations.append(f"{mod_name}:{node.lineno}")
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    if node.module == "cupy" or node.module.startswith("cupy."):
+                        cupy_violations.append(f"{mod_name}:{node.lineno}")
+
+        # 3. No cross-subpackage imports of `_private` helpers
+        for node in _runtime_nodes(tree):
+            if isinstance(node, ast.ImportFrom) and node.level >= 2:
+                base = (pkg_parts + ("_",))[:-node.level]
+                target_pkg = ".".join((*base, node.module)) if node.module else ".".join(base)
+                tparts = target_pkg.split(".")
+                tlayer = tparts[1] if len(tparts) > 1 else ""
+                if tlayer and tlayer != layer:
+                    for alias in node.names:
+                        if alias.name.startswith("_"):
+                            private_import_violations.append(
+                                f"{mod_name}:{node.lineno} imports {alias.name} from {target_pkg}"
+                            )
+
+    assert layer_violations == [], f"Layering violations: {layer_violations}"
+    assert cupy_violations == [], f"Direct cupy imports outside utils.gpu/kernels/jetsum: {cupy_violations}"
+    assert private_import_violations == [], f"Cross-subpackage private imports: {private_import_violations}"
 
 
 def test_apply_boxcar_cpu():
@@ -133,3 +242,119 @@ def test_convert_closes_hit_db(tmp_path):
     # File handle must already be closed so reopening in 'w' succeeds cleanly
     with HitDatabase(db_path, mode="w") as db:
         assert db.list_obs() == []
+
+
+def test_cpu_imports_without_cupy():
+    import hyperseti.io.hit_db
+    import hyperseti.utils.timing
+    import hyperseti.viz
+    from hyperseti.utils.gpu import require_cupy, to_numpy
+
+    assert hasattr(hyperseti, "__version__")
+    arr = np.arange(6, dtype="float32")
+    assert np.array_equal(to_numpy(arr), arr)
+    if not HAS_CUPY:
+        with pytest.raises(ImportError, match="CuPy is required"):
+            require_cupy("unit test")
+        with pytest.raises(ImportError, match="CuPy is required"):
+            _ = hyperseti.find_et
+
+
+def test_top_level_cpu_exports():
+    for sym in (
+        "DataArray", "from_metadata", "split_metadata", "load_data", "from_h5", "from_fil",
+        "HitBrowser", "HitDatabase", "imshow_waterfall", "imshow_dedopp",
+        "overlay_hits", "plot_event", "screen_hits", "describe_flags",
+        "find_events", "find_et_cadence",
+    ):
+        assert hasattr(hyperseti, sym), f"Missing top-level export: {sym}"
+
+
+def test_lazy_test_data_and_cadence_locator():
+    td = importlib.import_module("hyperseti.test_data")
+    assert Path(td.voyager_h5).exists()
+    with pytest.raises(AttributeError):
+        _ = td.nonexistent_attr_xyz
+
+
+def test_star_import_without_cupy():
+    import subprocess
+    code = ("import sys; sys.modules['cupy'] = None\n"
+            "from hyperseti import *\n"
+            "import hyperseti\n"
+            "assert not hyperseti.HAS_CUPY and 'find_et' not in hyperseti.__all__\n"
+            "assert 'find_et' in dir(hyperseti) and callable(load_config)\n")
+    res = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_all_lists_gpu_names_with_cupy():
+    assert ('find_et' in hyperseti.__all__) == hyperseti.HAS_CUPY
+
+
+def test_no_package_file_is_ignored():
+    """hatchling leaves ignored files out of the wheel, even tracked ones."""
+    import subprocess
+    repo = Path(__file__).resolve().parent.parent
+    if not (repo / '.git').exists():
+        pytest.skip('needs a git checkout')
+    tracked = subprocess.run(['git', 'ls-files', 'hyperseti'], cwd=repo, capture_output=True, text=True).stdout
+    ignored = subprocess.run(['git', 'check-ignore', '--no-index', '--stdin'], cwd=repo, input=tracked,
+                             capture_output=True, text=True).stdout
+    assert ignored == ''
+
+
+@pytest.mark.parametrize('order', [
+    'import hyperseti.pipeline, hyperseti; f = hyperseti.normalize',
+    'import hyperseti; f0 = hyperseti.normalize; import hyperseti.pipeline; f = hyperseti.normalize',
+])
+def test_normalize_attribute_in_fresh_interpreter(order):
+    import subprocess
+    code = (f"{order}\n"
+            "import types\n"
+            "from hyperseti.processing.preprocess import normalize\n"
+            "assert not isinstance(f, types.ModuleType), f\n"
+            "assert f is normalize\n")
+    subprocess.run([sys.executable, '-c', code], check=True)
+
+
+def test_public_names_are_not_submodules():
+    """A submodule named like a public function would replace it as an attribute once imported."""
+    submodules = {m.name for m in pkgutil.iter_modules(hyperseti.__path__)}
+    functions = {n for n, (_, attr) in {**hyperseti._LAZY, **hyperseti._GPU_ONLY}.items() if attr is not None}
+    assert not submodules & functions
+
+
+def test_other_package_attributes_unaffected():
+    importlib.import_module('hyperseti.injection')
+    assert isinstance(hyperseti.injection, type(sys))
+    hyperseti.some_user_attribute = 1
+    assert hyperseti.some_user_attribute == 1
+    del hyperseti.some_user_attribute
+
+
+def test_import_is_lazy():
+    import os
+    import subprocess
+
+    code = ("import sys, hyperseti; "
+            "print(int('sklearn' in sys.modules), int('matplotlib.pyplot' in sys.modules))")
+    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True,
+                         env={**os.environ, 'PYTHONPATH': os.path.dirname(os.path.dirname(__file__))})
+    assert out.stdout.split() == ['0', '0']
+    assert hyperseti.HitBrowser.__name__ == 'HitBrowser'
+    with pytest.raises(AttributeError):
+        hyperseti.not_a_name
+
+
+def test_timeme_preserves_metadata_and_return_value():
+    from hyperseti.utils.timing import timeme
+
+    @timeme
+    def sample_fn(x, y=2):
+        """Sample docstring."""
+        return x + y
+
+    assert sample_fn.__name__ == "sample_fn"
+    assert sample_fn.__doc__ == "Sample docstring."
+    assert sample_fn(3, y=4) == 7

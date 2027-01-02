@@ -1,6 +1,6 @@
 # hyperseti pipeline config reference
 
-The source of truth is `hyperseti/config_schema.yml` in the installed package. Check a config
+The source of truth is `hyperseti/config/config_schema.yml` in the installed package. Check a config
 with `hyperseti_check_config <config.yaml or preset> [--changed-only]` (exit status 1 if
 invalid; `--explain KEY` describes one option, `--template` prints a commented config), or
 in Python with `hyperseti.resolve_config(...)`, which raises `ValueError` listing every
@@ -38,12 +38,13 @@ work with a `DeprecationWarning` that names the new key.
 ## Flat overrides
 
 These names work as keyword arguments to `find_et`, `default_config`, and `resolve_config`:
-`max_dd, min_dd, plan, kernel, apply_smearing_corr, threshold, min_fdistance, gulp_size,
-n_overlap, n_boxcar, merge_boxcar_trials, noise_model, rest_frame, telescope, nfpc`, plus the
-shorthands `bandpass, poly_fit, noise, dc_spike, sk_flag, flagging, normalize, block_sk,
-blank_edges, blank_extrema, boxcar_search, n_blank, iterative_blanking, stamps, screening`.
-`None` resets `min_dd` and `min_fdistance` to `auto` and clears `bandpass` and `screening`;
-for other names it keeps the configured value. To set any other option, pass
+`max_dd, min_dd, plan, kernel, apply_smearing_corr, threshold, min_fdistance,
+merge_duplicates, gulp_size, n_overlap, n_boxcar, merge_boxcar_trials, noise_model,
+rest_frame, telescope, nfpc`, plus the shorthands `bandpass, poly_fit, noise, dc_spike,
+sk_flag, flagging, normalize, block_sk, blk_sk, blank_edges, blank_extrema, boxcar_search,
+n_blank, iterative_blanking, comb_blanking, classification, stamps, screening`.
+`None` resets `min_dd` and `min_fdistance` to `auto` and clears `bandpass`, `classification`,
+and `screening`; for other names it keeps the configured value. To set any other option, pass
 `set_values={'section.key': value}` (applied after the flat overrides), or
 `--set section.key=value` to `findET` and `hyperseti_check_config`.
 
@@ -70,11 +71,12 @@ for other names it keeps the configured value. To set any other option, pass
 | `preflag.file` | null | Flag file(s) of known-bad ranges: bundled `gbt_known_rfi` (seticore2's four GBT reject bands), or YAML `{ranges: [...]}` / CSV `f_lo,f_hi,name` paths; a list for several |
 | `preflag.ranges` | `[]` | Inline known-bad ranges `[{f_lo: MHz, f_hi: MHz, name: str}]`; channels overlapping them are flagged and zeroed |
 | `dc_spike.enabled` | `auto` | Replace the DC bin of each coarse channel; `auto` does so when `nfpc` is known |
-| `dc_spike.n_chan`, `n_avg`, `dc_bin` | 1, 4, `auto` | Channels replaced; neighbours averaged on each side; DC bin (nfpc // 2) |
+| `dc_spike.n_chan`, `padding`, `n_avg`, `dc_bin` | `auto`, 2, 4, `auto` | Channels replaced (`auto`: adaptive leakage extent); extra padding per side; neighbours averaged per side; DC bin (`nfpc // 2`) |
 | `flagging.enabled` | true | Flag channels out of the normalization statistics (needs `normalize`) |
 | `flagging.method` | `sk` | `sk`, `iqrm`, `sumthreshold`, or a list (flags combined). `sk` and `iqrm` need >= 2 time steps |
 | `flagging.padding` | 1 | Channels added to each side of every flag |
 | `flagging.action` | `mask` | Flags only change the statistics, not the data |
+| `flagging.max_flag_frac` | 0.6 | Maximum allowed gulp flagged fraction (0–1), excluding preflags; gulps/beams above this skip dedoppler and hitsearch (`null` disables) |
 | `flagging.sk.n_sigma_upper`, `n_sigma_lower` | 10, 10 | Thresholds in sigma of log2(SK) |
 | `flagging.sk.flag_upper`, `flag_lower` | true, true | Flag high SK (impulsive) / low SK (steady tones) |
 | `flagging.iqrm.statistic` | `sk` | IQRM (Morello et al. 2022) on `sk` (log2 SK, both tails) or `cv` (std / mean). Flags ~0.7% of pure noise per tail |
@@ -90,7 +92,7 @@ for other names it keeps the configured value. To set any other option, pass
 | `...bandpass.moving_average.n_points`, `window_size`, `n_iter`, `clip_sigma` | 10000, `auto`, 3, 5.0 | As above, plus sigma clipping |
 | `...bandpass.poly.order` | 0 | Polynomial degree |
 | `blank_extrema.enabled`, `threshold`, `do_neg` | false, null, false | Zero samples above this S/N before the search |
-| `block_sk.enabled` | false | Add `blk_sk` and `in_bb_segment` columns (broadband RFI, used by screening) |
+| `block_sk.enabled`, `n_chan_subband`, `n_dilate`, `z_det` | false, 8192, 3, 5.0 | Add `blk_sk` and `in_bb_segment` columns (broadband RFI, used by screening); subband width in channels, dilation count, and sigma detection threshold |
 
 ## dedoppler
 
@@ -104,6 +106,7 @@ for other names it keeps the configured value. To set any other option, pass
 | `smearing_width` | `next` | Kernels `ddsk` and `dedoppler`: channels summed for the correction, drift per integration rounded down plus one (`next`) or to the nearest (`nearest`) |
 | `jetsum.smearing` | `exact` | Kernel `jetsum` only: `exact` sums the channels the tone crosses in each integration; `boxcar` sums the drift per integration, rounded down |
 | `jetsum.planner` | `estimate` | Kernel `jetsum` only: `measure` and `patient` time plans on the GPU first (up to 25% faster sums, but up to 13 times more GPU memory) |
+| `jetsum.lorentzian.enabled`, `widths`, `width_tol` | false, [1, 3, 8, 20, 50, 120], 0.03 | Kernel `jetsum` only: Lorentzian matched-filter FWHM width trials for spectrally broadened signals (mutually exclusive with `hitsearch.boxcar_search`); `width_tol` picks the narrowest template within that S/N fraction of the best |
 
 ## hitsearch
 
@@ -114,6 +117,20 @@ for other names it keeps the configured value. To set any other option, pass
 | `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
 | `boxcar_search.enabled`, `n_trials` | false, 10 | Boxcar trials of width 1, 2, 4, ... 2**(n_trials-1) channels; mostly superseded by the smearing correction |
 | `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
+| `comb_blanking.enabled`, `min_cluster_hits`, `drift_tol_steps`, `padding` | true, 4, 1, 3 | Detect same-drift frequency combs and dense multi-carrier RFI packs, blank all member teeth in one pass, and collapse each comb into one hit |
+| `comb_blanking.max_tooth_extent`, `max_blank_frac` | 48, 0.35 | Max half-width (channels) blanked per comb tooth; max fraction of gulp pixels blanked by comb blanking |
+| `comb_blanking.sk_gate`, `z_mod_gate`, `max_pack_gap_hz`, `min_pack_coherence` | 4.0, 3.0, 5000.0, 0.4 | Non-periodic dense pack gates: steady-ETI path-SK exemption, temporal-template projection, max inter-tooth gap (Hz), and min median inter-tooth time-profile correlation |
+
+## classification
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | Post-search cross-gulp component grouping (`component_id`), Stokes-I morphology classification (`signal_class`), and carrier-catalog RFI source ID (non-destructive annotations) |
+| `catalogs` | `satellites` | Bundled catalog (`satellites`, `spacecraft`, `general`), YAML/CSV path, dict, list of these, or `null` to skip RFI source matching |
+| `drift_tol` | 0.05 | Base drift-rate tolerance (Hz/s) when grouping hits into one component |
+| `comb_gap_mhz` | 1.0 | Max frequency gap (MHz) between adjacent comb segments stitched across gulps |
+| `sparse_gap_khz` | 50.0 | Max separation (kHz) between sparse same-drift tones grouped into one component (e.g. carrier + sidebands, M-FSK) |
+| `spacing_tol_hz` | 15.0 | Comb-spacing tolerance (Hz) when stitching periodic combs across gulps |
 
 ## screening
 

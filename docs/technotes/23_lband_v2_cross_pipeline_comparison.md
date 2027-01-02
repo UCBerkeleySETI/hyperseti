@@ -13,7 +13,7 @@ This technical note extends the initial five-pipeline audit in [TN-14](14_pipeli
 1. Quantify `hyperseti` 2.0.0 recall against the four competing codes on both clean and RFI-rich L-band cadences at ±4.0 Hz/s and S/N > 12, separating genuine omissions from comb-collapsing artefacts.
 2. Identify what `bliss` and `hyperseti` jointly detect that `seticore2` misses, and verify directly in raw HDF5 spectrograms whether `hyperseti`-only detections represent real narrowband signals (illustrating four representative cases).
 3. Test scaling to ±10.0 Hz/s maximum drift rate across `hyperseti`, `seticore2`, and `bliss`.
-4. Document the ten Stokes-I morphology categories (`signal_class`) and satellite source tags (`rfi_source`) produced by `hyperseti.classify` across both cadences.
+4. Document the ten Stokes-I morphology categories (`signal_class`) and satellite source tags (`rfi_source`) produced by `hyperseti.processing.classification` across both cadences.
 5. Summarize the measured advantages, limitations, and concrete follow-up actions for `hyperseti` 2.0.0.
 
 On `lband_clean_v2` (±4.0 Hz/s), `hyperseti` misses zero bona fide narrowband signals detected by any other package and recovers 27 verified real narrowband signals missed by all four competing codes. On `lband_rfi_v2`, accounting for `hyperseti`'s comb and component spans raises coverage from 22–34% (point-only) to 99.0–99.5% across all four packages, including 99.2% (6146 of 6195) of four-pipeline consensus hits. Raising the maximum drift rate to ±10.0 Hz/s causes `bliss` to exhaust 20 GB GPU memory, more than doubles `seticore2`'s runtime (19.9 s to 43.3 s) while reducing its clean-band S/N > 12 detections by 10.0% (671 to 604), and adds only 1.4 s to `hyperseti` on clean scans (17.7 s to 19.1 s; 2.26× faster than `seticore2`) with zero hit loss and 100.0% recall on `seticore2`. Table 1 lists the related internal documents referenced in this note.
@@ -165,7 +165,7 @@ Wider drift limits also widen `seticore2`'s single-hit suppression window from ~
 
 ## 7. Signal classification categories and RFI source tagging
 
-Stage 2 (`hyperseti/classify.py`) groups stitched hits into physical emitter components (`component_id`), assigns one of ten physics-based Stokes-I morphology labels (`signal_class`), and matches components against multi-attribute known-carrier catalogues (`rfi_source`) using frequency overlap, morphology, spacing, drift regime, and path SK. Table 6 details the decision criteria and measured S/N > 12 statistics (±4.0 Hz/s) for every `signal_class` across `lband_clean_v2` and `lband_rfi_v2`.
+Stage 2 (`hyperseti/processing/classification/classify.py`) groups stitched hits into physical emitter components (`component_id`), assigns one of ten physics-based Stokes-I morphology labels (`signal_class`), and matches components against multi-attribute known-carrier catalogues (`rfi_source`) using frequency overlap, morphology, spacing, drift regime, and path SK. Table 6 details the decision criteria and measured S/N > 12 statistics (±4.0 Hz/s) for every `signal_class` across `lband_clean_v2` and `lband_rfi_v2`.
 
 | `signal_class` | Physical decision rule (`classify.py`) | Clean hits (> 12) | RFI hits (> 12) | RFI teeth represented | RFI med. S/N | RFI med. `ddsk` | RFI med. extent (Hz) | Top `rfi_source` tags (`lband_rfi_v2`) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -180,7 +180,7 @@ Stage 2 (`hyperseti/classify.py`) groups stitched hits into physical emitter com
 | `WIDEBAND_CONTINUUM` | Single-hit component; `hit_sk < 15` and spectral extent `≥ max(500 Hz, 10 × smear)` | 0 | 166 | 166 | 15.4 | 8.17 | 926.2 | None (untagged) |
 | `UNKNOWN` | Sparse 2–3 hit component not matching `CARRIER_SIDEBANDS`, `M_FSK`, or `TDMA_BURST` | 111 | 3643 | 3643 | 16.5 | 41.48 | 139.7 | None (untagged) |
 
-*Table 6. Decision criteria from `hyperseti/classify.py` and measured S/N > 12 statistics (±4.0 Hz/s) for all ten `signal_class` categories across `lband_clean_v2` (789 hits) and `lband_rfi_v2` (73 443 hits). 'RFI teeth represented' sums `comb_n_teeth` across S/N > 12 rows; `smear` denotes intra-integration Doppler smearing `abs(drift) × Δt`.*
+*Table 6. Decision criteria from `hyperseti/processing/classification/classify.py` and measured S/N > 12 statistics (±4.0 Hz/s) for all ten `signal_class` categories across `lband_clean_v2` (789 hits) and `lband_rfi_v2` (73 443 hits). 'RFI teeth represented' sums `comb_n_teeth` across S/N > 12 rows; `smear` denotes intra-integration Doppler smearing `abs(drift) × Δt`.*
 
 Two operational properties stand out in Table 6. First, on `lband_clean_v2`, Stage 2 produces zero false satellite identifications (`rfi_source` is empty for all 789 hits) and zero false `PRN_CDMA_COMB`, `CLOCK_COMB`, `TDMA_BURST`, or `WIDEBAND_CONTINUUM` labels. Second, on `lband_rfi_v2`, 36.0% (26 434 of 73 443) of S/N > 12 hits receive a high-confidence satellite constellation tag (`INMARSAT_L`: 19 804; `IRIDIUM`: 3643; `BEIDOU_B1I`: 1694; `GOES_METEOSAT_L`: 1196; `GALILEO_E1_OS`: 42; `GPS_L1_CA`: 33; `GLONASS_L1_OF`: 22), while steady isolated narrowband signals (`CW_TONE`, 1474 hits) are never falsely tagged as satellite constellations even when they lie inside satellite frequency allocations.
 
@@ -208,8 +208,8 @@ To act on these findings, implementation requires three steps:
 
 ## Code and data availability
 
-Classifier definitions and bundled known-carrier catalogues are part of this repository in `hyperseti/classify.py` and `hyperseti/catalogs/satellites.yaml`. The external multi-pipeline benchmarking harness and the raw GBT Breakthrough Listen L-band HDF5 cadences (`blc44` and `blc43`, targeting TIC159107668) are not part of the `hyperseti` repository and are not distributed with it.
+Classifier definitions and bundled known-carrier catalogues are part of this repository in `hyperseti/processing/classification/classify.py` and `hyperseti/processing/classification/catalogs/satellites.yaml`. The external multi-pipeline benchmarking harness and the raw GBT Breakthrough Listen L-band HDF5 cadences (`blc44` and `blc43`, targeting TIC159107668) are not part of the `hyperseti` repository and are not distributed with it.
 
 ## Disclosure
 
-This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on the `lband_clean_v2` and `lband_rfi_v2` benchmark outputs, direct HDF5 spectrogram verification, `DESIGN_NOTES.md`, and `hyperseti/classify.py`.
+This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on the `lband_clean_v2` and `lband_rfi_v2` benchmark outputs, direct HDF5 spectrogram verification, `DESIGN_NOTES.md`, and `hyperseti/processing/classification/classify.py`.

@@ -35,11 +35,11 @@ import pandas as pd
 import h5py
 from astropy import units as u
 
-from ..data_array import DataArray
-from ..dimension_scale import DimensionScale, TimeScale
-from ..gpu import to_numpy
-from ..log import get_logger
-from ..normalize import normalize_cutout
+from ..core.data_array import DataArray
+from ..core.dimension_scale import DimensionScale, TimeScale
+from ..utils.cutout import normalize_cutout
+from ..utils.gpu import to_numpy
+from ..utils.log import get_logger
 from ._atomic import atomic_write
 from .hit_writers import _as_data_array, _obs_metadata, signal_channel_range
 

@@ -6,7 +6,7 @@
 
 ## 1. Introduction
 
-A single pointing cannot separate a celestial narrowband technosignature from terrestrial radio frequency interference (RFI) entering telescope sidelobes. Alternating between a target (ON) and offset reference fields (OFF) in a cadence such as `ABACAD` breaks this degeneracy, provided the matching logic neither misses accelerating signals nor false-vetoes genuine tracks when unrelated OFF interference crosses the same frequency channel. This note records the design of `hyperseti`'s two cadence filters (`SeticoreEventSearch` and `HDBSCANEventSearch`) and its single-scan rule-based screening framework (`hyperseti/screening.py`). It is intended for `hyperseti` developers and survey analysts configuring cadence pipelines.
+A single pointing cannot separate a celestial narrowband technosignature from terrestrial radio frequency interference (RFI) entering telescope sidelobes. Alternating between a target (ON) and offset reference fields (OFF) in a cadence such as `ABACAD` breaks this degeneracy, provided the matching logic neither misses accelerating signals nor false-vetoes genuine tracks when unrelated OFF interference crosses the same frequency channel. This note records the design of `hyperseti`'s two cadence filters (`SeticoreEventSearch` and `HDBSCANEventSearch`) and its single-scan rule-based screening framework (`hyperseti/processing/screening/screen.py`). It is intended for `hyperseti` developers and survey analysts configuring cadence pipelines.
 
 ## 2. Trajectory matching versus midpoint HDBSCAN clustering
 
@@ -14,7 +14,7 @@ A single pointing cannot separate a celestial narrowband technosignature from te
 
 The `'seticore'` method (`SeticoreEventSearch`) reproduces the classical `seticore`/`seticore2` interval veto, extended to project scans with differing `fch1` onto a shared channel grid and to isolate beams (`beam_idx`). Each scan-0 ON hit $(f_0, \dot{f}_0)$ is extrapolated linearly to later ON scan start times within a tolerance $w(t_s) = \text{wiggle\_on} + \lceil |t_s - t_0|\,\text{drift\_tol} / |\Delta f| \rceil$. An event survives only if every ON scan has exactly one matching hit and every OFF scan has zero hits overlapping the widened channel envelope $[\text{lo} - \text{wiggle\_off}, \text{hi} + \text{wiggle\_off}]$. Because the OFF veto checks only channel-interval overlap, an unrelated OFF interferer crossing at a different drift rate vetoes a valid ON track, and non-local RFI combs whose OFF teeth fall below threshold escape rejection.
 
-The `'hdbscan'` method (`HDBSCANEventSearch`, `hyperseti/cadence_cluster.py`) addresses both weaknesses in four stages:
+The `'hdbscan'` method (`HDBSCANEventSearch`, `hyperseti/cadence/cluster.py`) addresses both weaknesses in four stages:
 
 1. Stage 0 ($O(N \log N)$ pre-filtering): projects all hits to the cadence midpoint $t_{\text{cad,mid}}$, prunes zero-drift hits and ON groups spanning fewer than `min_on_scans` scans, and applies a fast sorted-sweep OFF pre-veto before clustering.
 2. Stage 1 (midpoint-frequency track clustering): represents each hit at its own scan midpoint $(t_i, f_i)$ and compares pairs at their shared midpoint $t_m = \frac{1}{2}(t_1 + t_2)$ via
@@ -37,7 +37,7 @@ The `'hdbscan'` method (`HDBSCANEventSearch`, `hyperseti/cadence_cluster.py`) ad
 
 ## 3. Single-scan rule-based screening
 
-Complementing cadence filtering, `hyperseti/screening.py` evaluates declarative YAML rule sets (such as the bundled `gbt_seticore2` ruleset) on individual hit tables, tagging each hit with `screen_pass` and `screen_flags`. Rules combine frequency-band exclusions, drift-rate bounds, spectral-kurtosis limits (`hit_sk`, `blk_sk`), and optional `multibeam_coincidence` checks (`mb_n_beams`, `mb_snr_contrast`) without discarding rows from the underlying database.
+Complementing cadence filtering, `hyperseti/processing/screening/screen.py` evaluates declarative YAML rule sets (such as the bundled `gbt_seticore2` ruleset) on individual hit tables, tagging each hit with `screen_pass` and `screen_flags`. Rules combine frequency-band exclusions, drift-rate bounds, spectral-kurtosis limits (`hit_sk`, `blk_sk`), and optional `multibeam_coincidence` checks (`mb_n_beams`, `mb_snr_contrast`) without discarding rows from the underlying database.
 
 ## 4. Limitations
 

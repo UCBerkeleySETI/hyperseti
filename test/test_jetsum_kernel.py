@@ -8,9 +8,10 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import config_warnings, drift_plan, merge_config, resolve_config
-from hyperseti.data_array import from_metadata
-from hyperseti.dedoppler import drift_grid, drift_offsets
-from hyperseti.gpu import HAS_CUPY, cp, require_jetsum
+from hyperseti.core.data_array import from_metadata
+from hyperseti.processing.dedoppler import drift_grid
+from hyperseti.utils.drift import drift_offsets
+from hyperseti.utils.gpu import HAS_CUPY, cp, require_jetsum
 
 try:
     require_jetsum()
@@ -138,8 +139,8 @@ def test_same_hits_as_ddsk(n_beam, smearing_corr, smearing_as_jetsum):
 @pytest.mark.parametrize('blanked', [False, True])
 def test_combined_filter_matches_smear_corr(blanked, smearing_as_jetsum):
     """The S/N of the best combination is the maximum over hyperseti's filtered planes."""
-    from hyperseti.dedoppler import apply_matched_filter, dedoppler
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler import apply_matched_filter, dedoppler
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     n_boxcar, threshold = 5, 8
     x = crowded_data()
     mask = None
@@ -261,7 +262,7 @@ def test_planes_of_stepwise_use():
 
 @needs_jetsum
 def test_plan_is_reused():
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     d = to_data_array(make_data())
     man = JetsumMan()
     man.init(d, config(n_boxcar=3))
@@ -288,8 +289,8 @@ def test_same_filtered_plane_as_hyperseti(plan, boxcar, smearing_as_jetsum):
     """Trial by trial, jetsum's sums are the dedoppler plane, filtered for smearing and a boxcar (None: unfiltered)."""
     from jetsum import NarrowbandSearch, plan_masks
 
-    from hyperseti.dedoppler import apply_matched_filter, dedoppler
-    from hyperseti.kernels.jetsum_search import search_config
+    from hyperseti.processing.dedoppler import apply_matched_filter, dedoppler
+    from hyperseti.processing.dedoppler.jetsum import search_config
     d = to_data_array(crowded_data())
     cfg = config(plan=plan, max_dd=2.0, apply_smearing_corr=boxcar is not None)
     bank = NarrowbandSearch(search_config(d, cfg)).bank
@@ -347,7 +348,7 @@ def test_hybrid_plan_shares_tracks():
     """The hybrid plan uses shared tracks with exact smearing only, and its trials are jetsum's own."""
     from jetsum import NarrowbandConfig, NarrowbandSearch
 
-    from hyperseti.kernels.jetsum_search import search_config
+    from hyperseti.processing.dedoppler.jetsum import search_config
     needs_shared_tracks()
     d = to_data_array(make_data())
     for plan, smearing, correct, shared in (('hybrid', 'exact', True, True), ('hybrid', 'boxcar', True, False),
@@ -396,7 +397,7 @@ def add_swept_tone(x, chan, shift, snr):
 @needs_jetsum
 def test_hybrid_plan_with_older_jetsum(monkeypatch):
     """Without shared tracks in jetsum, the search still works, and a warning says that it is slower."""
-    from hyperseti.kernels import jetsum_search
+    from hyperseti.processing.dedoppler import jetsum as jetsum_search
     monkeypatch.setattr(jetsum_search, '_can_share_tracks', lambda jetsum: False)
     x = make_data()
     add_signal(x, 8000, 100, 14, width=6)
@@ -505,7 +506,7 @@ def test_lorentzian_search_without_width_1():
 
 @needs_jetsum
 def test_lorentzian_plan_reuse():
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     d = to_data_array(make_data())
     cfg1 = resolve_config(
         'standard', kernel='jetsum', normalize=False, max_dd=2.0,
@@ -529,7 +530,7 @@ def test_lorentzian_plan_reuse():
 @needs_jetsum
 def test_jetsum_execute_uses_valid_mask_with_blanking():
     """Partly blanked stronger drifting tone beats weaker unblanked competing tone when blank_mask is given."""
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     x = np.zeros((N_TIME, 1, 4096), dtype='float32')
     offs = drift_offsets(10, np.arange(N_TIME), N_TIME)
     for t in range(N_TIME):
@@ -551,7 +552,7 @@ def test_jetsum_execute_uses_valid_mask_with_blanking():
 @needs_jetsum
 def test_jetsum_extents_with_blanking_and_boxcar():
     """extents() computes exact trapezoid extents for width > 1 when blank_mask blanks >50% of some channels."""
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     x = np.zeros((N_TIME, 1, 4096), dtype='float32')
     x[:, 0, 2000:2016] = 1.6
     blank = cp.zeros(x.shape, dtype=cp.bool_)
@@ -574,7 +575,7 @@ def test_jetsum_extents_with_blanking_and_boxcar():
 @needs_jetsum
 def test_jetsum_refine_preserves_trial_when_all_below_threshold():
     """Borderline widest-boxcar hits keep their original (trial, snr) if no trial exceeds threshold in refine()."""
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     x = np.zeros((N_TIME, 1, 4096), dtype='float32')
     x[:, 0, 4064:4096] = 4.0
     d = to_data_array(x)
@@ -631,7 +632,7 @@ def exact_lorentzian_snr(man, x, blank, trial, width, channels):
 @pytest.mark.parametrize('rows, lo, hi', [(7, 7800, 8200), (9, 8010, 8060)])
 def test_lorentzian_snr_and_extent_with_blanking(rows, lo, hi):
     """Blanked samples lower neither the S/N of the Lorentzian bank nor the extents of its hits."""
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     x = make_data(seed=3)
     add_lorentzian(x, 8000.0, 0.0, amp=1.4, fwhm=20.0)
     blank = np.zeros(x.shape, dtype=bool)
@@ -669,7 +670,7 @@ def test_lorentzian_needs_recent_jetsum(monkeypatch):
     """jetsum 0.5.0 runs the other searches, but its lack of a Lorentzian bank gives a clear error."""
     import jetsum
 
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     monkeypatch.delattr(jetsum, 'LorentzianPlan')
     require_jetsum()
     with pytest.raises(ImportError, match='lorentzian'):
@@ -679,7 +680,7 @@ def test_lorentzian_needs_recent_jetsum(monkeypatch):
 @needs_jetsum
 def test_lorentzian_narrow_pass_extents_use_unfiltered_track():
     """Unfiltered narrow-pass hits in a Lorentzian search use single-channel extents, not the FWHM=1 kernel."""
-    from hyperseti.kernels.jetsum_search import JetsumMan
+    from hyperseti.processing.dedoppler.jetsum import JetsumMan
     # Pure 1-channel tone at channel 8000 (S/N = 160); FWHM=1 Lorentzian wings would stay > threshold
     # across multiple adjacent channels, whereas the unfiltered track has extent_lower = -1, extent_upper = 1.
     x = np.zeros((N_TIME, 1, N_CHAN), dtype='float32')

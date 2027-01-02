@@ -5,8 +5,8 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import resolve_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY, cp
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY, cp
 
 N_TIME, N_CHAN = 16, 2**15
 TSAMP, FOFF = 18.253611008, -2.7939677238464355

@@ -3,8 +3,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from ..core.data_array import DataArray
 from .kernel_manager import KernelManager, MAX_GRID_YZ, ceil_div
-from ..data_array import DataArray
 
 # Threads per block along frequency
 SMEAR_BLOCK = 256
@@ -371,7 +371,7 @@ def smearing_nchan(dedopp_array: DataArray) -> np.ndarray:
     """Channels a signal drifts during one time sample, per drift trial (int, >= 1).
 
     The time sample is ``attrs['integration_time'] / attrs['n_integration']``, as set
-    by ``hyperseti.dedoppler.dedoppler``.
+    by ``hyperseti.processing.dedoppler.dedoppler``.
 
     Args:
         dedopp_array (DataArray): Dedoppler array with a ``drift_rate`` scale in Hz/s.

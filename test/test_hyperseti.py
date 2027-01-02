@@ -1,11 +1,11 @@
-from hyperseti.data_array import DataArray
-from hyperseti.dedoppler import dedoppler
-from hyperseti.filter import apply_boxcar
-from hyperseti.normalize import normalize
-from hyperseti.hits import hitsearch, merge_hits
+from hyperseti.core.data_array import DataArray
+from hyperseti.processing.dedoppler import dedoppler
+from hyperseti.utils.filter import apply_boxcar
+from hyperseti.processing.preprocess import normalize
+from hyperseti.processing.hitsearch import hitsearch, merge_hits
 from hyperseti.pipeline import find_et, GulpPipeline
 from hyperseti.io import from_fil, from_h5, from_setigen
-from hyperseti.log import set_log_level
+from hyperseti.utils.log import set_log_level
 import cupy as cp
 
 from astropy import units as u
@@ -14,7 +14,7 @@ import pylab as plt
 import numpy as np
 import os
 
-from hyperseti.plotting import imshow_dedopp, imshow_waterfall, overlay_hits
+from hyperseti.viz import imshow_dedopp, imshow_waterfall, overlay_hits
 from hyperseti.test_data import voyager_h5, voyager_yaml, tmp_file, tmp_dir, VOYAGER_CARRIER_IDX
 
 synthetic_fil = tmp_file('synthetic.fil')
@@ -61,23 +61,21 @@ def test_hitsearch():
     print("--- run_pipeline with w/o merge --- ")
     config = {
         'preprocess': {
-            'sk_flag': False,
-            'normalize': False,
+            'flagging': {'enabled': False},
+            'normalize': {'enabled': False},
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 1.0,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': False,
         },
         'hitsearch': {
             'threshold': 100,
-            'min_fdistance': 100
+            'min_fdistance': 100,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
+            'merge_duplicates': False,
         },
-        'pipeline': {
-            'n_boxcar': 5,
-            'merge_boxcar_trials': False
-        }
     }
     darray_copy = DataArray(darray.data.copy(), darray.dims, darray.scales, darray.attrs, units=darray.units)
     pipeline = GulpPipeline(darray, config)
@@ -95,7 +93,7 @@ def test_hitsearch():
     print(merged_hits)
 
     print("--- run_pipeline with merge --- ")
-    config['pipeline']['merge_boxcar_trials'] = True
+    config['hitsearch']['merge_duplicates'] = True
     pipeline2 = GulpPipeline(darray_copy, config)
     hits2 = pipeline2.run()
     hits2
@@ -149,24 +147,22 @@ def test_hitsearch_multi():
 
     config = {
         'preprocess': {
-            'sk_flag': False,
-            'normalize': True,
+            'flagging': {'enabled': False},
+            'normalize': {'enabled': True},
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 1.0,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': True,
         },
         'hitsearch': {
             'threshold': 5,
-            'min_fdistance': 100
+            'min_fdistance': 100,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
+            'iterative_blanking': {'enabled': True, 'max_iter': 2},
+            'merge_duplicates': True,
         },
-        'pipeline': {
-            'n_boxcar': 5,
-            'n_blank': 2,
-            'merge_boxcar_trials': True
-        }
     }
     pipeline = GulpPipeline(darray, config)
     hits = pipeline.run()
@@ -190,27 +186,25 @@ def test_hitsearch_multi():
 def test_find_et():
     config = {
         'preprocess': {
-            'sk_flag': True,
-            'normalize': True,
-            'dc_spike': True,                   # test file has a DC spike at the coarse channel centre
-            'blank_extrema': {'threshold': 10000},
-            'blank_edges': {'n_chan': 16384}
+            'preflag': {'enabled': True, 'edges': {'n_chan': 16384}},
+            'dc_spike': {'enabled': True},                   # test file has a DC spike at the coarse channel centre
+            'flagging': {'enabled': True, 'method': 'sk'},
+            'normalize': {'enabled': True},
+            'blank_extrema': {'enabled': True, 'threshold': 10000},
         },
         'dedoppler': {
             'kernel': 'ddsk',
             'max_dd': 0.5,
-            'min_dd': None,
+            'min_dd': 'auto',
             'apply_smearing_corr': False,
         },
         'hitsearch': {
             'threshold': 30,
-            'min_fdistance': None
+            'min_fdistance': 'auto',
+            'boxcar_search': {'enabled': True, 'n_trials': 2},
+            'iterative_blanking': {'enabled': False},
+            'merge_duplicates': True,
         },
-        'pipeline': {
-            'n_boxcar': 2,
-            'merge_boxcar_trials': True,
-            'n_blank': 1
-        }
     }
 
     et_browser = find_et(voyager_h5, config, gulp_size=2**20)
@@ -234,7 +228,7 @@ def test_find_et():
 
 def test_find_et_cmd_tool():
     try:
-        from hyperseti.findET import cmd_tool
+        from hyperseti.cli.findET import cmd_tool
 
         args = [voyager_h5, 
                 "-o", "hits.csv", 

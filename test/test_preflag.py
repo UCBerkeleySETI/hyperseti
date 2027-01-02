@@ -8,10 +8,10 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import merge_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
-from hyperseti.preflag import (bundled_flag_files, check_ranges, load_flag_file, preflag_ranges,
-                               range_channel_mask)
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
+from hyperseti.processing.preprocess import bundled_flag_files, load_flag_file, preflag_ranges, range_channel_mask
+from hyperseti.processing.preprocess.preflag import check_ranges
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 
@@ -44,7 +44,7 @@ def test_range_channel_mask_overlap(df_hz):
 
 def test_bundled_gbt_list_matches_seticore2_rules():
     """gbt_known_rfi holds exactly the reject: true regions of the gbt_seticore2 screening rules."""
-    from hyperseti.screening import load_rules
+    from hyperseti.processing.screening import load_rules
     assert 'gbt_known_rfi' in bundled_flag_files()
     flags = {(r['f_lo'], r['f_hi']) for r in load_flag_file('gbt_known_rfi')}
     rules = load_rules('gbt_seticore2')
@@ -94,7 +94,7 @@ def test_preflag_config_validation():
 
 
 def test_flow_line_shows_preflag_ranges():
-    from hyperseti.check_config import flow_summary
+    from hyperseti.cli.check_config import flow_summary
     cfg = merge_config({'preprocess': {'preflag': {'file': 'gbt_known_rfi',
                                                    'ranges': [{'f_lo': 1, 'f_hi': 2}]}}})
     assert 'preflag(edges 32, coarse; file gbt_known_rfi; 1 range)' in flow_summary(cfg)
@@ -124,3 +124,9 @@ def test_pipeline_preflag_range_removes_signal(tmp_path):
         hits = hb.hit_table
     assert not (np.abs(hits['channel_idx'] - idx[0]) < 5).any()
     assert (np.abs(hits['channel_idx'] - idx[1]) < 5).any()
+
+
+def test_flag_csv_with_byte_order_mark(tmp_path):
+    path = tmp_path / 'bands.csv'
+    path.write_bytes(b'\xef\xbb\xbff_lo,f_hi,name\n1,2,a\n')
+    assert load_flag_file(path) == [{'f_lo': 1.0, 'f_hi': 2.0, 'name': 'a'}]

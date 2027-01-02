@@ -37,15 +37,15 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from ..data_array import DataArray
-from ..log import get_logger
+from ..core.data_array import DataArray
+from ..utils.log import get_logger
 from ..version import HYPERSETI_VERSION
 from ._atomic import atomic_write
 from .hit_db_schema import get_col_schema, get_schema
 from .load_data import load_data
 
 if TYPE_CHECKING:
-    from ..hit_browser import HitBrowser
+    from ..viz import HitBrowser
 
 logger = get_logger('hyperseti.io.hit_db')
 
@@ -232,7 +232,7 @@ class _HDF5Store:
             try:
                 if h5.id.valid:
                     h5.close()
-            except Exception:
+            except (OSError, RuntimeError):
                 pass
 
     @property
@@ -908,7 +908,7 @@ class HitDatabase(object):
         Raises:
             FileNotFoundError: if no data_array is given and the input file cannot be found.
         """
-        from ..hit_browser import HitBrowser
+        from ..viz import HitBrowser
 
         md = self.get_obs_metadata(obs_id)
         hit_table = self.get_obs(obs_id)
@@ -977,24 +977,3 @@ def convert_hit_database(src: str | os.PathLike, dst: str | os.PathLike, format:
                 logger.warning(f"Observation '{obs_id}' is stored as '{dst_id}' in {dst}")
             ddb._copy_obs(dst_id, sdb.get_obs(obs_id), sdb.get_obs_metadata(obs_id))
     return len(dst_ids)
-
-
-def cmd_convert(args: list[str] | None = None) -> None:
-    """Console entry point ``hyperseti_convert_hitdb``: convert a hit database between layouts."""
-    from argparse import ArgumentParser
-    p = ArgumentParser(description="Copy a hyperseti hit database into another layout (default: HDF5 to "
-                                   "Parquet), keeping every observation's hits and metadata.")
-    p.add_argument('src', help="Source hit database (an HDF5 file or a Parquet directory).")
-    p.add_argument('dst', help="Destination hit database (created if missing).")
-    p.add_argument('--format', choices=('parquet', 'hdf5', 'auto'), default='parquet',
-                   help="Layout of a new destination (default: parquet; auto: from the name).")
-    p.add_argument('--overwrite-obs', action='store_true',
-                   help="Replace observations the destination already holds.")
-    a = p.parse_args(args)
-    n = convert_hit_database(a.src, a.dst, format=a.format, overwrite_obs=a.overwrite_obs)
-    prev_level = logger.level
-    try:
-        logger.level = min(logger.level, get_logger('find_et').level)
-        logger.info(f"Copied {n} observation{'s' if n != 1 else ''} from {a.src} to {a.dst}")
-    finally:
-        logger.level = prev_level

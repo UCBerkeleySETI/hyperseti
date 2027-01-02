@@ -8,7 +8,7 @@ import numpy as np
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.kernels.dedoppler import DedopplerMan
 from hyperseti.kernels.blank_hits import BlankHitsMan
 
@@ -97,9 +97,9 @@ def test_blank_hits_follows_fractional_drift():
     Previously the drift was rounded to whole channels per timestep, so e.g. a 1.4 ch/step
     track was blanked along a 1 ch/step line and its later samples survived.
     """
-    from hyperseti.dedoppler import dedoppler
-    from hyperseti.hits import hitsearch
-    from hyperseti.blanking import blank_hits_gpu
+    from hyperseti.processing.dedoppler import dedoppler
+    from hyperseti.processing.hitsearch import hitsearch
+    from hyperseti.processing.hitsearch import blank_hits_gpu
 
     T, F = 16, 4096
     rng = np.random.default_rng(0)

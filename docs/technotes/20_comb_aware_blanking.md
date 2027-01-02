@@ -10,8 +10,8 @@ Dense radio frequency interference (RFI) combs from navigation satellites and ge
 
 This note is written for `hyperseti` developers and search for extraterrestrial intelligence (SETI) survey analysts configuring searches in RFI-heavy bands. It has three goals:
 
-1. Explain why 1D iterative blanking stalls on L-band frequency combs and introduce a comb-aware Stage 1 blanking and hit-collapsing algorithm (`hyperseti.comb`) that preserves sensitivity to both crossing and same-drift technosignatures.
-2. Specify the Stage 2 post-search pipeline (`hyperseti.classify`) that stitches components across gulps, assigns physics-based Stokes-I morphology labels, and matches components against multi-attribute known-carrier catalogues.
+1. Explain why 1D iterative blanking stalls on L-band frequency combs and introduce a comb-aware Stage 1 blanking and hit-collapsing algorithm (`hyperseti.processing.hitsearch.comb`) that preserves sensitivity to both crossing and same-drift technosignatures.
+2. Specify the Stage 2 post-search pipeline (`hyperseti.processing.classification`) that stitches components across gulps, assigns physics-based Stokes-I morphology labels, and matches components against multi-attribute known-carrier catalogues.
 3. Report benchmarks on Green Bank Telescope (GBT) L-band RFI (`blc43`), clean L-band (`blc44`), X-band Voyager 1 data, and synthetic technosignature injections.
 
 Here, we introduce both implemented stages and summarize their verified performance. On a full 64-coarse-channel GBT L-band RFI scan (`blc43`, 1500–1688 MHz), enabling `hitsearch.comb_blanking` cuts raw hits by 61%, from 17 531 to 6869 hits. It achieves this reduction by harvesting and blanking 103 541 comb teeth across 82 collapsed combs in 26.4 s, versus 20.9 s without comb blanking. On synthetic smeared technosignatures injected into real Global Positioning System (GPS) + Galileo and 100 Hz geostationary comb gulps, 4-pass recall rises from 0/5 to 3/5–4/5 while off-lattice and steady signals at the exact same drift rate survive. On clean L-band data (`blc44`, 1312–1500 MHz), comb blanking triggers zero false combs and Stage 2 produces zero false RFI identifications. On Voyager 1, Stage 1 leaves the sparse ±22.5 kHz sidebands intact and Stage 2 groups all three tones into one `CARRIER_SIDEBANDS` component matched to `VOYAGER_1_XBAND`. Table 1 lists the related `hyperseti` design documents referenced below.
@@ -41,7 +41,7 @@ A second property of real combs complicates naive drift matching. Under the defa
 
 ## 3. Stage 1: comb-aware iterative blanking and hit collapsing
 
-Stage 1 (`hyperseti/comb.py`) runs inside `GulpPipeline.run()` immediately after `hitsearch()` and `merge_hits()` on each blanking pass whenever `hitsearch.comb_blanking.enabled` is true and iterative blanking is active (`max_iter > 1`). It targets dense combs and dense narrowband multi-carrier packs. Sparse multi-tone structures with 2–5 tones – such as Voyager 1's carrier with ±22.5 kHz sidebands, or 2- and 4-tone frequency-shift keying (FSK) signals – are excluded from Stage 1 so they are never blanked as RFI combs and are instead grouped and classified in Stage 2.
+Stage 1 (`hyperseti/processing/hitsearch/comb.py`) runs inside `GulpPipeline.run()` immediately after `hitsearch()` and `merge_hits()` on each blanking pass whenever `hitsearch.comb_blanking.enabled` is true and iterative blanking is active (`max_iter > 1`). It targets dense combs and dense narrowband multi-carrier packs. Sparse multi-tone structures with 2–5 tones – such as Voyager 1's carrier with ±22.5 kHz sidebands, or 2- and 4-tone frequency-shift keying (FSK) signals – are excluded from Stage 1 so they are never blanked as RFI combs and are instead grouped and classified in Stage 2.
 
 ### 3.1 Drift-cluster trigger and log-compressed autocorrelation
 
@@ -109,11 +109,11 @@ All harvested teeth are blanked in one `blank_hits_gpu` call before the next pas
 | `rfi_source`, `rfi_category` | `str` | 2 | Matched known-carrier ID and category (empty string when unmatched) |
 | `rfi_source_confidence` | `float32` | 2 | Multi-attribute match score in $[0, 1]$ (`0.0` when unmatched) |
 
-*Table 2. Hit-table and `HitDatabase` schema columns added by Stage 1 (`hyperseti.comb`) and Stage 2 (`hyperseti.classify`).*
+*Table 2. Hit-table and `HitDatabase` schema columns added by Stage 1 (`hyperseti.processing.hitsearch.comb`) and Stage 2 (`hyperseti.processing.classification`).*
 
 ## 4. Stage 2: component grouping, morphology, and carrier identification
 
-Stage 2 (`hyperseti/classify.py`) runs on CPU over the stitched observation hit table inside `find_et()` (immediately before optional `screening`) and can also be called standalone on saved Parquet or CSV hit tables. It never drops hits; every column is a non-destructive annotation.
+Stage 2 (`hyperseti/processing/classification/classify.py`) runs on CPU over the stitched observation hit table inside `find_et()` (immediately before optional `screening`) and can also be called standalone on saved Parquet or CSV hit tables. It never drops hits; every column is a non-destructive annotation.
 
 ### 4.1 What Stokes-I filterbank spectra can and cannot distinguish
 
@@ -143,7 +143,7 @@ Conversely, nine broad physical morphologies remain separable from dedoppler-spa
 
 ### 4.3 Multi-attribute known-carrier catalogue matching
 
-`identify_rfi_sources()` matches each component against one or more YAML or CSV carrier catalogues (`load_catalog()`), mirroring the design of `hyperseti/rules/*.yaml` and `hyperseti/flags/*.yaml`. Bundled catalogues live in `hyperseti/catalogs/`: `satellites.yaml` (Global Navigation Satellite System (GNSS), geostationary MSS, and LEO constellations, `telescope: null`) and `spacecraft.yaml` (optional deep-space beacon definitions such as `VOYAGER_1_XBAND`). Site-specific catalogues set `telescope: GBT` (or another observatory name or sigproc ID) so rules apply only to matching observations.
+`identify_rfi_sources()` matches each component against one or more YAML or CSV carrier catalogues (`load_catalog()`), mirroring the design of `hyperseti/processing/screening/rules/*.yaml` and `hyperseti/processing/preprocess/flags/*.yaml`. Bundled catalogues live in `hyperseti/processing/classification/catalogs/`: `satellites.yaml` (Global Navigation Satellite System (GNSS), geostationary MSS, and LEO constellations, `telescope: null`) and `spacecraft.yaml` (optional deep-space beacon definitions such as `VOYAGER_1_XBAND`). Site-specific catalogues set `telescope: GBT` (or another observatory name or sigproc ID) so rules apply only to matching observations.
 
 A catalogue entry matches a component only when its frequency span overlaps `[f_lo_mhz, f_hi_mhz]` and every physical constraint specified on the entry is satisfied: `morphology`, `comb_spacing_hz`, `subcarrier_hz`, `drift_abs_min`/`drift_abs_max`, and `sk_min`/`sk_max`. Direct `comb_spacing_hz` matches receive full weight 0.25, whereas integer harmonic multiples $2\text{–}12\times$ receive reduced weight 0.15. This weighting ensures that a direct GPS 1000 Hz match always outranks a $4\times$ harmonic of Galileo's 250 Hz code, while Galileo's 2250 Hz ($9 \times 250\text{ Hz}$) and BeiDou's 1500 Hz ($3 \times 500\text{ Hz}$) harmonics still match cleanly. Because morphology and spacing are enforced alongside frequency, a steady `CW_TONE` sitting inside the 1575.42 MHz GPS L1 band receives `rfi_source = ''` and `rfi_source_confidence = 0.0`. Band-only entries with no physical constraints are capped at confidence 0.30.
 
@@ -204,9 +204,9 @@ Both stages are enabled by default in `DEFAULT_CONFIG` (`hyperseti/config.py` an
 
 Code, catalogues, and automated tests live in the `hyperseti` repository:
 
-- Stage 1 comb blanking: `hyperseti/comb.py`, integrated in `hyperseti/pipeline.py`, tested in `test/test_comb_blanking.py` (6 CPU unit tests and 4 GPU integration tests).
-- Stage 2 grouping, morphology, and carrier matching: `hyperseti/classify.py`, bundled catalogues `hyperseti/catalogs/satellites.yaml` and `hyperseti/catalogs/spacecraft.yaml`, tested in `test/test_classify.py` (6 CPU tests and 1 Voyager 1 GPU test).
-- Schema and configuration support: `hyperseti/config.py`, `hyperseti/config_schema.yml`, `hyperseti/check_config.py`, `hyperseti/io/hit_db_schema.yml`, and `docs/usage/config.ipynb`.
+- Stage 1 comb blanking: `hyperseti/processing/hitsearch/comb.py`, integrated in `hyperseti/pipeline/gulp_pipeline.py`, tested in `test/test_comb_blanking.py` (6 CPU unit tests and 4 GPU integration tests).
+- Stage 2 grouping, morphology, and carrier matching: `hyperseti/processing/classification/classify.py`, bundled catalogues `hyperseti/processing/classification/catalogs/satellites.yaml` and `hyperseti/processing/classification/catalogs/spacecraft.yaml`, tested in `test/test_classify.py` (6 CPU tests and 1 Voyager 1 GPU test).
+- Schema and configuration support: `hyperseti/config/`, `hyperseti/cli/check_config.py`, `hyperseti/io/hit_db_schema.yml`, and `docs/usage/config.ipynb`.
 
 ## 7. Conclusions
 
@@ -214,10 +214,10 @@ Combining drift-cluster-triggered 1D GPU autocorrelation, local-neighbour lattic
 
 Further work would require:
 
-1. Component-span-aware ON/OFF cadence matching in `hyperseti/cadence.py` so collapsed combs whose brightest tooth shifts between scans still veto across a cadence.
+1. Component-span-aware ON/OFF cadence matching in `hyperseti/cadence/` so collapsed combs whose brightest tooth shifts between scans still veto across a cadence.
 2. Optional `screening.py` rule predicates on `signal_class` and `rfi_source` so telescope rule files can filter confirmed RFI classes directly.
 3. Expanded site-specific carrier catalogues (for example, `gbt_carriers.yaml` and Parkes/MeerKAT local combs) validated against multi-band survey observations.
 
 ## Disclosure
 
-This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on `hyperseti/comb.py`, `hyperseti/classify.py`, `hyperseti/catalogs/`, `test/test_comb_blanking.py`, `test/test_classify.py`, and benchmarks run on GBT L-band (`blc43`, `blc44`) and X-band Voyager 1 filterbank observations.
+This technical note was prepared with AI assistance using Gemini Neon under human direction, drawing on `hyperseti/processing/hitsearch/comb.py`, `hyperseti/processing/classification/classify.py`, `hyperseti/processing/classification/catalogs/`, `test/test_comb_blanking.py`, `test/test_classify.py`, and benchmarks run on GBT L-band (`blc43`, `blc44`) and X-band Voyager 1 filterbank observations.

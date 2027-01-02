@@ -22,7 +22,7 @@ Previously, `hit_sk` and `blk_sk` reconstructed raw power from normalized spectr
 
 ## 4. GPU flagging methods, preflag bands, and adaptive DC-spike blanking
 
-Two GPU flagging algorithms now join `sk` in `hyperseti.flagging` and can be combined as a list:
+Two GPU flagging algorithms now join `sk` in `hyperseti.processing.preprocess.flagging` and can be combined as a list:
 
 - `iqrm` (Morello et al. 2022): a locally adaptive interquartile-range outlier test on per-channel $\log_2(\text{SK})$ (both tails) or coefficient of variation (`cv`), vectorized in CuPy to process $10^6$ channels in one pass and verified bit-identical to the reference implementation.
 - `sumthreshold` (Offringa et al. 2010): flags runs of elevated `(time, channel)` residuals above a moving-median bandpass via one CUDA kernel per window size (`hyperseti/kernels/sumthreshold.py`), promoting channels exceeding `max_frac_chan` to the channel mask.

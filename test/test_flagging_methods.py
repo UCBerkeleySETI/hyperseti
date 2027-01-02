@@ -12,11 +12,12 @@ from astropy import units as u
 from astropy.time import Time
 
 from hyperseti.config import DEFAULT_CONFIG, config_warnings, load_config_schema, merge_config
-from hyperseti.data_array import from_metadata
-from hyperseti.flagging import FLAGGING_METHODS, NEEDS_TIME_STEPS
-from hyperseti.flagging.iqrm import channel_statistic, genlags, iqrm, iqrm_mask
-from hyperseti.flagging.sumthreshold import sumthreshold, sumthreshold_mask, sumthreshold_pass_numpy
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.core.data_array import from_metadata
+from hyperseti.processing.preprocess import FLAGGING_METHODS, NEEDS_TIME_STEPS
+from hyperseti.processing.preprocess.flagging.iqrm import channel_statistic, genlags, iqrm, iqrm_mask
+from hyperseti.processing.preprocess.flagging.sumthreshold import (sumthreshold, sumthreshold_mask,
+                                                                   sumthreshold_pass_numpy)
+from hyperseti.utils.gpu import HAS_CUPY
 
 needs_gpu = pytest.mark.skipif(not HAS_CUPY, reason='needs CuPy and a GPU')
 DF, DT = 2.79, 18.0      # Hz, s (N_acc = 2 * 18 * 2.79 = 100)

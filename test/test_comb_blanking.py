@@ -1,4 +1,4 @@
-"""Tests for Stage 1 frequency-comb iterative blanking (hyperseti.comb and GulpPipeline)."""
+"""Tests for Stage 1 frequency-comb iterative blanking (hyperseti.processing.hitsearch.comb and GulpPipeline)."""
 from __future__ import annotations
 
 import numpy as np
@@ -7,18 +7,17 @@ import pytest
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.comb import (
-    COMB_COLUMNS,
+from hyperseti.processing.hitsearch import COMB_COLUMNS, detect_comb_period, harvest_comb_teeth, init_comb_columns
+from hyperseti.processing.hitsearch.comb import (
+    _is_same_comb,
+    coherent_group_labels,
     coherent_group_mask,
-    detect_comb_period,
-    harvest_comb_teeth,
-    init_comb_columns,
     local_lattice_mask,
     temporal_pack_gate,
 )
 from hyperseti.config import merge_config, resolve_config
-from hyperseti.data_array import from_metadata
-from hyperseti.gpu import HAS_CUPY
+from hyperseti.core.data_array import from_metadata
+from hyperseti.utils.gpu import HAS_CUPY
 from hyperseti.io.hit_db import HitDatabase
 
 
@@ -237,6 +236,55 @@ def test_coherent_group_mask_needs_neighbours_with_a_shared_profile():
     # A group smaller than min_size is no pack, however alike its members are
     assert not coherent_group_mask(series[:3], channels[:3], max_gap_ch=1000, min_size=4).any()
     assert len(coherent_group_mask(series[:0], channels[:0], max_gap_ch=1000)) == 0
+
+    # A single non-finite sample excludes only that peak rather than poisoning the entire group
+    series_nan = pack.copy()
+    series_nan[0, 5] = np.nan
+    keep_nan = coherent_group_mask(series_nan, channels[:30], max_gap_ch=1000)
+    assert not keep_nan[0] and keep_nan[1:].all()
+    assert np.all(coherent_group_labels(series_nan, channels[:30], max_gap_ch=1000)[1:] == 0)
+
+
+def test_two_separate_coherent_packs_stay_separate_combs():
+    """Two disjoint coherent non-periodic packs at the same drift rate emit two comb rows, not one."""
+    rng = np.random.default_rng(11)
+    n_chan, df_hz = 262144, 2.7939677238464355
+    pack_a = 10000 + np.cumsum(rng.integers(30, 140, 20))
+    pack_b = 200000 + np.cumsum(rng.integers(30, 140, 20))
+    all_ch = np.r_[pack_a, pack_b]
+    plane = rng.normal(0, 1, (3, 1, n_chan)).astype('float32')
+    plane[1, 0, all_ch] = 60.0
+    data_np = rng.normal(0, 1, (16, 1, n_chan)).astype('float32')
+    burst_a = np.zeros(16); burst_a[2:6] = 20.0
+    burst_b = np.zeros(16); burst_b[10:14] = 20.0
+    data_np[:, 0, pack_a] += burst_a[:, None]
+    data_np[:, 0, pack_b] += burst_b[:, None]
+
+    dedopp = from_metadata(plane, _metadata(df_hz))
+    dedopp.drift_rate = np.array([-0.01, 0.0, 0.01])
+    data = from_metadata(data_np, _metadata(df_hz))
+    hits = pd.DataFrame({
+        'beam_idx': 0, 'driftrate_idx': 1, 'gulp_channel_idx': all_ch, 'snr': 60.0,
+        'f_start': 1550.0 - all_ch * df_hz / 1e6, 'drift_rate': 0.0, 'extent_lower': 0, 'extent_upper': 0,
+    })
+
+    result = harvest_comb_teeth(dedopp, data, hits, threshold=20.0)
+    assert result.n_combs == 2
+    assert len(result.rep_updates) == 2
+    assert len(result.suppressed_indices) == len(all_ch) - 2
+    for upd in result.rep_updates.values():
+        assert int(upd['comb_n_teeth']) == 20
+        assert upd['comb_bw_hz'] < 5000.0
+        assert upd['comb_tcorr'] > 0.8
+
+
+def test_is_same_comb_wide_periodic_spacing_and_zero_guard():
+    """Periodic combs with spacing above max_pack_gap_hz still merge adjoining pass-2 teeth."""
+    prev = {'comb_f_min': 1550.00, 'comb_f_max': 1550.10, 'comb_spacing_hz': 10000.0}
+    assert _is_same_comb(prev, 1550.11, 1550.15, 10000.0, max_gap_hz=5000.0)
+    assert not _is_same_comb(prev, 1550.20, 1550.25, 10000.0, max_gap_hz=5000.0)
+    zero_sp = {'comb_f_min': 1550.00, 'comb_f_max': 1550.10, 'comb_spacing_hz': 0.0}
+    assert not _is_same_comb(zero_sp, 1550.10, 1550.15, 1000.0, max_gap_hz=5000.0)
 
 
 def _metadata(df_hz: float = 2.7939677238464355) -> dict:
@@ -496,3 +544,37 @@ def test_multibeam_comb_isolation():
     assert len(b1) == 1
     assert int(b1.iloc[0]['comb_n_teeth']) == 1
     assert abs(float(b1.iloc[0]['channel_idx']) - c_b1) <= 15
+
+
+def test_comb_representative_survives_a_second_drift_cluster():
+    from hyperseti.processing.hitsearch import harvest_comb_teeth
+
+    rng = np.random.default_rng(1)
+    n_drift, n_chan, df_hz = 41, 65536, 2.7939677
+    teeth = np.round(500 + np.arange(170) * 1000.0 / df_hz).astype(int)
+    plane = rng.normal(0, 1, (n_drift, 1, n_chan)).astype('float32')
+    for didx, amp in ((18, 40), (19, 60), (20, 70), (21, 68), (22, 60), (23, 40)):
+        for offset in (-1, 0, 1):
+            plane[didx, 0, teeth + offset] += amp
+    meta = {'frequency_start': 1550.0 * u.MHz, 'frequency_step': -df_hz * u.Hz,
+            'time_start': Time(60000.0, format='mjd'), 'time_step': 18.25 * u.s,
+            'dims': ('time', 'beam_id', 'frequency')}
+    dedopp = from_metadata(plane, dict(meta))
+    dedopp.drift_rate = np.arange(n_drift) * 0.0102
+    data = from_metadata(rng.normal(0, 1, (16, 1, n_chan)).astype('float32'), dict(meta))
+
+    didx = np.array([19] * 4 + [20] * 4 + [21] * 3 + [22] * 4)
+    channel = teeth[5 + 9 * np.arange(len(didx))]
+    hits = pd.DataFrame({
+        'beam_idx': 0, 'driftrate_idx': didx, 'gulp_channel_idx': channel, 'snr': 60.0,
+        'f_start': 1550.0 - channel * df_hz / 1e6, 'drift_rate': didx * 0.0102,
+        'extent_lower': 2, 'extent_upper': 2,
+    })
+    hits.loc[7, 'snr'] = 100.0
+    result = harvest_comb_teeth(dedopp, data, hits)
+
+    assert result.n_combs == 1 and list(result.rep_updates) == [7]
+    assert result.rep_updates[7]['comb_n_teeth'] > 150
+    assert 7 not in result.suppressed_indices
+    assert len(result.suppressed_indices) == len(set(result.suppressed_indices))
+    assert list(hits.drop(index=result.suppressed_indices).index) == [7]

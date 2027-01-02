@@ -1,4 +1,4 @@
-from hyperseti.hit_browser import HitBrowser
+from hyperseti.viz import HitBrowser
 from hyperseti.io.hit_db import HitDatabase
 from hyperseti.io import from_h5
 import pylab as plt

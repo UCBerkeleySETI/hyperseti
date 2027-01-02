@@ -8,13 +8,12 @@ import pytest
 from astropy import units as u
 
 from hyperseti.config import resolve_config
-from hyperseti.dedoppler import calc_delta_dd, drift_offsets
-from hyperseti.gpu import HAS_CUPY
-from hyperseti.injection import (
-    estimate_noise, inject_signals, injection_recovery, make_background, match_hits,
-    min_eirp, min_flux_density, plot_recovery, recovery_summary, sensitivity,
-    _assign_gulps, _count_lost_to_combs, _draw_slots, _drift_groups, _slot_capacity, _slot_segments,
-)
+from hyperseti.utils.drift import calc_delta_dd, drift_offsets
+from hyperseti.utils.gpu import HAS_CUPY
+from hyperseti.injection import (estimate_noise, inject_signals, injection_recovery, make_background, match_hits,
+                                 min_eirp, min_flux_density, plot_recovery, recovery_summary, sensitivity,
+                                 _assign_gulps, _count_lost_to_combs, _draw_slots, _drift_groups, _slot_capacity,
+                                 _slot_segments)
 
 N_TIME = 16
 
@@ -29,13 +28,23 @@ def _zeros(n_chan=1024, n_beam=1):
 def _config(threshold=10.0, max_dd=0.5, n_boxcar=1):
     """Complete, explicit pipeline config so tests do not depend on defaults."""
     return {
-        'preprocess': {'normalize': True, 'sk_flag': False, 'bandpass': None, 'poly_fit': 0,
-                       'noise': 'std', 'blank_edges': 0, 'blank_extrema': False, 'dc_spike': False,
-                       'blk_sk': False},
-        'dedoppler': {'kernel': 'dedoppler', 'max_dd': max_dd, 'min_dd': None,
+        'preprocess': {
+            'preflag': {'enabled': False},
+            'dc_spike': {'enabled': False},
+            'flagging': {'enabled': False},
+            'normalize': {'enabled': True, 'method': 'std', 'bandpass': {'enabled': False}},
+            'blank_extrema': {'enabled': False},
+            'block_sk': {'enabled': False},
+        },
+        'dedoppler': {'kernel': 'dedoppler', 'max_dd': max_dd, 'min_dd': 'auto',
                       'plan': 'optimal', 'apply_smearing_corr': False},
-        'hitsearch': {'threshold': threshold, 'min_fdistance': None},
-        'pipeline': {'n_boxcar': n_boxcar, 'n_blank': 1, 'merge_boxcar_trials': True},
+        'hitsearch': {
+            'threshold': threshold,
+            'min_fdistance': 'auto',
+            'boxcar_search': {'enabled': n_boxcar > 1, 'n_trials': n_boxcar},
+            'iterative_blanking': {'enabled': False},
+            'merge_duplicates': True,
+        },
     }
 
 
@@ -356,3 +365,77 @@ def test_injection_recovery_with_comb_blanking(drifts):
             assert (hits['comb_n_teeth'] == 1).all()
     assert recovered[False] >= 0.98
     assert recovered[True] >= 0.98
+
+
+def test_inject_into_integer_data():
+    bg = make_background(n_chan=1024, seed=1)
+    bg.data = (bg.data * 50).astype('uint8')
+    original = bg.data.copy()
+    out = inject_signals(bg, {'channel': 100, 'snr': 50}, smear=False)
+    assert out.data.dtype == np.float32
+    assert np.array_equal(bg.data, original)
+    added = out.data - original
+    assert (added[:, 0, 100] > 0).all() and np.count_nonzero(added) == 16
+    with pytest.raises(ValueError, match='in place'):
+        inject_signals(bg, {'channel': 100, 'snr': 50}, inplace=True)
+
+
+def test_inject_signals_mixed_channel_and_f_start():
+    bg = _zeros()
+    f0 = bg.frequency.start.to('MHz').value
+    foff = bg.frequency.step.to('MHz').value
+    signals = [{'channel': 100, 'snr': 40.0},
+               {'f_start': f0 + 300 * foff, 'snr': 40.0},
+               {'f_start': (f0 + 500 * foff) * u.MHz, 'snr': 40.0, 'drift_rate': None}]
+    out, tab = inject_signals(bg, signals, noise_std=1.0, return_table=True)
+    assert np.allclose(tab['channel'], [100, 300, 500])
+    assert np.allclose(tab['drift_rate'], 0.0)
+    for ch in (100, 300, 500):
+        assert np.allclose(out.data[:, 0, ch], 10.0)
+
+
+def test_inject_signals_mixed_width():
+    bg = _zeros()
+    foff_hz = abs(bg.frequency.step.to('Hz').value)
+    signals = [{'channel': 100, 'snr': 40.0},
+               {'channel': 300, 'snr': 40.0, 'width': 4 * foff_hz},
+               {'channel': 500, 'snr': 40.0, 'width_chans': 2.0}]
+    _, tab = inject_signals(bg, signals, noise_std=1.0, return_table=True)
+    assert np.allclose(tab['width_chans'], [0.0, 4.0, 2.0])
+    assert np.allclose(tab['width'], np.array([0.0, 4.0, 2.0]) * foff_hz)
+
+
+def test_inject_signals_row_without_position_or_snr_raises():
+    bg = _zeros()
+    with pytest.raises(ValueError, match=r"'f_start' \(MHz\) or 'channel'.*\[1\]"):
+        inject_signals(bg, [{'channel': 100, 'snr': 10.0}, {'snr': 10.0}], noise_std=1.0)
+    with pytest.raises(ValueError, match=r"'snr'.*\[0\]"):
+        inject_signals(bg, [{'channel': 100}, {'channel': 200, 'snr': 10.0}], noise_std=1.0)
+
+
+@pytest.mark.parametrize('z', [1.0, 1.96, 2.0])
+def test_wilson_brackets_p_at_extremes(z):
+    from hyperseti.injection import _wilson
+
+    n = np.arange(1, 200, dtype='float64')
+    for k in (np.zeros_like(n), n):
+        lo, hi = _wilson(k, n, z)
+        p = k / n
+        assert np.all(lo <= p) and np.all(p <= hi)
+        assert np.all(lo >= 0) and np.all(hi <= 1)
+
+
+def test_plot_recovery_zero_and_full_completeness():
+    n = 49
+    df = pd.DataFrame({
+        'snr': [5] * n + [50] * n,
+        'recovered': [False] * n + [True] * n,
+        'snr_ratio': [np.nan] * n + [1.0] * n,
+        'drift_err': [np.nan] * n + [0.0] * n,
+        'f_mid_err_hz': [np.nan] * n + [0.0] * n,
+    })
+    s = recovery_summary(df, by='snr')
+    assert s.loc[5, 'completeness_lo'] == 0.0
+    assert s.loc[50, 'completeness_hi'] == 1.0
+    fig, ax = plot_recovery(df, x='snr')
+    assert len(ax.lines) >= 1

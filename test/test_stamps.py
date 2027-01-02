@@ -7,7 +7,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
+from hyperseti.core.data_array import from_metadata
 from hyperseti.io import write_stamps, read_stamps, load_data
 
 N_T, N_B, N_F = 8, 3, 256
@@ -112,3 +112,17 @@ def test_stamps_from_file(tmp_path):
     assert 'sky_coord' not in d.attrs
     with pytest.raises(ValueError, match='not a hyperseti stamps'):
         read_stamps(str(h5_path))
+
+
+def test_write_hit_table_handles_nullable_boolean(tmp_path):
+    from hyperseti.io.stamps import _write_hit_table
+
+    df = pd.DataFrame({
+        'snr': [15.0, 20.0],
+        'screen_pass': pd.Series([True, pd.NA], dtype='boolean'),
+        'flag_ok': pd.Series([True, False], dtype='boolean'),
+    })
+    with h5py.File(tmp_path / 'stamps.h5', 'w') as h5:
+        _write_hit_table(h5.create_group('hits'), df)
+        assert np.isnan(h5['hits']['screen_pass'][1])
+        assert h5['hits']['flag_ok'].dtype == np.bool_

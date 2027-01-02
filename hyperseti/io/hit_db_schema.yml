@@ -183,7 +183,7 @@ screen_pass:
   dtype: bool
   mandatory: false
 screen_flags:
-  description: Bitmask of failed screening checks (see hyperseti.screening.SCREEN_FLAGS)
+  description: Bitmask of failed screening checks (see hyperseti.processing.screening.SCREEN_FLAGS)
   dtype: int32
   mandatory: false
 mb_n_beams:

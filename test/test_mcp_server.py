@@ -14,7 +14,7 @@ pytest.importorskip('mcp')
 import anyio  # noqa: E402  (installed with mcp)
 from mcp import Client  # noqa: E402
 
-from hyperseti.gpu import HAS_CUPY  # noqa: E402
+from hyperseti.utils.gpu import HAS_CUPY  # noqa: E402
 from hyperseti.mcp_server import _check_output, mcp  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -687,7 +687,7 @@ def test_run_search_checks_outputs_before_searching(tmp_path, monkeypatch):
 
     def _no_search(*args, **kwargs):
         raise AssertionError('searched before checking the outputs')
-    monkeypatch.setattr('hyperseti.pipeline.search_gulps', _no_search)
+    monkeypatch.setattr('hyperseti.pipeline.workers.search_gulps', _no_search)
     res = call('run_search', path=data, overrides=SEARCH, output_path=db)
     assert res.is_error and 'already holds' in res.content[0].text
     res = call('run_search', path=data, overrides=SEARCH, output_path=str(tmp_path / 'r.csv'),
@@ -736,3 +736,54 @@ def test_search_cadence_keeps_other_observations(tmp_path):
         assert res['n_events'] == 1
         with HitDatabase(db_out) as db:
             assert set(db.list_obs()) == {'earlier', 'on.h5', 'off.h5'}
+
+
+def test_mcp_server_fixes(tmp_path, monkeypatch):
+    import asyncio
+    import numpy as np
+    import pandas as pd
+    from hyperseti import mcp_server
+    from hyperseti.thirdparty.sigproc import to_sigproc_keyword
+
+    monkeypatch.setenv('HYPERSETI_MCP_ROOTS', str(tmp_path))
+
+    df = pd.DataFrame({
+        'snr': [10.0, 20.0, 30.0],
+        'screen_pass': pd.Series([True, False, pd.NA], dtype='boolean'),
+    })
+    summ = mcp_server._summarize_hits(df)
+    assert summ['screen_pass'] == {'pass': 1, 'fail': 1}
+
+    df_nan = pd.DataFrame({'snr': [10.0, 20.0], 'screen_pass': [True, np.nan]})
+    assert mcp_server._summarize_hits(df_nan)['screen_pass'] == {'pass': 1, 'fail': 0}
+
+    csv_out = tmp_path / 'saved.csv'
+    df_with_idx = pd.DataFrame({'hit_index': [5, 9], 'snr': [20.0, 10.0], 'f_start': [1420.1, 1420.2]})
+    mcp_server._save_hit_table(df_with_idx, str(csv_out), overwrite=True)
+    reloaded = pd.read_csv(csv_out)
+    assert 'hit_index' not in reloaded.columns
+    reindexed = mcp_server._with_hit_index(df_with_idx)
+    assert reindexed['hit_index'].tolist() == [0, 1]
+
+    fil = tmp_path / 'spec.fil'
+    hdr = (
+        to_sigproc_keyword('HEADER_START')
+        + to_sigproc_keyword('nchans', 64)
+        + to_sigproc_keyword('nifs', 1)
+        + to_sigproc_keyword('nbits', 32)
+        + to_sigproc_keyword('fch1', 1420.0)
+        + to_sigproc_keyword('foff', -0.01)
+        + to_sigproc_keyword('tstart', 59046.0)
+        + to_sigproc_keyword('tsamp', 1.0)
+        + to_sigproc_keyword('HEADER_END')
+    )
+    fil.write_bytes(hdr + np.ones((4, 1, 64), dtype='<f4').tobytes())
+    with pytest.raises(ValueError, match='outside the band'):
+        asyncio.run(mcp_server.plot_spectrum(str(fil), f_min_mhz=1500.0))
+
+    if HAS_CUPY:
+        import cupy as cp
+        monkeypatch.setattr(cp.cuda.runtime, 'getDeviceCount',
+                            lambda: (_ for _ in ()).throw(cp.cuda.runtime.CUDARuntimeError(100)))
+        st = mcp_server.hyperseti_status()
+        assert st['gpu_search_available'] is False and st['gpus'] == []

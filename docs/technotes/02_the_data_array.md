@@ -5,7 +5,7 @@
 The central data structure used in hyperseti is the `DataArray`. It is returned when loading data (fil or h5), and internally. For example:
 
 ```python
-from hyperseti.data_array import from_h5
+from hyperseti.core.data_array import from_h5
 darr = from_h5('voyager_data.h5')
 ```
 If you inspect this in jupyter you will see:

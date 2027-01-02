@@ -1,6 +1,6 @@
 import cupy as cp
-from hyperseti.utils import attach_gpu_device, timeme
-from hyperseti.log import get_logger
+from hyperseti.utils.timing import attach_gpu_device, timeme
+from hyperseti.utils.log import get_logger
 
 @timeme
 def time_this_fn():

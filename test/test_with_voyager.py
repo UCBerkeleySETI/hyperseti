@@ -12,8 +12,8 @@ import shutil
 import logbook
 import numpy as np
 from hyperseti import find_et
-from hyperseti.log import update_levels, get_logger
-from hyperseti.utils import time_logger
+from hyperseti.utils.log import update_levels, get_logger
+from hyperseti.utils.timing import time_logger
 from hyperseti.io.hit_db import HitDatabase
 
 from hyperseti.test_data import voyager_h5, tmp_file, VOYAGER_CARRIER_IDX
@@ -27,25 +27,23 @@ def test_with_voyager():
 
         config = {
             'preprocess': {
-                'sk_flag': True,
-                'normalize': True,
-                'blank_edges': {'n_chan': 32}
+                'preflag': {'enabled': True, 'edges': {'n_chan': 32}},
+                'flagging': {'enabled': True, 'method': 'sk'},
+                'normalize': {'enabled': True},
             },
             'dedoppler': {
                 'kernel': 'ddsk',
                 'max_dd': 5.0,
-                'min_dd': None,
+                'min_dd': 'auto',
                 'apply_smearing_corr': False,
                 'plan': 'stepped'
             },
             'hitsearch': {
                 'threshold': 100,
-                'min_fdistance': None
+                'min_fdistance': 'auto',
+                'boxcar_search': {'enabled': True, 'n_trials': 10},
+                'merge_duplicates': True,
             },
-            'pipeline': {
-                'n_boxcar': 10,
-                'merge_boxcar_trials': True
-            }
         }
 
         hit_browser = find_et(voyager_h5, config, 
@@ -82,8 +80,8 @@ def test_with_voyager():
             print("Observed drift rate = {}, should be negative.".format(drate))
             assert drate <= 0.0
 
-        # Second iteration -- use blank_hits dict
-        config['pipeline']['blank_hits'] = {'n_blank': 2, 'padding': 10}
+        # Second iteration -- use iterative_blanking dict
+        config['hitsearch']['iterative_blanking'] = {'enabled': True, 'max_iter': 2, 'padding': 10}
 
         hit_browser = find_et(voyager_h5, config, 
                         gulp_size=2**18,  # Note: intentionally smaller than 2**20 to test slice offset
@@ -96,7 +94,7 @@ def test_with_voyager():
         print(dframe[['f_start', 'snr', 'channel_idx', 'gulp_channel_idx', 'drift_rate', 'extent_lower', 'extent_upper']])
 
         # Third time -- add in poly fit
-        config['preprocess']['poly_fit'] = 5
+        config['preprocess']['normalize']['bandpass'] = {'enabled': True, 'method': 'poly', 'poly': {'order': 5}}
         hit_browser = find_et(voyager_h5, config, 
                         gulp_size=2**18,  # Note: intentionally smaller than 2**20 to test slice offset
                         filename_out=tmp_file('./test_voyager_hits.csv'),
@@ -112,7 +110,7 @@ def test_with_voyager():
 
         # Print memory managers
         config['dedoppler']['apply_smearing_corr'] = True
-        config['pipeline']['n_boxcar'] = 1
+        config['hitsearch']['boxcar_search'] = {'enabled': False}
         logger = get_logger('find_et', 'debug')
         hit_browser = find_et(voyager_h5, config, 
                         gulp_size=2**18,  # Note: intentionally smaller than 2**20 to test slice offset

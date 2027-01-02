@@ -96,7 +96,6 @@ class SignalExtentMan(KernelManager):
             alloc = max(N_hits, 1)
             for key in ('didx', 'bidx', 'gidx', 'edge_l', 'edge_u'):
                 self.workspace[key] = cp.empty(alloc, dtype=cp.int32)
-            self.workspace['_dummy_i32'] = cp.ones(1, dtype=cp.int32)
             self.N_hits = alloc
         n_grid = ceil_div(max(N_hits, 1), EXTENT_BLOCK)
         self._grid = (int(n_grid), 1, 1)

@@ -14,10 +14,10 @@ import pandas as pd
 from astropy import units as u
 from astropy.time import Time
 
-from hyperseti.data_array import from_metadata
-from hyperseti.dedoppler import dedoppler
-from hyperseti.hits import hitsearch, merge_hits
-from hyperseti.blanking import blank_hits_gpu
+from hyperseti.core.data_array import from_metadata
+from hyperseti.processing.dedoppler import dedoppler
+from hyperseti.processing.hitsearch import hitsearch, merge_hits
+from hyperseti.processing.hitsearch import blank_hits_gpu
 from hyperseti.kernels.dedoppler import DedopplerMan
 from hyperseti.kernels.peak_finder import PeakFinderMan
 from hyperseti.kernels.smear_corr import SmearCorrMan, apply_smear_corr
@@ -89,9 +89,11 @@ def test_hitsearch_finds_hits_in_all_beams():
     dd = dedoppler(_make_array(data), max_dd=1.0, plan='optimal')
 
     dd.data[:] = 0
+    empty = hitsearch(dd, threshold=20, min_fdistance=8)
+    assert isinstance(empty, pd.DataFrame) and len(empty) == 0
+
     dd.data[5, 1, 1000] = 50.0
     hits = hitsearch(dd, threshold=20, min_fdistance=8)
-    assert hits is not None
     assert hits[['beam_idx', 'gulp_channel_idx']].values.tolist() == [[1, 1000]]
 
     dd.data[3, 0, 3000] = 40.0

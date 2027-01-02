@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from astropy.time import Time
 
 from hyperseti import HitDatabase, find_et
-from hyperseti.io import load_config
+from hyperseti.config import load_config
 
 fpath = '/datag/collate_mb/PKS_0620_2020-06-11T11:00'
 config_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'parkes_uwl.yaml')

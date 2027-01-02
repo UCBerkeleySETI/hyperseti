@@ -24,7 +24,7 @@ from astropy.coordinates import Angle
 from astropy.utils.data import conf, download_file
 from astropy.config.paths import get_cache_dir
 
-from hyperseti.log import get_logger
+from hyperseti.utils.log import get_logger
 from hyperseti.thirdparty import sigproc
 
 logger = get_logger('hyperseti.test_data', 'info')
