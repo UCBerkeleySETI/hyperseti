@@ -91,10 +91,12 @@ again. In the example below, blanking the brightest hit reveals the weaker hits 
 
 ![Iterative-blanking](https://user-images.githubusercontent.com/713251/227689177-42e81c48-53cc-4eb9-a8f9-4cea8ce37f2e.png)
 
-Iterative blanking is on by default in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 4, padding: 8}`), where `max_iter` is the
+Iterative blanking is on by default in `DEFAULT_CONFIG` (`hitsearch.iterative_blanking: {enabled: true, max_iter: 16, padding: 8}`), where `max_iter` is the
 maximum number of search iterations and `padding` is the number of extra channels blanked either side of each hit's drift path,
 beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
 Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.
+Most gulps need only a few iterations. In crowded ones `max_iter` may be reached while hits are still being found, and weaker
+signals there may be missing: hyperseti then logs a warning with the number of gulps.
 
 ## Comb-aware blanking and classification
 

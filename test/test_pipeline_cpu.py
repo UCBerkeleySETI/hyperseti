@@ -454,7 +454,7 @@ def test_find_et_batch_and_cli(tmp_path):
         assert isinstance(saved['hitsearch']['min_fdistance'], int)
         assert isinstance(saved['pipeline']['gulp_size'], int)
         assert isinstance(saved['pipeline']['n_overlap'], int)
-        assert saved['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+        assert saved['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 16, 'padding': 8}
 
     dat = tmp_path / 'one.dat'
     cmd_tool([files[0], '--max-dd', '1', '--threshold', '30', '-o', str(dat), '--log-config', '-q'])

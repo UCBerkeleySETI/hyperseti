@@ -96,5 +96,5 @@ def comb_blanking_active(config: dict) -> bool:
     return (
         bool(hs_conf.get('comb_blanking', {}).get('enabled', False))
         and bool(ib_conf.get('enabled', False))
-        and int(ib_conf.get('max_iter', 4)) > 1
+        and int(ib_conf.get('max_iter', 16)) > 1
     )

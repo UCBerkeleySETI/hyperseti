@@ -10,7 +10,7 @@ from ...core.data_array import DataArray
 from ...utils.cutout import normalize_cutout
 from ...utils.gpu import array_module, to_numpy
 from ...utils.log import get_logger
-from ...utils.stats import robust_stats
+from ...utils.stats import MAD_TO_STD, n_accumulations, robust_stats
 from .bandpass import moving_average_bandpass, moving_median_bandpass
 
 logger = get_logger('hyperseti.normalize')
@@ -37,6 +37,51 @@ def _mean_above_median(level: float, spread: float) -> float:
     return spread * spread / (3.0 * level) if 0 < spread < level else 0.0
 
 
+# Blocks used to find the noise of the quiet parts of a gulp. They are small to fit between interfering signals.
+# With 1024 samples each, such a low quantile of them lies about 8% below the noise, within a noise_cap of 1.1;
+# data with few time steps need wider blocks for that.
+_QUIET_BLOCK_CHANNELS = 64
+_QUIET_BLOCK_SAMPLES = 1024
+_QUIET_MIN_BLOCKS = 64
+_QUIET_QUANTILE = 0.02
+
+
+def _limit_spread(rel: np.ndarray | cupy.ndarray, spread: float, radiometer: float, noise_cap: float) -> float:
+    """Noise spread of a gulp, limited to ``noise_cap`` times that of its quiet parts.
+
+    One spread is used for a whole gulp. Where interference fills much of the gulp it raises even the median
+    absolute deviation, by up to 3 times in GBT L-band data, and lowers the S/N of every signal by as much.
+    The noise itself is found in the quietest short blocks of channels.
+
+    The limit is never below the radiometer value, so blocks that are quiet for another reason (such as lost
+    data) do not raise the S/N. The blocks in turn protect data whose noise is above the radiometer value
+    throughout, such as a single polarization, for which N_acc is half of what ``n_accumulations`` gives.
+
+    Args:
+        rel (np.ndarray or cp.ndarray): Unflagged data divided by the bandpass, shape (time, channel).
+        spread (float): Spread of all of ``rel``.
+        radiometer (float): Spread expected from the radiometer equation, 1 / sqrt(N_acc).
+        noise_cap (float): Largest spread, relative to that of the quiet parts.
+
+    Returns:
+        float: The limited spread; ``spread`` itself if there are too few channels to tell.
+    """
+    if not spread > noise_cap * radiometer:     # the limit cannot be lower than this: nothing to measure
+        return spread
+    n_time, n_chan = rel.shape
+    width = max(_QUIET_BLOCK_CHANNELS, -(-_QUIET_BLOCK_SAMPLES // n_time))
+    n_block = n_chan // width
+    if n_block < _QUIET_MIN_BLOCKS:
+        return spread
+    xp = array_module(rel)
+    blocks = rel[:, :n_block * width].reshape(n_time, n_block, width)
+    blocks = blocks.transpose(1, 0, 2).reshape(n_block, -1)
+    centre = xp.median(blocks, axis=1, keepdims=True)
+    block_spread = MAD_TO_STD * to_numpy(xp.median(xp.abs(blocks - centre), axis=1))
+    quiet = float(np.quantile(block_spread, _QUIET_QUANTILE))
+    return min(spread, noise_cap * max(quiet, radiometer))
+
+
 _GPU_FUSED_KERNELS = None
 
 
@@ -61,7 +106,8 @@ def _get_gpu_fused_kernels():
 def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = None,
               poly_fit: int = 0, bandpass: str | None = None, bandpass_n_points: int = 10000,
               bandpass_window: int | None = None, noise: str = 'mad',
-              bandpass_n_iter: int = 3, bandpass_clip_sigma: float = 5.0) -> DataArray:
+              bandpass_n_iter: int = 3, bandpass_clip_sigma: float = 5.0,
+              noise_cap: float | None = 1.1) -> DataArray:
     """Apply normalization (on GPU for CuPy arrays, or CPU for NumPy arrays).
 
     Converts data into units of S/N: normalized = (data - level(f)) / scale(f) - time_offset(t).
@@ -102,6 +148,10 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
         bandpass_n_iter (int): for 'moving_average', number of sigma-clipping passes.
         bandpass_clip_sigma (float): for 'moving_average', clipping threshold in robust
             standard deviations.
+        noise_cap (float or None): for 'moving_average' and 'moving_median' with 'mad', the
+            largest noise scale of a gulp relative to that of its quiet parts, which keeps
+            crowded interference from lowering the S/N of everything else (_limit_spread).
+            None means no limit.
 
     Returns:
         DataArray: the same data_array, normalized in place.
@@ -235,6 +285,12 @@ def normalize(data_array: DataArray, mask: np.ndarray | cupy.ndarray | None = No
             if spread_val == 0.0 or not np.isfinite(spread_val):
                 logger.warning("normalize: zero noise estimate, leaving data unscaled")
                 spread_val = 1.0
+            elif noise == 'mad' and noise_cap is not None:
+                limited = _limit_spread(unflagged_rel, spread_val, n_accumulations(data_array) ** -0.5,
+                                        float(noise_cap))
+                if limited < spread_val:
+                    logger.debug(f"normalize: noise of beam {ii} limited from {spread_val:.4f} to {limited:.4f}")
+                    spread_val = limited
             if noise == 'mad':
                 centre_val += _mean_above_median(1.0 + centre_val, spread_val)      # rel has a level of 1
 

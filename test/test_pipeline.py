@@ -307,3 +307,20 @@ def test_bug16_cadence_and_tsdat_and_negative_max_dd(tmp_path):
 if __name__ == "__main__":
     test_pipeline()
     test_pipeline_to_db()
+
+@pytest.mark.parametrize('max_iter, unfinished', [(2, True), (16, False)])
+def test_warning_when_blanking_iterations_run_out(max_iter, unfinished):
+    """Tones closer than min_fdistance are found one per iteration; stopping before the last must be reported."""
+    import logbook
+    x = _chi2(F=16384, seed=21)
+    for k in range(4):
+        x[:, 0, 8000 + 60 * k] += 100.0 - 10 * k
+    cfg = {
+        'dedoppler': {'max_dd': 1.0},
+        'hitsearch': {'threshold': 20, 'min_fdistance': 1000, 'comb_blanking': False,
+                      'iterative_blanking': {'enabled': True, 'max_iter': max_iter}},
+    }
+    with logbook.TestHandler() as log:
+        hits = find_et(_synth_da(x), cfg, gulp_size=16384).hit_table
+    assert len(hits) == (2 if unfinished else 4)
+    assert any('blanking iterations' in m for m in log.formatted_records) == unfinished

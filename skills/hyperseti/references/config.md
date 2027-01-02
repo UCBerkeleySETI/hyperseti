@@ -86,6 +86,7 @@ and `screening`; for other names it keeps the configured value. To set any other
 | `flagging.sumthreshold.window_size`, `max_frac_chan` | `auto`, 0.5 | Moving-median bandpass window; flag a channel above this fraction of flagged samples |
 | `normalize.enabled` | true | Convert to S/N units |
 | `normalize.method` | `mad` | Noise estimator: `mad` (median, 1.4826 × MAD) or `std` |
+| `normalize.noise_cap` | 1.1 | Most the noise scale of a gulp may exceed that of its quiet parts, so that crowded interference does not lower all S/N (null: no limit; for `mad` with a moving bandpass) |
 | `normalize.bandpass.enabled` | true | Flatten the bandpass (false: a constant level per gulp) |
 | `normalize.bandpass.method` | `moving_median` | `moving_median`, `moving_average`, or `poly` |
 | `...bandpass.moving_median.n_points`, `window_size` | 10000, `auto` | Samples per window; window = ceil(n_points / n_time) channels |
@@ -116,7 +117,7 @@ and `screening`; for other names it keeps the configured value. To set any other
 | `threshold` | 20.0 | Minimum S/N |
 | `min_fdistance` | `auto` | Minimum channel spacing between hits; `auto` means `ceil(1.25 × channels spanned at max_dd)` |
 | `merge_duplicates` | true | Merge hits of one signal found by several boxcars or blanking passes |
-| `iterative_blanking.enabled`, `max_iter`, `padding` | true, 4, 8 | Blank found hits and search again |
+| `iterative_blanking.enabled`, `max_iter`, `padding` | true, 16, 8 | Blank found hits and search again, until nothing new is found or `max_iter` is reached |
 | `comb_blanking.enabled`, `min_cluster_hits`, `drift_tol_steps`, `padding` | true, 4, 1, 3 | Detect same-drift frequency combs and dense multi-carrier RFI packs, blank all member teeth in one pass, and collapse each comb into one hit |
 | `comb_blanking.max_tooth_extent`, `max_blank_frac` | 48, 0.35 | Max half-width (channels) blanked per comb tooth; max fraction of gulp pixels blanked by comb blanking |
 | `comb_blanking.sk_gate`, `z_mod_gate`, `max_pack_gap_hz`, `min_pack_coherence` | 4.0, 3.0, 5000.0, 0.4 | Non-periodic dense pack gates: steady-ETI path-SK exemption, temporal-template projection, max inter-tooth gap (Hz), and min median inter-tooth time-profile correlation |

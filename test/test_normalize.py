@@ -606,3 +606,40 @@ if __name__== "__main__":
     test_normalize_mask()
 
 
+
+
+def _crowded_noise(n_acc, n_chan=1 << 17, crowded=0.7):
+    """Noise power in which a share of the channels, in groups with quiet gaps, varies three times as much."""
+    rng = np.random.default_rng(3)
+    x = rng.standard_gamma(n_acc, (16, 1, n_chan)).astype('float32') / n_acc
+    busy = np.arange(n_chan) % 1024 < crowded * 1024
+    x[..., busy] += rng.normal(0, 3 / np.sqrt(n_acc), (16, 1, int(busy.sum()))).astype('float32')
+    return x, busy
+
+
+@pytest.mark.parametrize('xp', [np, cp])
+def test_noise_cap_keeps_noise_scale_of_crowded_gulp(xp):
+    """Interference in most of a gulp must not raise the noise scale, which would lower the S/N of everything else."""
+    n_acc = 102
+    x, busy = _crowded_noise(n_acc)
+    std = {}
+    for noise_cap in (None, 1.1):
+        d = create_data_array(x.copy())
+        d.data = xp.asarray(x.copy())
+        d.time.val_step, d.frequency.val_step = n_acc / 2, 1.0      # n_accumulations() = 2 * tsamp * foff
+        std[noise_cap] = float(normalize(d, bandpass='moving_median', noise='mad', noise_cap=noise_cap).data[..., ~busy].std())
+    assert std[None] < 0.6                  # quiet channels, in units of the noise scale: should be 1
+    assert 0.9 < std[1.1] < 1.1
+
+
+@pytest.mark.parametrize('n_time', [4, 16])
+@pytest.mark.parametrize('n_acc, factor', [(102, 1), (102, 2), (10, 1)])
+def test_noise_cap_leaves_uniform_noise_alone(n_acc, factor, n_time):
+    """Without crowding nothing changes, also if the noise is above the radiometer value (one polarization: factor 2)."""
+    x = np.random.default_rng(4).standard_gamma(n_acc, (n_time, 1, 1 << 17)).astype('float32')
+    out = []
+    for noise_cap in (None, 1.1):
+        d = create_data_array(x.copy())
+        d.time.val_step, d.frequency.val_step = factor * n_acc / 2, 1.0
+        out.append(cp.asnumpy(normalize(d, bandpass='moving_median', noise='mad', noise_cap=noise_cap).data))
+    np.testing.assert_array_equal(*out)

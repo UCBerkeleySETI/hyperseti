@@ -1127,6 +1127,17 @@ def harvest_comb_teeth(
             _count_drifts(drift_history, beam_int, didxs)
             continue
 
+        # No comb can be blanked once the budget is spent, so do not look for any. In crowded gulps that is
+        # the case for most iterations, and the analysis below would take as long as the search itself.
+        cur_blank_frac = 0.0 if blank_mask is None else float(to_numpy(blank_mask[:, beam_int, :].mean()))
+        if cur_blank_frac >= float(max_blank_frac):
+            logger.debug(
+                f"comb_blanking: beam={beam_int} skipped "
+                f"(blank_frac={cur_blank_frac:.2f} >= max_blank_frac={max_blank_frac:.2f})"
+            )
+            _count_drifts(drift_history, beam_int, didxs)
+            continue
+
         hist_b = drift_history.get(beam_int, {}) if drift_history is not None else {}
         selected_cands = _select_beam_candidates(b_pos, didxs, all_ext_span, hist_b, n_dopp, min_cl, tol_d)
         if not selected_cands:
@@ -1145,7 +1156,6 @@ def harvest_comb_teeth(
         ]
         per_list = _detect_comb_period_batch(xp.stack(rows_list, axis=0), df_abs)
 
-        cur_blank_frac: float | None = 0.0 if blank_mask is None else None
         iter_combs: list[tuple[np.ndarray, float]] = []
 
         for (d0, cl_pos, med_ext, lo_d, hi_d), row_gpu, per in zip(selected_cands, rows_list, per_list):
@@ -1183,8 +1193,6 @@ def harvest_comb_teeth(
                 tooth_df['extent_lower'] = el
                 tooth_df['extent_upper'] = eu
 
-                if cur_blank_frac is None:
-                    cur_blank_frac = float(to_numpy(blank_mask[:, beam_int, :].mean()))
                 rem_frac = max(0.0, float(max_blank_frac) - cur_blank_frac)
                 if rem_frac <= 0.0:
                     logger.debug(

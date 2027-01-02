@@ -116,6 +116,7 @@ class GulpPipeline(object):
         self._peaks_last_iter = None
         self._skipped_beams: set[int] = set()
         self._comb_drift_history: dict[int, dict[int, int]] = {}
+        self.unfinished = False     # True if the last blanking iteration allowed still found new hits
         self._preflag_mask = None
         self._flag_mask = None
 
@@ -233,6 +234,7 @@ class GulpPipeline(object):
             bandpass_n_points=block.get('n_points', 10000),
             bandpass_window=none_if_auto(block.get('window_size')),
             noise=conf.get('method', 'mad'),
+            noise_cap=conf.get('noise_cap'),
             bandpass_n_iter=int(block.get('n_iter', 3)),
             bandpass_clip_sigma=float(block.get('clip_sigma', 5.0)),
         )
@@ -411,12 +413,13 @@ class GulpPipeline(object):
         t0 = time.time()
         hs_conf = self.config['hitsearch']
         ib_conf = hs_conf.get('iterative_blanking', {})
-        n_blank = int(ib_conf.get('max_iter', 4)) if ib_conf.get('enabled', False) else 1
+        n_blank = int(ib_conf.get('max_iter', 16)) if ib_conf.get('enabled', False) else 1
         merge = bool(hs_conf.get('merge_duplicates', True))
         comb_enabled = comb_blanking_active(self.config)
 
         self._blank_mask = None
         self._comb_drift_history = {}
+        self.unfinished = False
         self.peaks = _empty_peaks_table(sk_col=_has_ddsk(self.config), comb_cols=comb_enabled)
 
         self.preprocess()
@@ -435,6 +438,7 @@ class GulpPipeline(object):
                 comb_teeth = self._harvest_combs(progress) if comb_enabled else None
 
                 if iteration == n_blank:
+                    self.unfinished = n_blank > 1 and len(new_hits) > 0
                     break
                 if len(new_hits) == 0:
                     log_hitsearch.info(f"{progress}: no new hits, stopping")

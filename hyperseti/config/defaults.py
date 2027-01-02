@@ -78,6 +78,7 @@ DEFAULT_CONFIG: dict = {
         'normalize': {
             'enabled': True,             # Convert to S/N units
             'method': 'mad',             # 'mad' or 'std'
+            'noise_cap': 1.1,            # Largest noise scale, relative to the quiet parts of the gulp (None: no limit)
             'bandpass': {
                 'enabled': True,         # False: constant level
                 'method': 'moving_median',
@@ -135,7 +136,7 @@ DEFAULT_CONFIG: dict = {
         'merge_duplicates': True,
         'iterative_blanking': {
             'enabled': True,
-            'max_iter': 4,
+            'max_iter': 16,              # Most gulps stop earlier, when a round finds nothing new
             'padding': 8,
         },
         'comb_blanking': {

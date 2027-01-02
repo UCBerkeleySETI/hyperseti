@@ -683,7 +683,7 @@ def test_blanking_warnings():
     ({'blank_hits': True, 'n_blank': 8}, (True, 8, 8)),
     ({'blank_hits': {'padding': 4}, 'n_blank': 6}, (True, 6, 4)),
     ({'blank_hits': {'n_blank': 3, 'padding': 4}, 'n_blank': 6}, (True, 3, 4)),
-    ({'blank_hits': False, 'n_blank': 8}, (False, 4, 8)),
+    ({'blank_hits': False, 'n_blank': 8}, (False, 16, 8)),
     ({'n_blank': 1}, (False, 1, 8)),
 ])
 def test_legacy_blank_hits_with_n_blank(pipeline, expected):
@@ -746,7 +746,7 @@ def test_merge_config_defaults_and_overrides():
     assert cfg['preprocess']['normalize']['method'] == 'mad'
     assert cfg['pipeline']['n_overlap'] == 'auto'
     assert cfg['pipeline']['gulp_size'] == 'auto'
-    assert cfg['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+    assert cfg['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 16, 'padding': 8}
     with pytest.warns(DeprecationWarning):
         poly_cfg = merge_config({'preprocess': {'poly_fit': 5}})
     assert poly_cfg['preprocess']['normalize']['bandpass']['method'] == 'poly'
@@ -835,7 +835,7 @@ def test_resolve_runtime_config_fills_effective_defaults():
     assert isinstance(full['hitsearch']['min_fdistance'], int) and full['hitsearch']['min_fdistance'] > 0
     assert full['pipeline']['gulp_size'] == 2**16
     assert full['pipeline']['n_overlap'] == 512
-    assert full['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+    assert full['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 16, 'padding': 8}
 
     validate_config(full)
     dumped = yaml.safe_dump(full, sort_keys=False)

@@ -578,3 +578,32 @@ def test_comb_representative_survives_a_second_drift_cluster():
     assert 7 not in result.suppressed_indices
     assert len(result.suppressed_indices) == len(set(result.suppressed_indices))
     assert list(hits.drop(index=result.suppressed_indices).index) == [7]
+
+
+def test_comb_analysis_is_skipped_once_the_blanking_budget_is_spent():
+    """No comb can be blanked beyond max_blank_frac, so no drift planes should be computed to look for one."""
+    grid = from_metadata(np.zeros((9, 1, 4096), dtype='float32'), {
+        'frequency_start': 1000 * u.MHz, 'frequency_step': 2.79 * u.Hz,
+        'drift_start': -4 * u.Hz / u.s, 'drift_step': 1 * u.Hz / u.s,
+        'dims': ('drift_rate', 'beam_id', 'frequency'),
+    })
+    ch = np.arange(200, 4000, 200)
+    hits = pd.DataFrame({
+        'gulp_channel_idx': ch, 'beam_idx': 0, 'driftrate_idx': 4, 'drift_rate': 0.0, 'snr': 50.0,
+        'f_start': 1000 + ch * 2.79e-6, 'extent_lower': -2, 'extent_upper': 2,
+    })
+
+    class PlanesComputed(Exception):
+        pass
+
+    def make_planes(trials):
+        raise PlanesComputed
+
+    blank_mask = np.zeros((16, 1, 4096), dtype=bool)
+    with pytest.raises(PlanesComputed):
+        harvest_comb_teeth(grid, None, hits, make_planes=make_planes, blank_mask=blank_mask)
+    blank_mask[..., :2048] = True
+    history = {}
+    result = harvest_comb_teeth(grid, None, hits, make_planes=make_planes, blank_mask=blank_mask, drift_history=history)
+    assert result.n_combs == 0 and len(result.tooth_df) == 0
+    assert history == {0: {4: len(hits)}}       # still counted, as in any other iteration

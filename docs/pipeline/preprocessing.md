@@ -278,6 +278,13 @@ The two noise estimators are:
 * `'mad'` (the default) uses the median and 1.4826 times the median absolute deviation, which is robust to interference that SK flagging misses.
 * `'std'` uses the mean and standard deviation.
 
+One noise value is used for the whole gulp. Where interference fills much of a gulp it raises even the median
+absolute deviation (by up to three times in crowded GBT L-band data), and lowers the S/N of every signal there by the
+same factor. `noise_cap` prevents this: the noise may be at most `noise_cap` (1.1 by default) times that of the
+quiet parts of the gulp, the quietest 2% of its 64-channel blocks (wider for fewer than 16 time steps). The limit is never set below the noise
+expected from the radiometer equation. It applies to `'mad'` with a moving bandpass, and changes nothing in clean
+gulps; `noise_cap: null` switches it off.
+
 Noise power is slightly skewed, so its mean lies above its median, and it is the mean that adds up along a
 drift path. With `'mad'`, hyperseti therefore adds the expected difference to the median. For noise averaged
 over `N_acc` spectra it is `1 / (3 √N_acc)` standard deviations, and `N_acc` follows from the measured noise.

@@ -225,6 +225,11 @@ sections:
             allowed: [mad, std]
             default: mad
             description: "Estimator for (centre, spread): 'mad' (median corrected for the skew of noise power, 1.4826 * MAD) or 'std' (mean, standard deviation)."
+          noise_cap:
+            type: [number, 'null']
+            min: 1
+            default: 1.1
+            description: "Largest noise scale of a gulp, relative to that of its quiet parts; keeps crowded interference from lowering all S/N (null: no limit; used by 'mad' with a moving bandpass)."
           bandpass:
             description: Bandpass model divided out (moving) or subtracted (poly) before the noise is estimated.
             fields:
@@ -450,8 +455,8 @@ sections:
           max_iter:
             type: int
             min: 1
-            default: 4
-            description: Maximum number of search/blank iterations.
+            default: 16
+            description: Maximum number of search/blank iterations. A gulp stops earlier when an iteration finds nothing new.
           padding:
             type: int
             min: 0
