@@ -64,7 +64,7 @@ nb_merge_streams = True
 
 # autodoc: mock packages that need a GPU or are optional, so the API reference builds
 # on machines without CUDA (e.g. Read the Docs)
-autodoc_mock_imports = ['cupy', 'cupyx', 'setigen', 'hdf5plugin', 'capnp', 'jetsum', 'mcp']
+autodoc_mock_imports = ['cupy', 'cupyx', 'setigen', 'hdf5plugin', 'capnp', 'jetsum', 'mcp', 'anyio']
 autodoc_member_order = 'bysource'
 autodoc_typehints = 'description'
 napoleon_google_docstring = True

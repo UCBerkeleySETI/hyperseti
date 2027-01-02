@@ -185,12 +185,13 @@ def group_components(
     """Group hits from one physical emitter into components (``component_id``).
 
     Within each beam, links:
-    1. **Cross-gulp comb segments** (``comb_n_teeth > 1``, or a comb hit and an adjacent
-       same-drift residual hit within ``comb_gap_mhz``) sharing drift rate within
-       ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and compatible ``comb_spacing_hz``.
-    2. **Sparse multi-tone signals** (``comb_n_teeth == 1``) sharing drift rate within
-       ``drift_tol`` and separated by at most ``sparse_gap_khz`` kHz (such as a carrier
-       with ±22.5 kHz telemetry sidebands or M-FSK tones).
+
+    * **Cross-gulp comb segments** (``comb_n_teeth > 1``, or a comb hit and an adjacent
+      same-drift residual hit within ``comb_gap_mhz``) sharing drift rate within
+      ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and compatible ``comb_spacing_hz``.
+    * **Sparse multi-tone signals** (``comb_n_teeth == 1``) sharing drift rate within
+      ``drift_tol`` and separated by at most ``sparse_gap_khz`` kHz (such as a carrier
+      with ±22.5 kHz telemetry sidebands or M-FSK tones).
 
     Args:
         hits (pd.DataFrame): Hit table with ``f_start`` (MHz) and ``drift_rate`` (Hz/s).

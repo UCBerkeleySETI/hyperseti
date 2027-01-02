@@ -38,10 +38,11 @@ quantify the prevalence of intelligent life within the Universe.
      and ``sumthreshold`` flagging, known-RFI ``preflag`` lists (including ``gbt_known_rfi``),
      coarse-channel-aligned overlapping gulps, and exact rest-frame frequencies (``barycentric``,
      ``lsrk``, and ``topocentric``).
-   * **Schema-validated v2 config & CLI:** stage-grouped YAML layout (``preprocess``, ``dedoppler``,
-     ``hitsearch``, ``screening``, ``output``) with ``'auto'`` derived defaults,
-     ``hyperseti_check_config`` validation, and an expanded ``findET`` CLI supporting multi-file
-     runs, end-to-end cadences, multi-GPU splitting, and background gulp prefetching.
+   * **Schema-validated v2 config & CLI:** stage-grouped YAML layout (``pipeline``, ``observation``,
+     ``preprocess``, ``dedoppler``, ``hitsearch``, ``classification``, ``screening``, ``output``)
+     with ``'auto'`` derived defaults, ``hyperseti_check_config`` validation, and an expanded
+     ``findET`` CLI supporting multi-file runs, end-to-end cadences, multi-GPU splitting, and
+     background gulp prefetching.
    * **Parquet hit databases, cadences & AI agent support:** Hive-partitioned ``.hitdb`` Parquet
      directories (~10× faster queries, readable by pandas, DuckDB, and Polars), per-hit
      ``.stamps.h5`` cutouts, injection-recovery tools, upgraded ``HitBrowser`` and CPU-only
@@ -59,7 +60,7 @@ quantify the prevalence of intelligent life within the Universe.
        columns 11
        data(["Load data"]):2 space pre["Preprocess"]:2 space dd["Dedoppler"]:2 space hs["Find hits"]:2
        space:11
-       ev(["Events"]):2 space cad["Cadence filter"]:2 space out(["Save hits"]):2 space cls["Screen"]:2
+       ev(["Events"]):2 space cad["Cadence filter"]:2 space out(["Save hits"]):2 space cls["Classify & screen"]:2
 
        data --> pre
        pre --> dd

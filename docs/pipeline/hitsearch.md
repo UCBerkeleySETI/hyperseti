@@ -1,9 +1,11 @@
 # Hitsearch
 
-The dedoppler step turns each gulp into an array of S/N values, one for every drift-rate trial, beam and
-frequency channel. Hitsearch finds the local maxima in this array that lie above a threshold, records each
-one as a 'hit', and measures its properties. This page explains how peaks are found, how the pipeline
-combines repeated searches, and what each column of the hit table means.
+With the `ddsk` and `dedoppler` kernels, the dedoppler step turns each gulp into an array of S/N values,
+one for every drift-rate trial, beam, and frequency channel. With the default `jetsum` (ESAM) kernel, the
+dedoppler step instead reduces each channel directly to its best drift rate and width without storing the
+full dedoppler plane. Hitsearch finds the local maxima above a threshold, records each one as a 'hit', and
+measures its properties. This page explains how peaks are found, how the pipeline combines repeated
+searches and comb blanking, and what each column of the hit table means.
 
 ## Doppler 'butterflies'
 
@@ -47,7 +49,7 @@ recovers those hits.
 ## Boxcar trials and merging
 
 A signal that is wider than one channel has a lower S/N in any single channel. Boxcar trials recover that
-S/N by summing adjacent channels. With `config['hitsearch']['boxcar_search'] = {'enabled': True,
+S/N by summing adjacent channels. With `config['dedoppler']['boxcar_search'] = {'enabled': True,
 'n_trials': N}`, the pipeline runs the dedoppler once per gulp, then filters the dedoppler plane and runs
 hitsearch for boxcar widths of 1, 2, 4, ..., 2^(N-1) channels, so extra widths cost a filter pass each
 rather than a dedoppler. The filtered sums are scaled so the noise level, and therefore the threshold, stays
@@ -93,6 +95,23 @@ Iterative blanking is on by default in `DEFAULT_CONFIG` (`hitsearch.iterative_bl
 maximum number of search iterations and `padding` is the number of extra channels blanked either side of each hit's drift path,
 beyond the hit's [signal extent](#signal-extent). Set `iterative_blanking: {enabled: false}` (or `iterative_blanking: false`) to turn it off.
 Blanking stops early if an iteration finds no new hits, and each hit records the iteration that found it as `blank_count`.
+
+## Comb-aware blanking and classification
+
+Periodic frequency combs (such as clock harmonics) and dense multi-carrier RFI packs can produce hundreds of
+same-drift hits in one gulp, saturating iterative blanking. With `hitsearch.comb_blanking` enabled (the
+default), hyperseti checks each iteration's hits for same-drift clusters of at least `min_cluster_hits`
+(default 4), detects periodic combs via the log-autocorrelation along the drift row and coherent non-periodic
+packs via inter-tooth spacing (`max_pack_gap_hz`, 5 kHz) and temporal coherence (`min_pack_coherence`, 0.4),
+with steady-signal exemption gates (`sk_gate`, `z_mod_gate`) so clean narrowband tones are not swept into a
+pack. All harvested teeth are blanked in one pass and collapsed into one representative hit carrying the
+`comb_*` summary columns.
+
+After all gulps finish, `classification` (also on by default) adds non-destructive annotations across the
+whole observation: `classify_hits` groups hits from one emitter across gulp boundaries into `component_id`,
+assigns a Stokes-I morphology label (`signal_class`), and matches against known-carrier catalogues
+(`rfi_source`, `rfi_category`, `rfi_source_confidence`). See [TN-20](../technotes/20_comb_aware_blanking.md)
+for details.
 
 ```mermaid
 flowchart TD
@@ -150,6 +169,8 @@ groups below; the [hit database schema](../usage/hit_db.ipynb#database-schema) g
 | Extent | `extent_lower`, `extent_upper`, `signal_extent`, `t_start`, `t_end` (MJD), `duration` (s), `f_end` (MHz), `coarse_channel`, `coarse_channel_idx` |
 | Interference features | `power`, `hit_sk`, `flag_frac`, and `blk_sk` and `in_bb_segment` when `blk_sk` is enabled |
 | Pipeline | `boxcar_size`, `blank_count`, `n_blank`, `gulp_idx`, `gulp_size`, `hits_in_gulp` |
+| Comb blanking | `comb_n_teeth`, `comb_spacing_hz`, `comb_acf_r`, `comb_f_min`, `comb_f_max`, `comb_bw_hz`, `comb_tcorr`, `comb_peak_cv` |
+| Classification | `component_id`, `component_n_hits`, `component_n_tones`, `component_f_min`, `component_f_max`, `component_bw_hz`, `component_spacing_hz`, `signal_class`, `rfi_source`, `rfi_category`, `rfi_source_confidence` |
 | Normalization | `bandpass`, `bandpass_window`, `bX_bp_centre`, `bX_bp_spread`, `bX_gulp_mean`, `bX_gulp_std`, `bX_gulp_flag_frac` for each beam `X`, and `n_poly` and `bX_gulp_poly_cY` for a polynomial bandpass |
 | Screening | `screen_pass`, `screen_flags`, and (with a `multibeam` section) `mb_n_beams` and `mb_snr_contrast` |
 | File | numeric header values, such as `n_integration`, `telescope_id`, `machine_id` and `nfpc` |

@@ -92,13 +92,16 @@ rather than marking hits afterwards. The list is deliberately short; add your si
 
 ## DC spike removal
 
-FFT-based fine channelization, as in `rawspec`, leaves a spike in the centre bin of every coarse channel.
-With `dc_spike` enabled (the default, `'auto'`), hyperseti replaces the `n_chan` bins centred on each DC bin with the mean of the
-`n_avg` bins either side, separately for every time step and beam. The defaults are `n_chan = 1` and
-`n_avg = 4`; seticore2 replaces 31 bins.
+FFT-based fine channelization, as in `rawspec`, leaves a spike in the centre bin of every coarse channel,
+which can also leak into neighbouring bins. With `dc_spike` enabled (the default, `'auto'`), hyperseti
+replaces the bins centred on each DC bin with the mean of the `n_avg` bins either side, separately for
+every time step and beam. By default (`n_chan: 'auto'`, `padding: 2`, `n_avg: 4`), hyperseti measures the
+leakage extent around each DC bin on the locally MAD-normalized time-averaged profile (scanning outward
+until the profile drops to 3σ, up to 128 channels each way) and adds `padding` channels on each side. Pass
+an integer `n_chan` to replace a fixed number of bins instead; seticore2 replaces 31 bins.
 
 ```python
-config['preprocess']['dc_spike'] = True                          # n_chan=1, n_avg=4
+config['preprocess']['dc_spike'] = True                          # adaptive n_chan='auto', padding=2, n_avg=4
 config['preprocess']['dc_spike'] = {'n_chan': 31, 'n_avg': 4}    # match seticore2
 ```
 
@@ -176,7 +179,9 @@ config['preprocess']['flagging'] = {'padding': 0}                   # flag only 
 The `sk` block holds `n_sigma_upper`, `n_sigma_lower`, `flag_upper` and `flag_lower`; `n_sigma` is a
 shorthand that sets both thresholds. `method` takes one name or a list, whose flags are combined (a channel
 flagged by any method is flagged). If more than 20% of a gulp is flagged, hyperseti logs a warning; if more
-than 98% is flagged, it ignores the mask for that gulp.
+than 98% is flagged, normalization ignores the mask for that beam. Separately, if the flagged fraction
+(excluding preflagged channels) exceeds `flagging.max_flag_frac` (0.6 by default; `None` disables the
+check), the pipeline skips dedoppler and hitsearch for that beam and records no hits.
 
 ## IQRM and SumThreshold flagging
 
@@ -293,7 +298,8 @@ gulp straddle the steep edge between two coarse channels: when the fine channels
 (`nfpc`) are known, it plans gulps inside each coarse channel, overlapping so that no signal is lost at a
 gulp edge. The `pipeline.gulp_size` and `pipeline.n_overlap` settings control this layout, and the section on
 [gulps and overlap](../usage/config.ipynb#gulps-and-overlap) in the configuration guide explains how the overlap is chosen. Set the size with the `gulp_size`
-argument of `find_et` (default `'auto'`, `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`). For the Voyager file, which has 1 048 576 channels per coarse
+argument of `find_et` (default `'auto'`, starting from `min(nfpc // 4, 2**18)` when `nfpc` is known, else `2**18`,
+and nudged up by at most 15% when overlap is active so overlapping gulps cover each coarse channel without a short tail gulp). For the Voyager file, which has 1 048 576 channels per coarse
 channel, `2**18` or `2**19` are good choices.
 
 ## Block spectral kurtosis and broadband interference

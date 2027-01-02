@@ -142,7 +142,7 @@ narrower filter.
 
 ## Boxcar trials and the smearing correction
 
-[Boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`hitsearch.boxcar_search`) look for
+[Boxcar trials](hitsearch.md#boxcar-trials-and-merging) (`dedoppler.boxcar_search`) look for
 signals wider than one channel. A boxcar along frequency commutes with the dedoppler shift-and-sum, so the
 pipeline runs the dedoppler once per gulp and applies each boxcar to the dedoppler output, rather than
 rerunning the dedoppler for every width. The width boxcar (B channels) and the smearing boxcar (S channels
@@ -150,11 +150,11 @@ for that drift row) are applied as one filter, their convolution: a trapezoid wi
 min(k + 1, B, S, L - k) over L = B + S - 1 channels. The filtered sum is divided by the square root of the
 sum of squared weights, so white noise keeps unit variance and S/N stays calibrated for any combination of
 boxcar width and smearing. Near band edges, only the in-band weights count. A single CUDA kernel
-(`kernels.smear_corr`) does this; `dedoppler.apply_matched_filter()` is the entry point and
+(`kernels.smear_corr`) does this; `processing.dedoppler.apply_matched_filter()` is the entry point and
 `utils.filter.boxcar_smear_sumsq()` gives the normalization.
 
 The DDSK plane is computed on the unfiltered data, so `ddsk` doesn't depend on the boxcar width.
-`dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
+`processing.dedoppler.apply_boxcar_drift` is a slower Python version of the smearing correction alone, kept for
 comparison.
 
 ## ESAM
@@ -201,7 +201,6 @@ This config searches for signals of 1 to 32 channels in width, corrected for sme
 dedoppler:
   kernel: jetsum
   apply_smearing_corr: true
-hitsearch:
   boxcar_search:
     enabled: true
     n_trials: 6
@@ -246,7 +245,7 @@ dedoppler:
 The search returns both the single-channel narrow pass (with `S/N / √S` ranking) and the Lorentzian-bank pass,
 which are merged and iteratively blanked like boxcar trials. Each hit's `boxcar_size` records its winning template
 FWHM in channels, and gulp overlap (`_auto_overlap`) automatically widens to cover the broadest template.
-`dedoppler.jetsum.lorentzian` cannot be enabled alongside `hitsearch.boxcar_search`.
+`dedoppler.jetsum.lorentzian` cannot be enabled alongside `dedoppler.boxcar_search`.
 
 Blanked samples are left out of both the sum and the noise of each template, so S/N stays calibrated in later blanking
 iterations and at the edges of the band. Filters with less than half of their noise variance on valid samples give 0.
@@ -345,8 +344,8 @@ dd = df / ((N_time - 1) * t)
 
 as in bliss; the Taylor-tree codes use their padded time length instead. One helper,
 `utils.drift.drift_offsets()`, defines the path for the dedoppler, blanking, hit-feature and plotting code.
-Time is not padded to a power of two: that is a Taylor-tree requirement, and a brute-force search doesn't
-need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier is reported at
+Time is not padded to a power of two: that is a Taylor-tree requirement, and neither ESAM (`jetsum`) nor
+the brute-force kernels need it. Drift rates are still quantized to the grid: on Voyager 1 the carrier is reported at
 -0.3674 Hz/s, the same as bliss reports, whereas a fit to the data gives -0.372 Hz/s.
 
 ## Drift-rate plans
@@ -449,6 +448,7 @@ optimal for all drift rates. As a result, it does not recover all the power at m
 fraction of power lost grows as the number of time steps increases
 ([JLM+21](https://ui.adsabs.harvard.edu/abs/2021AJ....161...55M/abstract)).
 
-GPUs are particularly good at brute-force algorithms, because they can parallelize across drift-rate trials.
-The hyperseti dedoppler kernel is very fast, and we argue that other bottlenecks, such as disk I/O and peak
-finding algorithms, are more deserving of optimization effort.
+With the default `jetsum` kernel, hyperseti uses ESAM to reuse shared sub-band sums like a Taylor tree
+without its power-of-two time padding, drift-rate ceiling, or power loss, while evaluating multiple boxcar
+or Lorentzian widths without storing a dedoppler plane in GPU memory. The brute-force `ddsk` and `dedoppler`
+kernels remain available when the full dedoppler plane is needed or for direct comparison.

@@ -33,7 +33,7 @@ Loading data
 
 .. autofunction:: hyperseti.io.from_setigen
 
-.. autofunction:: hyperseti.io.from_metadata
+.. autofunction:: hyperseti.core.data_array.from_metadata
 
 .. automodule:: hyperseti.core.data_array
    :members: DataArray, split_metadata
