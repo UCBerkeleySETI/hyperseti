@@ -28,6 +28,8 @@ These notes record design decisions, benchmarks, and investigations made during 
 | TN-22 | [Dedoppler deconvolution](22_dedoppler_deconvolution.md) | 22 December 2026 |
 | TN-23 | [L-band v2 cross-pipeline comparison at S/N > 12](23_lband_v2_cross_pipeline_comparison.md) | 23 December 2026 |
 | TN-24 | [Joint boxcar and smearing search with jetsum](24_jetsum_kernel.md) | 24 December 2026 |
+| TN-25 | [GPU bitshuffle and LZ4 decompression](25_gpu_bitshuffle_decompression.md) | 2 January 2027 |
+| TN-26 | [Reorganizing hyperseti into layered subpackages](26_package_reorganization.md) | 2 January 2027 |
 
 ```{toctree}
 :hidden:
@@ -57,4 +59,6 @@ TN-21: Efficient Summation of Arbitrary Masks (ESAM) <21_esam>
 TN-22: Dedoppler deconvolution <22_dedoppler_deconvolution>
 TN-23: L-band v2 cross-pipeline comparison at S/N > 12 <23_lband_v2_cross_pipeline_comparison>
 TN-24: Joint boxcar and smearing search with jetsum <24_jetsum_kernel>
+TN-25: GPU bitshuffle and LZ4 decompression <25_gpu_bitshuffle_decompression>
+TN-26: Reorganizing hyperseti into layered subpackages <26_package_reorganization>
 ```
