@@ -22,7 +22,7 @@ the signal adds per timestep, summed over channels, is ``snr * sigma / sqrt(N_ti
 For a signal that falls in one channel per timestep (``width=0``) the injected S/N is
 what the dedoppler kernel measures on the matching drift trial. A signal spread over
 ``w`` channels is recovered at roughly ``snr / sqrt(w)`` by a boxcar of matching width
-(``hitsearch.boxcar_search``), and at about ``snr / w`` without boxcar trials.
+(``dedoppler.boxcar_search``), and at about ``snr / w`` without boxcar trials.
 
 Drift convention
 ----------------

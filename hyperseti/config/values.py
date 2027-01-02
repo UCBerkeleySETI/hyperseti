@@ -42,13 +42,13 @@ def boxcar_widths(config: dict) -> list[int]:
     """Boxcar trial widths (channels) for a canonical config.
 
     Args:
-        config (dict): Pipeline config; reads ``hitsearch.boxcar_search``.
+        config (dict): Pipeline config; reads ``dedoppler.boxcar_search``.
 
     Returns:
         list[int]: ``[1]`` when the boxcar search is off, else ``[1, 2, 4, ...,
         2 ** (n_trials - 1)]``.
     """
-    bs = config.get('hitsearch', {}).get('boxcar_search', {}) or {}
+    bs = config.get('dedoppler', {}).get('boxcar_search', {}) or {}
     n_trials = int(bs.get('n_trials', 1) or 1) if bs.get('enabled') else 1
     return [2 ** ii for ii in range(n_trials)]
 
@@ -96,5 +96,5 @@ def comb_blanking_active(config: dict) -> bool:
     return (
         bool(hs_conf.get('comb_blanking', {}).get('enabled', False))
         and bool(ib_conf.get('enabled', False))
-        and int(ib_conf.get('max_iter', 4)) > 1
+        and int(ib_conf.get('max_iter', 16)) > 1
     )

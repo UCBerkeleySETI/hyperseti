@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 import pandas as pd
 
-from .base import EventSearch, find_events
+from .base import EventSearch
+from .data_check import search_events
 from .hdbscan import HDBSCANEventSearch
 from .scan import Scan, check_cadence
 
@@ -28,7 +29,8 @@ class CadenceResult:
 
     def __init__(self, events: pd.DataFrame, scans: list[Scan],
                  pattern: str | Sequence[bool] = 'ABACAD',
-                 method: str | EventSearch = 'seticore', config: dict | None = None) -> None:
+                 method: str | EventSearch = 'seticore', config: dict | None = None,
+                 rejected_events: pd.DataFrame | None = None) -> None:
         """Hold a cadence search result.
 
         Args:
@@ -38,12 +40,15 @@ class CadenceResult:
             method (str or EventSearch): event search method used.
             config (dict): pipeline config the scans were searched with (stored with
                 the hit tables by to_db, and passed to HitBrowser by browse_scan).
+            rejected_events (pd.DataFrame): events that the data check rejected, with the
+                columns check_events adds.
         """
         self.events = events
         self.scans = scans
         self.pattern = pattern
         self.method = method
         self.config = config
+        self.rejected_events = pd.DataFrame() if rejected_events is None else rejected_events
 
     def __iter__(self):
         """Yield events then scans, so ``events, scans = result`` works."""
@@ -89,19 +94,25 @@ class CadenceResult:
             })
         return pd.DataFrame(rows)
 
-    def find_events(self, method: str | EventSearch = 'seticore', **kwargs) -> pd.DataFrame:
+    def find_events(self, method: str | EventSearch = 'seticore', data_check: bool | dict | None = None,
+                    data_dir: str | os.PathLike | None = None, **kwargs) -> pd.DataFrame:
         """Re-run event search on the already-extracted scans (CPU-only).
 
-        Replaces ``self.events`` and ``self.method``.
+        Replaces ``self.events``, ``self.rejected_events`` and ``self.method``.
 
         Args:
             method (str or EventSearch): event search method (see find_events).
+            data_check (bool, dict or None): measure each event in the OFF scans' data, and
+                reject it if it is there too (see check_events). None: on for 'track' only.
+            data_dir (str or PathLike): directory to look for the data files in, if they have
+                moved (used by the data check).
             **kwargs: constructor arguments for the method.
 
         Returns:
             pd.DataFrame: the new events table.
         """
-        self.events = find_events(self.scans, method=method, **kwargs)
+        self.events, self.rejected_events = search_events(self.scans, method=method, method_kwargs=kwargs,
+                                                          data_check=data_check, data_dir=data_dir)
         self.method = method
         return self.events
 

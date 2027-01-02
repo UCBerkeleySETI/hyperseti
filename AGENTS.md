@@ -10,8 +10,10 @@ changes or explaining code behaviour. To call it as a set of tools, use the MCP 
 hyperseti is a GPU-accelerated (CuPy/CUDA) search for narrowband technosignatures in
 radio spectrometer data (filterbank `.fil` and HDF5 `.h5`). The search runs in gulps:
 preprocess (edge preflags, DC spike, SK flagging, bandpass flattening, and normalization),
-dedoppler, peak finding (optional boxcar trials, iterative blanking), then optional RFI
-screening and cadence (ON/OFF) event search. The config sections follow the same order.
+dedoppler (ESAM `jetsum` kernel by default, or brute-force `ddsk` / `dedoppler`, with
+optional boxcar or Lorentzian width trials), peak finding (iterative blanking, comb
+blanking), then signal classification, optional RFI screening, and cadence (ON/OFF)
+event search. The config sections follow the same order.
 
 ## Environments
 
@@ -67,11 +69,11 @@ There are two supported ways to get a working environment. Both use the repo's o
 | `hyperseti/observation/` | Telescope IDs (`telescopes.py`), coarse channels (`coarse_channel.py`), rest frames (`barycentric.py`: `REST_FRAMES`, `add_rest_frame` for the `f_corrected` column) |
 | `hyperseti/utils/` | Shared helpers: `gpu.py`, `log.py`, `lazy.py`, `timing.py`, `filter.py`, `drift.py` (the drift-path definition), `extent.py`, `stats.py`, `masks.py` |
 | `hyperseti/kernels/` | CUDA kernels via CuPy (import CuPy at module level, so GPU only) |
-| `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
-| `hyperseti/viz/` | `hit_browser.py` (`HitBrowser`) and `plotting.py` (work on CPU) |
-| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
-| `hyperseti/cli/` | Command-line tools: `findET.py`, `convert.py` (`hsconvert`), `tsdat.py`, `check_config.py` |
-| `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`) |
+| `hyperseti/io/` | Readers (`load_data`, `from_h5`, `from_fil`, `bitshuffle.py` for GPU HDF5 decompression), `HitDatabase` (Parquet or HDF5), writers (.dat, .hits, stamps) |
+| `hyperseti/viz/` | `hit_browser.py` (`HitBrowser`), `plotting.py` facade, `_axes.py`, `spectra.py`, and `summary.py` (work on CPU) |
+| `hyperseti/cadence/` | ON/OFF cadence event search: `scan.py`, `base.py` (`EventSearch` registry, `find_events`), `seticore.py`, `hdbscan.py` with `cluster.py`, `track.py`, `data_check.py` (`check_events`: events against the OFF data), `result.py`, `run.py` (`find_et_cadence`, `run_cadence`). Import from `hyperseti.cadence` |
+| `hyperseti/cli/` | Command-line tools: `findET.py`, `convert.py` (`hsconvert`), `tsdat.py`, `check_config.py`, `convert_hitdb.py` |
+| `hyperseti/mcp/`, `hyperseti/mcp_server.py` | MCP server for agents (`hyperseti-mcp`; `mcp_server.py` is the facade) |
 | `docs/` | Sphinx + MyST docs; `docs/usage/` is the user guide |
 
 ## Conventions
@@ -112,8 +114,10 @@ There are two supported ways to get a working environment. Both use the repo's o
 
 ## Traps
 
-- The dedoppler plane needs about `N_drift x N_chan x 4` bytes of GPU memory; reduce
-  `gulp_size` rather than raising limits when a test runs out of memory.
+- For the brute-force `ddsk` and `dedoppler` kernels, the dedoppler plane needs about
+  `N_drift x N_chan x 4` bytes of GPU memory (`8` bytes for `ddsk`); the default `jetsum`
+  kernel does not store the plane. Reduce `gulp_size` rather than raising limits when a
+  test runs out of memory.
 - Without bandpass flattening, real Green Bank data gives hundreds of false hits at the
   coarse-channel edges. The default is `preprocess.normalize.bandpass.method: moving_median`.
 - `find_et()` returns a `HitBrowser` that keeps the input file open. Use it as a context

@@ -357,3 +357,50 @@ def test_classify_csv_subcarrier_pipe_and_null_telescope(tmp_path):
     }
     res = identify_rfi_sources(hits, catalogs=cat)
     assert (res['rfi_source'] == '').all()
+
+
+def _group_one_pair_at_a_time(df, drift_tol=0.05, comb_gap=1.0, sparse_gap=0.05, spacing_tol=15.0):
+    """Slow but simple component grouping, to check group_components() against."""
+    comp = list(range(len(df)))
+    rows = df.to_dict('records')
+    for i, a in enumerate(rows):
+        for j, b in enumerate(rows):
+            comb = a['comb_n_teeth'] > 1
+            if a['f_start'] > b['f_start'] or a['beam_idx'] != b['beam_idx'] or comb != (b['comb_n_teeth'] > 1):
+                continue
+            tol = max(drift_tol, 0.08 * max(abs(a['drift_rate']), abs(b['drift_rate']))) if comb else drift_tol
+            linked = abs(a['drift_rate'] - b['drift_rate']) <= tol
+            if comb:
+                linked = linked and b['comb_f_min'] - a['comb_f_max'] <= comb_gap
+                lo, hi = sorted((a['comb_spacing_hz'], b['comb_spacing_hz']))
+                if np.isfinite(lo) and np.isfinite(hi) and hi - lo > spacing_tol:
+                    m = round(hi / lo)
+                    linked = linked and m in (2, 3) and abs(hi - m * lo) <= m * spacing_tol
+            else:
+                linked = linked and b['f_start'] - a['f_start'] <= sparse_gap
+            if linked:
+                comp = [comp[i] if c == comp[j] else c for c in comp]
+    return comp
+
+
+@pytest.mark.parametrize('link_pairs', [7, 1 << 22])
+def test_group_components_matches_pairwise_grouping(monkeypatch, link_pairs):
+    """Components must be those of a pair-by-pair comparison, whatever the number of pairs compared at once."""
+    from hyperseti.processing.classification import classify
+    monkeypatch.setattr(classify, 'LINK_PAIRS', link_pairs)
+    rng = np.random.default_rng(5)
+    for _ in range(10):
+        n = 60
+        comb = rng.random(n) < 0.4
+        f = 1400 + np.sort(rng.random(n)) * 2
+        df = pd.DataFrame({
+            'f_start': f, 'drift_rate': rng.normal(0, 0.1, n), 'snr': rng.exponential(20, n),
+            'beam_idx': rng.integers(0, 2, n), 'comb_n_teeth': np.where(comb, 5, 1),
+            'comb_f_min': np.where(comb, f, np.nan), 'comb_f_max': np.where(comb, f + 0.01, np.nan),
+            'comb_spacing_hz': np.where(comb & (rng.random(n) < 0.8), rng.choice([100., 200., 290., 1000.], n), np.nan),
+        })
+        got = group_components(df)['component_id'].to_numpy()
+        want = np.array(_group_one_pair_at_a_time(df))
+        np.testing.assert_array_equal(got[:, None] == got, want[:, None] == want)
+        # Numbered by the S/N of the strongest member
+        assert (df['snr'].groupby(got).max().diff().dropna() <= 0).all()

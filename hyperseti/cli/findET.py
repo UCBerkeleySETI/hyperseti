@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
-from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
+from argparse import ArgumentParser, BooleanOptionalAction, Namespace, RawDescriptionHelpFormatter
 from typing import TYPE_CHECKING
 
 import logbook
@@ -109,12 +109,17 @@ def build_parser() -> ArgumentParser:
     g = p.add_argument_group("cadence search")
     g.add_argument("--cadence", type=str, default=None,
                    help="Cadence pattern for the inputs in time order, e.g. ABACAD (ON = first letter).")
-    g.add_argument("--cadence-method", choices=("seticore", "hdbscan"), default="seticore",
+    g.add_argument("--cadence-method", choices=("seticore", "hdbscan", "track"), default="seticore",
                    help="Event search method. Default: seticore.")
     g.add_argument("--off-threshold", type=float, default=None,
                    help="S/N threshold for OFF scans (lower makes the OFF veto stricter).")
     g.add_argument("--events-out", type=str, default=None,
                    help="CSV file for the events table. Default: events.csv.")
+    g.add_argument("--data-check", action=BooleanOptionalAction, default=None,
+                   help="Measure each event in the OFF scans' data, and reject it if it is there too. "
+                        "Default: on for --cadence-method track, off for the others.")
+    g.add_argument("--rejected-out", type=str, default=None,
+                   help="CSV file for the events that the data check rejected. Default: not written.")
 
     g = p.add_argument_group("logging")
     g.add_argument("--group_level", "-l", type=str, default="info", choices=["debug", "info", "warning"],
@@ -334,7 +339,8 @@ def run(args: list[str] | None = None) -> pd.DataFrame:
         events, scans = run_cadence(
             inputs, config, pattern=args.cadence, method=args.cadence_method,
             off_threshold=args.off_threshold, gpu_id=args.gpu_id, filename_out=out,
-            events_out=events_out, overwrite_obs=args.overwrite_obs, **find_et_kwargs,
+            events_out=events_out, overwrite_obs=args.overwrite_obs, data_check=args.data_check,
+            rejected_out=args.rejected_out, **find_et_kwargs,
         )
         n_events = events['event_id'].nunique() if len(events) else 0
         logger.info(f"{n_events} events in {len(scans)} scans; events -> {events_out}, hits -> {out}")

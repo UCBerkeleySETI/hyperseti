@@ -18,11 +18,14 @@ class EventSearch(ABC):
         name (str): registry name (class attribute), used by find_et_cadence(method=...)
         find_events(scans) -> DataFrame: pure function of the scans' hit tables and
             metadata; it must not read data files, so methods run anywhere a hit table does.
+        data_check_default (bool): whether find_et_cadence and the other functions that can
+            read the data run check_events() on this method's events by default.
     The returned DataFrame has one row per (event, ON scan) and at least the columns in
     EVENT_COLUMNS, plus the matched hit's columns; it is empty (with those columns) when
     there are no events. empty_events() builds that.
     """
     name = None
+    data_check_default = False
     EVENT_COLUMNS = ('event_id', 'scan_idx', 'filename')
     _FLOAT_COLUMNS = frozenset({'f_start', 'f_end', 'drift_rate', 'snr', 'ddsk', 'hit_sk', 'blk_sk',
                                 't_mid', 'f_mid'})
@@ -110,7 +113,7 @@ def find_events(scans: list[Scan], method: str | EventSearch = 'seticore', **kwa
 
     Args:
         scans (list of Scan): scans in time order (checked with check_cadence).
-        method (str or EventSearch): registered method name ('seticore', 'hdbscan', ...)
+        method (str or EventSearch): registered method name ('seticore', 'hdbscan', 'track', ...)
             or an EventSearch instance.
         **kwargs: constructor arguments for the method (see get_event_search).
 

@@ -35,12 +35,12 @@ dedoppler:
   min_dd: auto                    # auto means symmetric [-|max_dd|, +max_dd]
   plan: stepped                   # Use stepped plan to reduce drift-rate trials at high drift rates
   apply_smearing_corr: true       # Apply moving mean to reclaim SNR lost to Doppler smearing
+  boxcar_search:
+    enabled: false                # Boxcar width trials; mostly superseded by apply_smearing_corr
 hitsearch:
   threshold: 20                   # 20-sigma minimum SNR
   min_fdistance: auto             # Compute minimum channel spacing automatically
   merge_duplicates: true          # Merge detections of one signal across boxcars and blanking passes
-  boxcar_search:
-    enabled: false                # Boxcar width trials; mostly superseded by apply_smearing_corr
   iterative_blanking:
     enabled: true
     max_iter: 8                   # Do up to 8 rounds of iterative blanking

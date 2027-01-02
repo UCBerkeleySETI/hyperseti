@@ -69,11 +69,11 @@ def test_hitsearch():
             'max_dd': 1.0,
             'min_dd': 'auto',
             'apply_smearing_corr': False,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
         },
         'hitsearch': {
             'threshold': 100,
             'min_fdistance': 100,
-            'boxcar_search': {'enabled': True, 'n_trials': 5},
             'merge_duplicates': False,
         },
     }
@@ -155,11 +155,11 @@ def test_hitsearch_multi():
             'max_dd': 1.0,
             'min_dd': 'auto',
             'apply_smearing_corr': True,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
         },
         'hitsearch': {
             'threshold': 5,
             'min_fdistance': 100,
-            'boxcar_search': {'enabled': True, 'n_trials': 5},
             'iterative_blanking': {'enabled': True, 'max_iter': 2},
             'merge_duplicates': True,
         },
@@ -197,11 +197,11 @@ def test_find_et():
             'max_dd': 0.5,
             'min_dd': 'auto',
             'apply_smearing_corr': False,
+            'boxcar_search': {'enabled': True, 'n_trials': 2},
         },
         'hitsearch': {
             'threshold': 30,
             'min_fdistance': 'auto',
-            'boxcar_search': {'enabled': True, 'n_trials': 2},
             'iterative_blanking': {'enabled': False},
             'merge_duplicates': True,
         },

@@ -17,10 +17,13 @@ Running a search
    :members: DEFAULT_CONFIG, CONFIG_PRESETS, PRESET_CHANGES, preset_config, default_config, load_config, resolve_config, merge_config, max_boxcar
 
 .. automodule:: hyperseti.cadence
-   :members: find_et_cadence, run_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, register_event_search, get_event_search, parse_cadence, check_cadence
+   :members: find_et_cadence, run_cadence, find_events, CadenceResult, Scan, EventSearch, SeticoreEventSearch, HDBSCANEventSearch, TrackEventSearch, check_events, search_events, register_event_search, get_event_search, parse_cadence, check_cadence
 
 .. automodule:: hyperseti.cadence.cluster
    :members: pairwise_track_distance, cluster_tracks_hdbscan, summarize_tracks, find_frequency_combs, prefilter_candidates, fast_group_off_tracks, cluster_track_properties_hdbscan, midpoint_frequency_diff
+
+.. automodule:: hyperseti.cadence.track
+   :members: View, TrackTolerances, match_tracks
 
 Loading data
 ------------
@@ -33,7 +36,7 @@ Loading data
 
 .. autofunction:: hyperseti.io.from_setigen
 
-.. autofunction:: hyperseti.io.from_metadata
+.. autofunction:: hyperseti.core.data_array.from_metadata
 
 .. automodule:: hyperseti.core.data_array
    :members: DataArray, split_metadata

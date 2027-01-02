@@ -19,10 +19,10 @@ dedoppler:
   max_dd: 5.0
   min_dd: auto
   plan: stepped
+  boxcar_search:
+    enabled: true
+    n_trials: 10
 hitsearch:
   min_fdistance: auto
   threshold: 20
   merge_duplicates: true
-  boxcar_search:
-    enabled: true
-    n_trials: 10

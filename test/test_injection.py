@@ -37,11 +37,11 @@ def _config(threshold=10.0, max_dd=0.5, n_boxcar=1):
             'block_sk': {'enabled': False},
         },
         'dedoppler': {'kernel': 'dedoppler', 'max_dd': max_dd, 'min_dd': 'auto',
-                      'plan': 'optimal', 'apply_smearing_corr': False},
+                      'plan': 'optimal', 'apply_smearing_corr': False,
+                      'boxcar_search': {'enabled': n_boxcar > 1, 'n_trials': n_boxcar}},
         'hitsearch': {
             'threshold': threshold,
             'min_fdistance': 'auto',
-            'boxcar_search': {'enabled': n_boxcar > 1, 'n_trials': n_boxcar},
             'iterative_blanking': {'enabled': False},
             'merge_duplicates': True,
         },

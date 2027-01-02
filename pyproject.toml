@@ -31,7 +31,7 @@ dependencies = [
     "astropy>=6.0",
     "setigen>=2.0",
     "matplotlib>=3.8",
-    "jetsum>=0.5.0",                  # default search kernel (uses CuPy, but installs without it)
+    "jetsum>=0.6.0",                  # default search kernel (uses CuPy, but installs without it)
 ]
 
 [project.optional-dependencies]
@@ -86,8 +86,8 @@ build-backend = "hatchling.build"
 packages = ["hyperseti"]   # includes the package data: YAML files under config/ and processing/, io/hit.capnp, io/hit_db_schema.yml
 
 [tool.hatch.build.targets.sdist]
-include = ["hyperseti", "test", "docs", "examples", "skills", "README.md", "CHANGELOG.md", "AGENTS.md"]
-exclude = ["docs/_build", "test/test_data"]
+include = ["/hyperseti", "/test", "/docs", "/examples", "/skills", "/README.md", "/CHANGELOG.md", "/AGENTS.md"]
+exclude = ["/docs/_build", "/test/test_data"]
 
 [tool.uv]
 default-groups = ["test"]

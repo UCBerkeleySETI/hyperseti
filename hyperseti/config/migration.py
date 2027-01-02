@@ -58,19 +58,20 @@ LEGACY_MOVES: tuple[Move, ...] = (
 
 
 def _n_boxcar_to_search(n_boxcar: Any) -> dict:
-    """``pipeline.n_boxcar: N`` -> ``hitsearch.boxcar_search`` (enabled when N > 1)."""
+    """``pipeline.n_boxcar: N`` -> ``dedoppler.boxcar_search`` (enabled when N > 1)."""
     n = 1 if n_boxcar is None else int(n_boxcar)
     if n == 1:
         return {'enabled': False}
     return {'enabled': n > 1, 'n_trials': n}       # n < 1 stays invalid (n_trials min 1)
 
 
-# Schema v1 (hyperseti 2.0.0 development) -> v2
+# Schema v1 and early schema v2 (both hyperseti 2.0.0 development) -> v2
 V1_MOVES: tuple[Move, ...] = (
     Move('preprocess.noise_model', 'preprocess.normalize.method'),
     Move('preprocess.blank_edges', 'preprocess.preflag.edges'),
-    Move('pipeline.n_boxcar', 'hitsearch.boxcar_search', transform=_n_boxcar_to_search,
-         hint="'hitsearch.boxcar_search: {enabled, n_trials}'"),
+    Move('pipeline.n_boxcar', 'dedoppler.boxcar_search', transform=_n_boxcar_to_search,
+         hint="'dedoppler.boxcar_search: {enabled, n_trials}'"),
+    Move('hitsearch.boxcar_search', 'dedoppler.boxcar_search'),     # its place in early schema v2
     Move('pipeline.merge_boxcar_trials', 'hitsearch.merge_duplicates'),
     Move('pipeline.iterative_blanking', 'hitsearch.iterative_blanking'),
     Move('output.barycentric', 'output.rest_frame',
@@ -173,6 +174,7 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'preprocess.blank_edges': _expand_blank_edges,
     'pipeline.n_boxcar': lambda v: 1 if v is None else v,
     'pipeline.iterative_blanking': _expand_enable(coerce=bool),
+    'hitsearch.boxcar_search': _expand_enable(),
     # canonical paths
     'preprocess.preflag': _expand_enable(),
     'preprocess.preflag.edges': _expand_blank_edges,
@@ -182,8 +184,8 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
     'preprocess.normalize.bandpass': _expand_method_step,
     'preprocess.blank_extrema': _expand_blank_extrema,
     'preprocess.block_sk': _expand_enable(),
+    'dedoppler.boxcar_search': _expand_enable(),
     'dedoppler.jetsum.lorentzian': _expand_enable(),
-    'hitsearch.boxcar_search': _expand_enable(),
     'hitsearch.iterative_blanking': _expand_enable(),
     'hitsearch.comb_blanking': _expand_enable(),
     'classification': _expand_classification,
@@ -194,9 +196,9 @@ SHORTHANDS: dict[str, Callable[[Any], Any]] = {
 # Steps that a mapping of any of their options enables. Setting one option by its dotted key
 # does not: 'hitsearch.iterative_blanking.padding' must not switch blanking back on.
 _ENABLED_BY_MAPPING = (
-    'preprocess.sk_flag', 'pipeline.iterative_blanking', 'preprocess.preflag', 'preprocess.dc_spike',
-    'preprocess.normalize', 'preprocess.block_sk', 'dedoppler.jetsum.lorentzian', 'hitsearch.boxcar_search',
-    'hitsearch.iterative_blanking', 'hitsearch.comb_blanking', 'classification',
+    'preprocess.sk_flag', 'pipeline.iterative_blanking', 'hitsearch.boxcar_search', 'preprocess.preflag',
+    'preprocess.dc_spike', 'preprocess.normalize', 'preprocess.block_sk', 'dedoppler.boxcar_search',
+    'dedoppler.jetsum.lorentzian', 'hitsearch.iterative_blanking', 'hitsearch.comb_blanking', 'classification',
 )
 
 

@@ -22,20 +22,26 @@ Bundled methods:
     'seticore': the seticore / seticore2 algorithm (find_events.cpp), see SeticoreEventSearch.
     'hdbscan': HDBSCAN track, comb, and property clustering with midpoint-frequency
                matching, see HDBSCANEventSearch.
+    'track': direct matching on frequency, drift rate and kurtosis, see TrackEventSearch.
+
+check_events() measures the events of any method in the OFF scans' data, to reject
+interference that has no hit there. It is on by default for 'track' only.
 """
 from __future__ import annotations
 
 from .base import EVENT_SEARCH_METHODS, EventSearch, find_events, get_event_search, register_event_search
+from .data_check import check_events, search_events
 from .hdbscan import HDBSCANEventSearch
 from .result import CadenceResult
 from .run import find_et_cadence, run_cadence
 from .scan import Scan, check_cadence, parse_cadence
 from .seticore import SeticoreEventSearch
+from .track import TrackEventSearch
 
 __all__ = [
     'EVENT_SEARCH_METHODS', 'EventSearch', 'find_events', 'get_event_search', 'register_event_search',
     'HDBSCANEventSearch', 'CadenceResult', 'find_et_cadence', 'run_cadence', 'Scan', 'check_cadence',
-    'parse_cadence', 'SeticoreEventSearch',
+    'parse_cadence', 'SeticoreEventSearch', 'TrackEventSearch', 'check_events', 'search_events',
 ]
 
 _CLUSTER_EXPORTS = {'midpoint_frequency_diff', 'find_frequency_combs', 'prefilter_candidates'}

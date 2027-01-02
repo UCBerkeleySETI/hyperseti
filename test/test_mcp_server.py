@@ -415,6 +415,11 @@ def test_cadence_search_cpu_events_and_plot_event(tmp_path):
     cpu_res = ok('find_cadence_events', data_paths=voy_files, db_path=str(db_out),
                  pattern='ABACAD', method='seticore', events_out=str(ev_cpu))
     assert cpu_res['n_events'] == res['n_events'] and ev_cpu.exists()
+    assert cpu_res['n_rejected_by_data_check'] == 0
+
+    # The track method also checks Voyager's carrier against the OFF scans' data
+    trk_res = ok('find_cadence_events', data_paths=voy_files, db_path=str(db_out), pattern='ABACAD', method='track')
+    assert trk_res['n_events'] == 1 and trk_res['n_rejected_by_data_check'] == 0
 
     # plot_event on the saved events CSV
     ev_png = tmp_path / 'event0.png'

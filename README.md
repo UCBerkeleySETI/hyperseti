@@ -6,29 +6,52 @@
 </a>
 </p>
 
-Hyperseti is a GPU-accelerated code for searching radio astronomy spectral datasets for
-narrowband technosignatures that indicate the presence of intelligent (i.e. technologically capable)
-life beyond Earth. It was developed as part of the Breakthrough Listen initiative, which seeks to
-quantify the prevalence of intelligent life within the Universe.
+Hyperseti is a GPU-accelerated package for searching radio astronomy spectral datasets for
+narrowband technosignatures that could indicate technologically capable life beyond Earth. It was
+developed as part of the Breakthrough Listen initiative, which seeks to quantify the prevalence of
+intelligent life in the Universe.
 
-Hyperseti is built around a brute-force dedoppler CUDA kernel with a Python frontend, and is intended as
-the spiritual successor to the [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/) package.
-A search runs these stages, each configured from one Python dict or YAML file:
+Hyperseti is the successor to [turboSETI](https://github.com/UCBerkeleySETI/turbo_seti/). By
+default, its dedoppler search runs on the GPU with the `jetsum` kernel, an implementation of the
+Efficient Summation of Arbitrary Masks (ESAM; Gupta et al. 2025) algorithm that searches drift
+rates, Doppler smearing, and signal widths (boxcar or Lorentzian) together without storing a full
+dedoppler plane in GPU memory. The brute-force `ddsk` and `dedoppler` CUDA kernels remain
+available alongside it. A search runs the following stages, each configured from one Python
+dictionary or YAML file:
 
-* preprocessing: DC spike removal, spectral kurtosis flagging, and bandpass normalization to S/N;
-* dedoppler: brute-force search over drift rates, optionally with dedopplered spectral kurtosis (DDSK);
-* hit search: peak finding with boxcar trials and iterative blanking, plus interference features for each hit;
-* screening: optional telescope-specific interference rules, including the seticore2 rules for the Green Bank Telescope;
-* cadence search: matching hits across ON and OFF scans to find events (both `seticore` and `hdbscan` methods).
+* preprocessing: preflagging coarse-channel edges and known-interference bands, adaptive DC-spike
+  removal, channel flagging (`sk`, `iqrm`, or `sumthreshold`), bandpass flattening and
+  normalization to signal-to-noise ratio (S/N; moving median with median absolute deviation by
+  default), and optional block spectral kurtosis (SK); bitshuffle-LZ4 HDF5 files are decompressed
+  directly on the GPU when read with `space='gpu'`;
+* dedoppler: ESAM search over drift rates (`jetsum`, the default), with Doppler smearing
+  correction, optional boxcar or Lorentzian matched-filter width banks, and drift-path spectral
+  kurtosis (`ddsk`) computed at each hit, or a brute-force search with `ddsk` or `dedoppler`;
+* hit search: GPU peak finding with iterative blanking and comb-aware blanking (`comb_blanking`),
+  per-hit interference features, and rest-frame frequency correction (`barycentric`, `lsrk`, or
+  `topocentric`);
+* classification: cross-gulp component grouping, signal morphology classification, and
+  known-carrier catalogue matching (`classify_hits`);
+* screening: optional telescope-specific interference rules, including the `gbt_seticore2` rules
+  for the Green Bank Telescope and `multibeam` coincidence checks;
+* cadence search: matching hits across ON and OFF scans to find events, with the `seticore`,
+  `hdbscan` and `track` methods.
 
-Hits can be written as CSV, a hyperseti hit database (`.hitdb`, a directory of Parquet files that pandas or DuckDB can also read), a turboSETI `.dat` file, a seticore `.hits` file, or per-hit cutouts (`.stamps.h5`).
+Hits can be written as CSV, a hyperseti hit database (`.hitdb`, a Hive-partitioned directory of
+Parquet files that pandas, DuckDB, or Polars can also read directly), a turboSETI `.dat` file, a
+seticore `.hits` file, or per-hit cutouts (`.stamps.h5`).
 
 ### Installation
 
 Hyperseti requires Python 3.11 or above.
 
-* Running a search (`find_et`, `findET`, CUDA kernels) requires an NVIDIA GPU and `cupy`.
-* Inspecting results, plotting, screening, cadence event search, and converting files (`HitDatabase`, `HitBrowser`, `imshow_*`, `plot_event`, `screen_hits`, `find_events`, `hsconvert`, `DataArray`, `normalize`, `apply_boxcar`) all work on CPU without CuPy.
+* Running a search (`find_et`, `find_et_batch`, `find_et_cadence`, `findET`, and the CUDA kernels)
+  requires an NVIDIA GPU and `cupy`. The default `jetsum` kernel is installed automatically as a
+  dependency and does not require a GPU to install.
+* Inspecting results, plotting, classifying, screening, cadence event search, and converting files
+  (`HitDatabase`, `HitBrowser`, `imshow_*`, `plot_event`, `classify_hits`, `screen_hits`,
+  `find_events`, `hsconvert`, `DataArray`, `normalize`, `apply_boxcar`) all work on a CPU without
+  CuPy.
 
 #### Without a GPU (CPU-only)
 
@@ -56,7 +79,7 @@ pip install git+https://github.com/UCBerkeleySETI/hyperseti
 
 #### From a clone, for development
 
-hyperseti uses [uv](https://docs.astral.sh/uv/) or [pixi](https://pixi.sh) for development
+Hyperseti uses [uv](https://docs.astral.sh/uv/) or [pixi](https://pixi.sh) for development
 environments; both read `pyproject.toml` and its lock file (`uv.lock`, `pixi.lock`).
 
 ```bash
@@ -128,9 +151,9 @@ with hyperseti.HitDatabase('survey.hitdb') as db:
 * See [CHANGELOG.md](CHANGELOG.md) for recent changes and bug fixes.
 * See the Voyager 1 Jupyter tutorials in [docs/tutorials/](docs/tutorials/):
   * `01_voyager_quickstart.ipynb` covers a single-file search, boxcar trials, `HitBrowser`, and reloading results on a CPU.
-  * `02_voyager_cadence.ipynb` runs a 6-scan ABACAD cadence, shows Voyager's acceleration, compares `seticore` and `hdbscan`, and plots events with `plot_event`.
-  * `03_rfi_screening_and_diagnostics.ipynb` covers SK features, `gbt_seticore2` screening, and HDBSCAN comb and property RFI vetoing.
+  * `02_voyager_cadence.ipynb` runs a six-scan ABACAD cadence, shows Voyager's acceleration, compares `seticore` and `hdbscan`, and plots events with `plot_event`.
+  * `03_rfi_screening_and_diagnostics.ipynb` covers SK features, `gbt_seticore2` screening, and HDBSCAN comb and property radio-frequency interference (RFI) vetoing.
 * Full documentation is at [hyperseti.readthedocs.io](https://hyperseti.readthedocs.io). Good places to start are:
-  * the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, CPU vs GPU usage, loading data, and a first search;
+  * the [quickstart](https://hyperseti.readthedocs.io/en/latest/usage/quickstart.html), for installation, CPU and GPU usage, loading data, and a first search;
   * the [pipeline config](https://hyperseti.readthedocs.io/en/latest/usage/config.html) page, for every search option and preset;
   * the [command-line tools](https://hyperseti.readthedocs.io/en/latest/usage/cli.html), for running a search or converting outputs without writing Python.

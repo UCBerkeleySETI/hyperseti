@@ -32,6 +32,7 @@ def test_check_config_changed_only_and_overrides():
     assert 'max_dd: 4.0' in out and 'boxcar_search:' in out and 'enabled: true' in out
     assert 'normalize:' not in out                  # unchanged values hidden
     assert '(2 values)' in out
+    assert 'smearing corr, boxcar ×10)' in out     # the flow line shows the widths in the dedoppler step
 
 
 def test_check_config_color_and_yaml():
@@ -60,7 +61,7 @@ def test_check_config_reports_deprecated_keys(tmp_path):
     assert status == 0
     assert 'deprecated' in out and 'normalize.method' in out and 'block_sk' in out
     assert 'noise_model' not in out           # one warning per key, naming the current key
-    assert 'hitsearch.boxcar_search' in out
+    assert 'dedoppler.boxcar_search' in out
 
 
 def test_style_disabled_is_identity():

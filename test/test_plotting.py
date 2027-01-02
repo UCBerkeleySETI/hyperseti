@@ -62,11 +62,11 @@ def test_hitsearch_plotting():
             'max_dd': 1.0,
             'min_dd': 'auto',
             'apply_smearing_corr': True,
+            'boxcar_search': {'enabled': True, 'n_trials': 5},
         },
         'hitsearch': {
             'threshold': 5,
             'min_fdistance': 100,
-            'boxcar_search': {'enabled': True, 'n_trials': 5},
             'iterative_blanking': {'enabled': True, 'max_iter': 2},
             'merge_duplicates': True,
         },

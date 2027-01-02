@@ -96,7 +96,7 @@ def test_seticore_preserves_integer_dtypes():
 
 def test_seticore_empty_scans_and_zero_events_columns():
     expected_cols = {'event_id', 'scan_idx', 'filename', 'f_start', 'drift_rate', 'snr'}
-    for method in ('seticore', 'hdbscan'):
+    for method in ('seticore', 'hdbscan', 'track'):
         ev_empty = find_events([], method=method)
         assert len(ev_empty) == 0
         assert expected_cols.issubset(ev_empty.columns)

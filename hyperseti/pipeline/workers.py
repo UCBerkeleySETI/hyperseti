@@ -183,6 +183,7 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     nfpc_from_config = nfpc is not None and nfpc != get_nfpc(ds)
 
     out = []
+    n_unfinished = 0
     try:
         with _GulpPrefetcher(ds, gulps, gpu_id=gpu_id, prefetch=prefetch) as prefetcher:
             for ii, gulp, d_arr in prefetcher:
@@ -194,6 +195,7 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
                 pipeline = GulpPipeline(d_arr, resolved_cfg, gpu_id=gpu_id, kernel_managers=kernel_managers,
                                         _config_resolved=True)
                 hits = pipeline.run()
+                n_unfinished += pipeline.unfinished
                 if len(hits) == 0:
                     continue
                 keep = _owned(hits, gulp, n_time, tsamp, foff_hz, channel_offset=ds_offset)
@@ -205,6 +207,12 @@ def search_gulps(ds: DataArray, gulps: list[Gulp], config: dict, gpu_id: int = 0
     finally:
         for km in kernel_managers.values():
             km.free()
+    if n_unfinished:
+        max_iter = resolved_cfg['hitsearch']['iterative_blanking']['max_iter']
+        log_pipeline.warning(
+            f"{n_unfinished} of {len(gulps)} gulps still gave new hits in the last of {max_iter} blanking iterations: "
+            "weaker signals there may be missing (see hitsearch.iterative_blanking.max_iter)"
+        )
     return out
 
 

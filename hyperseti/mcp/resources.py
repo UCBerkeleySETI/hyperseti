@@ -116,7 +116,7 @@ def prompt_search_cadence(directory: str, pattern: str = 'ABACAD') -> str:
         f"3. Order the scans by observing time and call search_cadence with preset='gbt' (for GBT) "
         f"or 'cadence', saving both db_out and events_out.\n"
         f"4. If events are found, call plot_event for the top candidate(s). "
-        f"To compare seticore vs hdbscan or tune tolerances without re-running GPU search, "
+        f"To compare seticore, hdbscan and track, or tune tolerances without re-running GPU search, "
         f"call find_cadence_events on db_out."
     )
 

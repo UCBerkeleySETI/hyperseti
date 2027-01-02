@@ -454,7 +454,7 @@ def test_find_et_batch_and_cli(tmp_path):
         assert isinstance(saved['hitsearch']['min_fdistance'], int)
         assert isinstance(saved['pipeline']['gulp_size'], int)
         assert isinstance(saved['pipeline']['n_overlap'], int)
-        assert saved['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 4, 'padding': 8}
+        assert saved['hitsearch']['iterative_blanking'] == {'enabled': True, 'max_iter': 16, 'padding': 8}
 
     dat = tmp_path / 'one.dat'
     cmd_tool([files[0], '--max-dd', '1', '--threshold', '30', '-o', str(dat), '--log-config', '-q'])
@@ -529,11 +529,11 @@ def test_block_sk_zero_level_and_find_et_custom_log(tmp_path):
             "preflag": {"enabled": True, "edges": {"n_chan": 4}},
             "normalize": {"enabled": True},
         },
-        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": True},
+        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": True,
+                      "boxcar_search": {"enabled": False}},
         "hitsearch": {
             "threshold": 500.0,
             "min_fdistance": 16,
-            "boxcar_search": {"enabled": False},
             "iterative_blanking": {"enabled": False},
         },
         "screening": {"enabled": True, "rules": "gbt_seticore2", "drop": False},
@@ -571,11 +571,11 @@ def test_blank_hits_uses_merged_peaks():
             "flagging": {"enabled": False},
             "normalize": {"enabled": True, "bandpass": {"enabled": False}},
         },
-        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": False},
+        "dedoppler": {"kernel": "dedoppler", "max_dd": 0.5, "apply_smearing_corr": False,
+                      "boxcar_search": {"enabled": True, "n_trials": 9}},
         "hitsearch": {
             "threshold": 10.0,
             "min_fdistance": 200,
-            "boxcar_search": {"enabled": True, "n_trials": 9},
             "iterative_blanking": {"enabled": True, "max_iter": 3, "padding": 4},
             "merge_duplicates": True,
         },
@@ -602,8 +602,9 @@ def test_smear_mean_rank_avoids_max_dd_bias_on_wide_signal():
     }
     da = DataArray(cp.asarray(raw), ('time', 'beam_id', 'frequency'), scales, {'name': 'synth'}, units='counts')
     cfg = {
-        'dedoppler': {'max_dd': 4.0, 'min_dd': 'auto', 'apply_smearing_corr': True, 'kernel': 'dedoppler'},
-        'hitsearch': {'threshold': 10.0, 'boxcar_search': {'enabled': False},
+        'dedoppler': {'max_dd': 4.0, 'min_dd': 'auto', 'apply_smearing_corr': True, 'kernel': 'dedoppler',
+                      'boxcar_search': {'enabled': False}},
+        'hitsearch': {'threshold': 10.0,
                       'iterative_blanking': {'enabled': False}},
     }
     hits = GulpPipeline(da, cfg).run()

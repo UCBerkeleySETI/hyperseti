@@ -79,7 +79,7 @@ For every option, its default, and what it does, read `references/config.md`.
   transmitters reach a few Hz/s at L-band; 4–10 Hz/s is usual. GPU memory and run time
   grow with it.
 - `threshold`: S/N cut. 20 is the default; 10 finds more signals and more RFI.
-- `n_boxcar` > 1 (`hitsearch.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
+- `n_boxcar` > 1 (`dedoppler.boxcar_search`) searches wider signals (boxcars of 1, 2, 4, ...
   channels). The smearing correction (on by default) already recovers the S/N of fast
   drifters, so only use boxcars for signals that are intrinsically wide.
 - Out of GPU memory: lower `gulp_size` (a power of 2, for example `2**18`) or `max_dd`, or use `kernel: jetsum`. Fewer boxcar widths do not help.
@@ -133,8 +133,12 @@ res.view_event(0)
 ```
 
 On CPU, if each scan already has a hit table, build `hyperseti.Scan` objects and call
-`hyperseti.find_events(scans, method='seticore')` (or `'hdbscan'`). See
+`hyperseti.find_events(scans, method='seticore')` (or `'hdbscan'`, `'track'`). See
 `examples/cadence_search.py`.
+
+In bands with heavy interference use `method='track'`, which finds far more real signals there. Run it through
+`find_et_cadence` or `CadenceResult.find_events`, which also check each event against the OFF scans' data
+(`data_check`); `find_events` does not, and then most of its events are interference.
 
 ## Convert outputs (CPU)
 

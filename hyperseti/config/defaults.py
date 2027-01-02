@@ -78,6 +78,7 @@ DEFAULT_CONFIG: dict = {
         'normalize': {
             'enabled': True,             # Convert to S/N units
             'method': 'mad',             # 'mad' or 'std'
+            'noise_cap': 1.1,            # Largest noise scale, relative to the quiet parts of the gulp (None: no limit)
             'bandpass': {
                 'enabled': True,         # False: constant level
                 'method': 'moving_median',
@@ -115,6 +116,10 @@ DEFAULT_CONFIG: dict = {
         'plan': 'auto',                  # 'auto', 'hybrid', 'stepped' or 'optimal'
         'apply_smearing_corr': True,     # Recover S/N lost to drift within a time sample
         'smearing_width': 'next',        # Channels summed for it: 'next' or 'nearest' (not used by 'jetsum')
+        'boxcar_search': {
+            'enabled': False,            # Mostly superseded by apply_smearing_corr
+            'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
+        },
         'jetsum': {                      # Used by kernel 'jetsum' only
             'smearing': 'exact',         # 'exact' or 'boxcar' (channels crossed, rounded down)
             'planner': 'estimate',       # 'estimate', 'measure' or 'patient'
@@ -129,13 +134,9 @@ DEFAULT_CONFIG: dict = {
         'threshold': 20.0,
         'min_fdistance': 'auto',         # Channels ('auto': 1.25 * channels spanned at max_dd)
         'merge_duplicates': True,
-        'boxcar_search': {
-            'enabled': False,            # Mostly superseded by apply_smearing_corr
-            'n_trials': 10,              # Widths 2**0 .. 2**(n_trials - 1)
-        },
         'iterative_blanking': {
             'enabled': True,
-            'max_iter': 4,
+            'max_iter': 16,              # Most gulps stop earlier, when a round finds nothing new
             'padding': 8,
         },
         'comb_blanking': {
@@ -195,7 +196,7 @@ PRESET_CHANGES: dict[str, dict] = {
     },
     # Signals wider than a channel: boxcar trials up to 512 channels
     'wideband': {
-        'hitsearch': {'boxcar_search': {'enabled': True, 'n_trials': 10}},
+        'dedoppler': {'boxcar_search': {'enabled': True, 'n_trials': 10}},
     },
 }
 

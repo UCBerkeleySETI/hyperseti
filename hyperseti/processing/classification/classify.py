@@ -23,16 +23,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import yaml
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from ...observation.telescopes import applies_mask, extract_tel_ids
 from ...utils.log import get_logger
 from ...utils.stats import resolve_sk_column
 
 logger = get_logger('hyperseti.classify')
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 CATALOGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'catalogs')
 
@@ -140,39 +146,61 @@ def load_catalog(catalog: dict | str | os.PathLike | list | tuple) -> list[dict]
     return [data]
 
 
-class _UnionFind:
-    """Disjoint-set forest for fast component grouping."""
-
-    def __init__(self, n: int) -> None:
-        self.parent = list(range(n))
-
-    def find(self, x: int) -> int:
-        while self.parent[x] != x:
-            self.parent[x] = self.parent[self.parent[x]]
-            x = self.parent[x]
-        return x
-
-    def union(self, a: int, b: int) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            if ra < rb:
-                self.parent[rb] = ra
-            else:
-                self.parent[ra] = rb
+# _link_neighbours compares up to this many pairs of hits at once
+LINK_PAIRS = 1 << 22
 
 
-def _spacings_compatible(s1: float, s2: float, tol_hz: float = 15.0) -> bool:
-    """True if two comb spacings match directly or via a simple 2x/3x harmonic ratio."""
-    if not (np.isfinite(s1) and np.isfinite(s2)):
-        return True
-    if abs(s1 - s2) <= tol_hz:
-        return True
-    lo, hi = (s1, s2) if s1 <= s2 else (s2, s1)
-    if lo <= 0:
-        return False
-    ratio = hi / lo
-    nearest = round(ratio)
-    return nearest in (2, 3) and abs(hi - nearest * lo) <= nearest * tol_hz
+def _spacings_compatible(s1: np.ndarray, s2: np.ndarray, tol_hz: float = 15.0) -> np.ndarray:
+    """True where two comb spacings match directly or via a simple 2x/3x harmonic ratio, or one is unknown."""
+    s1, s2 = np.asarray(s1, dtype='float64'), np.asarray(s2, dtype='float64')
+    lo, hi = np.minimum(s1, s2), np.maximum(s1, s2)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        nearest = np.round(hi / lo)
+        harmonic = (lo > 0) & ((nearest == 2) | (nearest == 3)) & (np.abs(hi - nearest * lo) <= nearest * tol_hz)
+        return ~(np.isfinite(s1) & np.isfinite(s2)) | (np.abs(s1 - s2) <= tol_hz) | harmonic
+
+
+def _link_neighbours(label: np.ndarray, idx: np.ndarray, lo: np.ndarray, hi: np.ndarray, max_gap: float,
+                     is_linked: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> np.ndarray:
+    """Join the components of hits that lie close in frequency and satisfy a condition.
+
+    Args:
+        label (np.ndarray): Component of every hit, any integers from 0 to ``len(label) - 1``.
+        idx (np.ndarray): Hits to compare with each other.
+        lo (np.ndarray): Lowest frequency of every hit.
+        hi (np.ndarray): Highest frequency of every hit.
+        max_gap (float): Largest gap between the end of one hit and the start of the next, in units of ``lo``.
+        is_linked (Callable): Condition, called with two arrays of hits; returns a boolean for each pair.
+
+    Returns:
+        np.ndarray: New component of every hit.
+    """
+    if len(idx) < 2:
+        return label
+    idx = idx[np.argsort(lo[idx], kind='stable')]
+    lo_s, hi_s = lo[idx], hi[idx]
+    # Hit p is compared with hits p + 1 .. stop[p] - 1. The margin covers rounding; the gap is checked again below
+    first = np.arange(len(idx)) + 1
+    n_near = np.maximum(np.searchsorted(lo_s, hi_s + max_gap + 1e-9, side='right') - first, 0)
+    total = np.cumsum(n_near)
+    start = 0
+    while start < len(idx):
+        done = total[start - 1] if start else 0
+        stop = max(start + 1, int(np.searchsorted(total, done + LINK_PAIRS, side='right')))
+        n = n_near[start:stop]
+        p = np.repeat(np.arange(start, stop), n)
+        q = np.arange(len(p)) + np.repeat(first[start:stop] - (np.cumsum(n) - n), n)
+        start = stop
+        near = lo_s[q] - hi_s[p] <= max_gap
+        a, b = idx[p[near]], idx[q[near]]
+        linked = is_linked(a, b)
+        a, b = label[a[linked]], label[b[linked]]
+        new = a != b                        # most pairs are in one component already
+        if new.any():
+            a, b = a[new], b[new]
+            graph = coo_matrix((np.ones(len(a), dtype=bool), (a, b)), shape=(len(label), len(label)))
+            label = connected_components(graph, directed=False)[1][label]
+    return label
 
 
 def group_components(
@@ -185,12 +213,14 @@ def group_components(
     """Group hits from one physical emitter into components (``component_id``).
 
     Within each beam, links:
-    1. **Cross-gulp comb segments** (``comb_n_teeth > 1``, or a comb hit and an adjacent
-       same-drift residual hit within ``comb_gap_mhz``) sharing drift rate within
-       ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and compatible ``comb_spacing_hz``.
-    2. **Sparse multi-tone signals** (``comb_n_teeth == 1``) sharing drift rate within
-       ``drift_tol`` and separated by at most ``sparse_gap_khz`` kHz (such as a carrier
-       with ±22.5 kHz telemetry sidebands or M-FSK tones).
+
+    * **Cross-gulp comb segments** (``comb_n_teeth > 1`` within ``comb_gap_mhz``)
+      sharing drift rate within ``max(drift_tol, 0.08 * max(|d_i|, |d_j|))`` and
+      compatible ``comb_spacing_hz``. Surviving single hits (``comb_n_teeth == 1``)
+      are never merged into a comb component so exempted signals remain separate.
+    * **Sparse multi-tone signals** (``comb_n_teeth == 1``) sharing drift rate within
+      ``drift_tol`` and separated by at most ``sparse_gap_khz`` kHz (such as a carrier
+      with ±22.5 kHz telemetry sidebands or M-FSK tones).
 
     Args:
         hits (pd.DataFrame): Hit table with ``f_start`` (MHz) and ``drift_rate`` (Hz/s).
@@ -245,88 +275,47 @@ def group_components(
         else np.full(n, np.nan, dtype='float64')
     )
 
-    uf = _UnionFind(n)
-    sparse_gap_mhz = float(sparse_gap_khz) / 1e3
-    comb_gap = float(comb_gap_mhz)
+    label = np.arange(n)
     dtol_f = float(drift_tol)
 
+    def same_comb(i: np.ndarray, j: np.ndarray) -> np.ndarray:
+        tol = np.maximum(dtol_f, 0.08 * np.maximum(np.abs(drift[i]), np.abs(drift[j])))
+        return ((np.abs(drift[i] - drift[j]) <= tol)
+                & _spacings_compatible(spacing[i], spacing[j], tol_hz=spacing_tol_hz))
+
+    def same_drift(i: np.ndarray, j: np.ndarray) -> np.ndarray:
+        return np.abs(drift[i] - drift[j]) <= dtol_f
+
+    # Never absorb a surviving single hit (e.g. an off-lattice / steady ETI
+    # exempted by Stage 1) into a collapsed comb component, so comb hits and
+    # single hits are linked independently with their own frequency gaps.
+    is_comb = n_teeth > 1
     for b_val in np.unique(beam):
-        idx_b = np.flatnonzero(beam == b_val)
-        if len(idx_b) <= 1:
-            continue
+        in_beam = beam == b_val
+        label = _link_neighbours(label, np.flatnonzero(in_beam & is_comb), span_lo, span_hi,
+                                 float(comb_gap_mhz), same_comb)
+        label = _link_neighbours(label, np.flatnonzero(in_beam & ~is_comb), span_lo, span_hi,
+                                 float(sparse_gap_khz) / 1e3, same_drift)
 
-        # Never absorb a surviving single hit (e.g. an off-lattice / steady ETI
-        # exempted by Stage 1) into a collapsed comb component, so comb hits and
-        # single hits can be swept independently with their own frequency gaps.
-        is_comb_b = n_teeth[idx_b] > 1
-        comb_idx = idx_b[is_comb_b]
-        single_idx = idx_b[~is_comb_b]
-
-        if len(comb_idx) > 1:
-            order_c = comb_idx[np.argsort(span_lo[comb_idx], kind='stable')]
-            m_c = len(order_c)
-            for p in range(m_c):
-                i = int(order_c[p])
-                di = drift[i]
-                hi_i = span_hi[i]
-                sp_i = spacing[i]
-                for q in range(p + 1, m_c):
-                    j = int(order_c[q])
-                    gap = span_lo[j] - hi_i
-                    if gap > comb_gap:
-                        break
-                    dj = drift[j]
-                    eff_dtol = max(dtol_f, 0.08 * max(abs(di), abs(dj)))
-                    if abs(di - dj) <= eff_dtol and _spacings_compatible(sp_i, spacing[j], tol_hz=spacing_tol_hz):
-                        uf.union(i, j)
-
-        if len(single_idx) > 1:
-            order_s = single_idx[np.argsort(span_lo[single_idx], kind='stable')]
-            m_s = len(order_s)
-            lo_s = span_lo[order_s]
-            hi_s = span_hi[order_s]
-            dr_s = drift[order_s]
-            for p in range(m_s):
-                i = int(order_s[p])
-                di = dr_s[p]
-                hi_i = hi_s[p]
-                for q in range(p + 1, m_s):
-                    if lo_s[q] - hi_i > sparse_gap_mhz:
-                        break
-                    if abs(di - dr_s[q]) <= dtol_f:
-                        uf.union(i, int(order_s[q]))
-
-    # Relabel component IDs deterministically (0..K-1 ordered by descending max S/N, then lowest f_min)
-    roots = np.array([uf.find(i) for i in range(n)], dtype='int64')
+    # Number components 0..K-1 by descending max S/N, then lowest frequency, then first row
     snr_arr = out['snr'].to_numpy(dtype='float64') if 'snr' in out.columns else np.zeros(n, dtype='float64')
-    comp_members: dict[int, list[int]] = {}
-    for idx, r in enumerate(roots):
-        comp_members.setdefault(int(r), []).append(idx)
+    order = np.argsort(label, kind='stable')
+    starts = np.flatnonzero(np.r_[True, np.diff(label[order]) != 0])
+    c_snr = np.fmax.reduceat(snr_arr[order], starts)
+    c_fmin = np.minimum.reduceat(span_lo[order], starts)
+    c_fmax = np.maximum.reduceat(span_hi[order], starts)
+    c_tones = np.add.reduceat(n_teeth[order], starts)
+    c_hits = np.diff(np.r_[starts, n])
+    rank = np.empty(len(starts), dtype='int64')
+    rank[np.lexsort((order[starts], c_fmin, -c_snr))] = np.arange(len(starts))
+    of_hit = np.empty(n, dtype='int64')     # index into the c_ arrays
+    of_hit[order] = np.repeat(np.arange(len(starts)), c_hits)
 
-    ordered_roots = sorted(
-        comp_members.keys(),
-        key=lambda r: (-float(np.nanmax(snr_arr[comp_members[r]])), float(np.min(span_lo[comp_members[r]]))),
-    )
-    root_to_id = {r: cid for cid, r in enumerate(ordered_roots)}
-
-    comp_id = np.empty(n, dtype='int32')
-    comp_n_hits = np.empty(n, dtype='int32')
-    comp_n_tones = np.empty(n, dtype='int32')
-    comp_f_min = np.empty(n, dtype='float64')
-    comp_f_max = np.empty(n, dtype='float64')
-    comp_bw_hz = np.empty(n, dtype='float64')
-
-    for r, members in comp_members.items():
-        cid = root_to_id[r]
-        m_arr = np.asarray(members, dtype='int64')
-        c_fmin = float(np.min(span_lo[m_arr]))
-        c_fmax = float(np.max(span_hi[m_arr]))
-        comp_id[m_arr] = cid
-        comp_n_hits[m_arr] = len(m_arr)
-        comp_n_tones[m_arr] = int(np.sum(n_teeth[m_arr]))
-        comp_f_min[m_arr] = c_fmin
-        comp_f_max[m_arr] = c_fmax
-        comp_bw_hz[m_arr] = abs(c_fmax - c_fmin) * 1e6
+    comp_id = rank[of_hit].astype('int32')
+    comp_n_hits = c_hits[of_hit].astype('int32')
+    comp_n_tones = c_tones[of_hit].astype('int32')
+    comp_f_min, comp_f_max = c_fmin[of_hit], c_fmax[of_hit]
+    comp_bw_hz = np.abs(comp_f_max - comp_f_min) * 1e6
 
     out['component_id'] = comp_id
     out['component_n_hits'] = comp_n_hits

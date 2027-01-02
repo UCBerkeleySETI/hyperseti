@@ -113,7 +113,7 @@ def search_config(data_array: DataArray, config: dict) -> NarrowbandConfig:
 
     Args:
         data_array (DataArray): Data to search, shape (time, beam_id, frequency).
-        config (dict): Canonical pipeline config; reads ``dedoppler`` and ``hitsearch.boxcar_search``.
+        config (dict): Canonical pipeline config; reads ``dedoppler``.
 
     Returns:
         NarrowbandConfig: Settings of the search.
